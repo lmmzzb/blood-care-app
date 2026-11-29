@@ -57,12 +57,19 @@ export interface TrendPoint {
   flag: AbnormalFlag;
 }
 
+export type MedicationScheduleType = 'daily' | 'interval_days' | 'weekdays';
+export type MedicationDoseStatus = 'taken' | 'skipped' | 'none';
+
 export interface MedicationPlan {
   id: string;
   name: string;
   dosage: string;
   frequencyLabel: string;
-  timesOfDay: string[]; // e.g. ["08:00", "20:00"]
+  timesOfDay: string[]; // e.g. ["08:00", "22:00"]
+  dosePerTime?: Record<string, number>; // e.g. { "08:00": 2, "22:00": 4 }
+  scheduleType?: MedicationScheduleType; // defaults to 'daily'
+  intervalDays?: number; // e.g. 2 means every 2 days starting from startDate
+  weekdays?: number[]; // 0 (Sun) .. 6 (Sat), e.g. [1, 3, 5]
   reminderEnabled: boolean;
   notificationIds: string[];
   startDate: string; // YYYY-MM-DD
@@ -70,6 +77,13 @@ export interface MedicationPlan {
   note: string;
   active: boolean;
   createdAt: string;
+  stockTrackingEnabled?: boolean;
+  stockQuantity?: number | null;
+  stockUnit?: string;
+  doseAmountPerIntake?: number | null;
+  stockLowThresholdDays?: number;
+  stockUpdatedAt?: string | null; // YYYY-MM-DD baseline date for auto-deduction
+  stockNotificationId?: string | null;
 }
 
 export interface MedicationLog {

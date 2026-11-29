@@ -18,6 +18,7 @@ import {
 } from 'react-native';
 
 import { FlagBadge } from '@/components/FlagBadge';
+import { FieldErrorText, FormErrorSummary, FormLabel } from '@/components/FormFeedback';
 import { PdfNativeBridge } from '@/components/PdfNativeBridge';
 import {
   CBC_INDICATORS,
@@ -31,6 +32,7 @@ import {
   getAISettings,
   getRecheckPlans,
   getReportById,
+  parseValidDateUtc,
   saveRecheckPlans,
   saveReportWithValues,
 } from '@/db/database';
@@ -92,6 +94,13 @@ export default function ImportReportScreen() {
 
   // Add indicator modal
   const [pickerOpen, setPickerOpen] = useState(false);
+
+  // Form validation state
+  const [saveErrors, setSaveErrors] = useState<{
+    reportDate?: string;
+    values?: string;
+    invalidIndices: number[];
+  }>({ invalidIndices: [] });
 
   useEffect(() => {
     if (mode === 'text' && !editId) setTextModalOpen(true);
@@ -300,35 +309,47 @@ export default function ImportReportScreen() {
   };
 
   const handleSave = async () => {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(reportDate.trim())) {
-      Alert.alert('日期格式提示', '请按 YYYY-MM-DD 格式填写检查日期，例如 2026-11-26');
-      return;
+    const nextErrs: { reportDate?: string; values?: string; invalidIndices: number[] } = {
+      invalidIndices: [],
+    };
+    if (parseValidDateUtc(reportDate) === null) {
+      nextErrs.reportDate = '请按 YYYY-MM-DD 格式填写有效的检查日期（如 2026-11-26）';
     }
 
     const validValues: ReportValueInput[] = [];
-    for (const row of rows) {
+    rows.forEach((row, idx) => {
       const trimmed = row.valueStr.trim();
-      if (!trimmed) continue;
-      const num = parseFloat(trimmed);
+      if (!trimmed) return;
+      const num = Number.parseFloat(trimmed);
       if (Number.isNaN(num)) {
-        Alert.alert('数值无效', `指标「${row.indicatorName}」的数值格式不正确`);
-        return;
+        nextErrs.invalidIndices.push(idx);
+      } else {
+        validValues.push({
+          indicatorCode: row.indicatorCode,
+          indicatorName: row.indicatorName,
+          value: num,
+          unit: row.unit.trim(),
+          refLow: row.refLow,
+          refHigh: row.refHigh,
+          flag: computeFlag(num, row.refLow, row.refHigh),
+        });
       }
-      validValues.push({
-        indicatorCode: row.indicatorCode,
-        indicatorName: row.indicatorName,
-        value: num,
-        unit: row.unit.trim(),
-        refLow: row.refLow,
-        refHigh: row.refHigh,
-        flag: computeFlag(num, row.refLow, row.refHigh),
-      });
+    });
+
+    if (nextErrs.invalidIndices.length > 0) {
+      const badNames = nextErrs.invalidIndices
+        .map((i) => rows[i]?.indicatorName || `第${i + 1}项`)
+        .join('、');
+      nextErrs.values = `以下指标的实测数值格式无效：${badNames}`;
+    } else if (validValues.length === 0) {
+      nextErrs.values = '请至少填写一项有效的血常规指标实测值';
     }
 
-    if (validValues.length === 0) {
-      Alert.alert('提示', '请至少填写一项有效的血常规指标数值');
+    if (nextErrs.reportDate || nextErrs.values) {
+      setSaveErrors(nextErrs);
       return;
     }
+    setSaveErrors({ invalidIndices: [] });
 
     const saved = await saveReportWithValues(
       {
@@ -514,17 +535,28 @@ export default function ImportReportScreen() {
         <Text style={[styles.cardTitle, { color: palette.text }]}>2. 核对检查基本信息</Text>
         <View style={styles.twoCol}>
           <View style={{ flex: 1 }}>
-            <Text style={[styles.fieldLabel, { color: palette.textSecondary }]}>检查日期 *</Text>
+            <FormLabel label="检查日期" required />
             <TextInput
               value={reportDate}
-              onChangeText={setReportDate}
+              onChangeText={(t) => {
+                setReportDate(t);
+                setSaveErrors((p) => ({ ...p, reportDate: undefined }));
+              }}
               placeholder="YYYY-MM-DD"
               placeholderTextColor={palette.textMuted}
-              style={[styles.input, { color: palette.text, borderColor: palette.border }]}
+              style={[
+                styles.input,
+                {
+                  color: palette.text,
+                  borderColor: saveErrors.reportDate ? palette.high : palette.border,
+                  borderWidth: saveErrors.reportDate ? 1.5 : 1,
+                },
+              ]}
             />
+            <FieldErrorText error={saveErrors.reportDate} />
           </View>
           <View style={{ flex: 1.4 }}>
-            <Text style={[styles.fieldLabel, { color: palette.textSecondary }]}>医院 / 机构</Text>
+            <FormLabel label="医院 / 机构" />
             <TextInput
               value={hospitalName}
               onChangeText={setHospitalName}
@@ -609,13 +641,27 @@ export default function ImportReportScreen() {
                   <Text style={[styles.miniLabel, { color: palette.textMuted }]}>实测值</Text>
                   <TextInput
                     value={row.valueStr}
-                    onChangeText={(v) => updateRowField(idx, 'valueStr', v)}
+                    onChangeText={(v) => {
+                      updateRowField(idx, 'valueStr', v);
+                      setSaveErrors((prev) => ({
+                        ...prev,
+                        values: undefined,
+                        invalidIndices: prev.invalidIndices.filter((i) => i !== idx),
+                      }));
+                    }}
                     keyboardType="decimal-pad"
                     placeholder="数值"
                     placeholderTextColor={palette.textMuted}
                     style={[
                       styles.miniInput,
-                      { backgroundColor: palette.card, color: palette.text, borderColor: palette.border },
+                      {
+                        backgroundColor: palette.card,
+                        color: palette.text,
+                        borderColor: saveErrors.invalidIndices.includes(idx)
+                          ? palette.high
+                          : palette.border,
+                        borderWidth: saveErrors.invalidIndices.includes(idx) ? 1.5 : 1,
+                      },
                     ]}
                   />
                 </View>
@@ -659,6 +705,10 @@ export default function ImportReportScreen() {
           ))
         )}
       </View>
+
+      <FormErrorSummary
+        errors={[saveErrors.reportDate, saveErrors.values].filter((v): v is string => Boolean(v))}
+      />
 
       <Pressable onPress={handleSave} style={[styles.saveBtn, { backgroundColor: palette.primary }]}>
         <Text style={styles.saveBtnText}>{editId ? '更新血常规报告' : '保存血常规报告'}</Text>

@@ -16,31 +16,38 @@ import {
 } from 'react-native';
 
 import { FlagBadge } from '@/components/FlagBadge';
+import { FieldErrorText, FormErrorSummary, FormLabel } from '@/components/FormFeedback';
 import { MedicalDisclaimer } from '@/components/MedicalDisclaimer';
 import { VisitSummaryModal } from '@/components/VisitSummaryModal';
 import { evaluateIndicatorAlert, formatIndicatorValue } from '@/constants/cbcIndicators';
 import { useAppPalette } from '@/constants/palette';
 import {
+  type MedicationStockForecast,
   RECHECK_CATEGORY_LABELS,
   completeRecheckPlanCycle,
   computeEventDayStats,
+  computeMedicationStockForecast,
   deleteEvent,
   formatDateStr,
+  formatMedicationScheduleSummary,
+  formatSlotDosageText,
   getAlertRules,
   getLogsForDate,
   getRecheckPlans,
+  isMedicationScheduledOnDate,
   listEvents,
   listMedications,
   listReports,
   parseValidDateUtc,
   saveEvent,
   saveRecheckPlans,
-  toggleDoseLog,
+  setDoseLogStatus,
 } from '@/db/database';
 import { cancelRecheckReminder, scheduleRecheckReminder } from '@/services/notifications';
 import type {
   HealthEvent,
   IndicatorAlertRule,
+  MedicationDoseStatus,
   MedicationLog,
   MedicationPlan,
   RecheckPlan,
@@ -52,7 +59,7 @@ const EVENT_PRESETS = ['手术日期', '宝宝出生', '开始治疗', '上次�
 interface DoseSlot {
   plan: MedicationPlan;
   time: string;
-  taken: boolean;
+  status: MedicationDoseStatus;
 }
 
 export default function HomeOverviewScreen() {
@@ -75,6 +82,7 @@ export default function HomeOverviewScreen() {
   const [eventTitle, setEventTitle] = useState('');
   const [eventDate, setEventDate] = useState(formatDateStr());
   const [eventNote, setEventNote] = useState('');
+  const [eventFormErrors, setEventFormErrors] = useState<{ title?: string; eventDate?: string }>({});
 
   const todayStr = formatDateStr();
 
@@ -94,14 +102,16 @@ export default function HomeOverviewScreen() {
       setAlertRules(rules);
       setRecheckPlans(plans);
 
-      const logSet = new Set(logs.map((l: MedicationLog) => `${l.planId}_${l.scheduledTime}`));
+      const logMap = new Map(
+        logs.map((l: MedicationLog) => [`${l.planId}_${l.scheduledTime}`, l.status])
+      );
       const slots: DoseSlot[] = [];
-      for (const plan of medList.filter((m) => m.active)) {
+      for (const plan of medList.filter((m) => isMedicationScheduledOnDate(m, todayStr))) {
         for (const t of plan.timesOfDay) {
           slots.push({
             plan,
             time: t,
-            taken: logSet.has(`${plan.id}_${t}`),
+            status: logMap.get(`${plan.id}_${t}`) ?? 'none',
           });
         }
       }
@@ -120,7 +130,8 @@ export default function HomeOverviewScreen() {
   );
 
   const handleToggleDose = async (slot: DoseSlot) => {
-    await toggleDoseLog(slot.plan.id, todayStr, slot.time);
+    const nextStatus: MedicationDoseStatus = slot.status === 'taken' ? 'none' : 'taken';
+    await setDoseLogStatus(slot.plan.id, todayStr, slot.time, nextStatus);
     await loadOverview();
   };
 
@@ -130,6 +141,7 @@ export default function HomeOverviewScreen() {
     setEventTitle('');
     setEventDate(todayStr);
     setEventNote('');
+    setEventFormErrors({});
     setEventModalVisible(true);
   };
 
@@ -139,18 +151,23 @@ export default function HomeOverviewScreen() {
     setEventTitle(ev.title);
     setEventDate(ev.eventDate);
     setEventNote(ev.note);
+    setEventFormErrors({});
     setEventModalVisible(true);
   };
 
   const handleSaveEvent = async () => {
+    const errs: { title?: string; eventDate?: string } = {};
     if (!eventTitle.trim()) {
-      Alert.alert('提示', '请填写事件名称，例如「手术」或「出生」');
-      return;
+      errs.title = '请填写事件名称，例如「手术」或「出生」';
     }
     if (parseValidDateUtc(eventDate) === null) {
-      Alert.alert('日期格式提示', '请按 YYYY-MM-DD 格式填写有效日期，例如 2026-08-11');
+      errs.eventDate = '请按 YYYY-MM-DD 格式填写有效日期，例如 2026-08-11';
+    }
+    if (Object.keys(errs).length > 0) {
+      setEventFormErrors(errs);
       return;
     }
+    setEventFormErrors({});
     await saveEvent({
       id: editingEventId ?? undefined,
       createdAt: editingEventCreatedAt,
@@ -223,7 +240,17 @@ export default function HomeOverviewScreen() {
     .sort((a, b) =>
       (a.nextDateStr ?? '9999-12-31').localeCompare(b.nextDateStr ?? '9999-12-31')
     );
-  const takenCount = doseSlots.filter((s) => s.taken).length;
+  const takenCount = doseSlots.filter((s) => s.status === 'taken').length;
+  const skippedCount = doseSlots.filter((s) => s.status === 'skipped').length;
+  const lowStockMedications = medications
+    .map((plan) => ({
+      plan,
+      forecast: computeMedicationStockForecast(plan, todayStr),
+    }))
+    .filter(
+      (item): item is { plan: MedicationPlan; forecast: MedicationStockForecast } =>
+        item.forecast !== null && item.forecast.isLowStock
+    );
 
   const quickActions = [
     {
@@ -511,10 +538,35 @@ export default function HomeOverviewScreen() {
       </View>
 
       <View style={[styles.card, { backgroundColor: palette.card, borderColor: palette.border }]}>
+        {lowStockMedications.length > 0 ? (
+          <Pressable
+            onPress={() => router.push('/(tabs)/medications')}
+            style={[
+              styles.lowStockBox,
+              { backgroundColor: palette.highSoft, borderColor: palette.high },
+            ]}>
+            <Ionicons name="alert-circle-outline" size={18} color={palette.high} />
+            <View style={{ flex: 1, gap: 2 }}>
+              <Text style={{ fontSize: 12, fontWeight: '800', color: palette.high }}>
+                余药即将不足（{lowStockMedications.length} 项）
+              </Text>
+              {lowStockMedications.map(({ plan, forecast }) => (
+                <Text key={plan.id} style={{ fontSize: 12, color: palette.text }}>
+                  「{plan.name}」
+                  {forecast.isOutOfStock
+                    ? `余量已为 0 ${forecast.unit}，请及时补充`
+                    : `余 ${forecast.remaining} ${forecast.unit}（约可用 ${forecast.estimatedDaysLeft} 天，${forecast.runOutDateStr ?? ''} 用完）`}
+                </Text>
+              ))}
+            </View>
+            <Ionicons name="chevron-forward" size={15} color={palette.high} />
+          </Pressable>
+        ) : null}
+
         {doseSlots.length === 0 ? (
           <View style={styles.emptyInline}>
             <Text style={[styles.emptyInlineText, { color: palette.textSecondary }]}>
-              今日暂无启用的用药计划
+              今日暂无按计划应服用的药物
             </Text>
             <Pressable
               onPress={() => router.push('/(tabs)/medications')}
@@ -526,7 +578,8 @@ export default function HomeOverviewScreen() {
           <>
             <View style={styles.progressHeader}>
               <Text style={[styles.progressLabel, { color: palette.textSecondary }]}>
-                已完成 {takenCount} / {doseSlots.length} 次
+                已服用 {takenCount} / {doseSlots.length} 次
+                {skippedCount > 0 ? `（跳过 ${skippedCount} 次）` : ''}
               </Text>
               <Text style={[styles.progressPct, { color: palette.primary }]}>
                 {Math.round((takenCount / doseSlots.length) * 100)}%
@@ -544,47 +597,74 @@ export default function HomeOverviewScreen() {
               />
             </View>
             <View style={styles.slotList}>
-              {doseSlots.map((slot) => (
-                <Pressable
-                  key={`${slot.plan.id}_${slot.time}`}
-                  onPress={() => handleToggleDose(slot)}
-                  style={[
-                    styles.slotRow,
-                    {
-                      backgroundColor: slot.taken ? palette.normalSoft : palette.cardAlt,
-                      borderColor: slot.taken ? palette.normal : palette.border,
-                    },
-                  ]}>
-                  <Ionicons
-                    name={slot.taken ? 'checkmark-circle' : 'ellipse-outline'}
-                    size={22}
-                    color={slot.taken ? palette.normal : palette.textMuted}
-                  />
-                  <View style={{ flex: 1 }}>
+              {doseSlots.map((slot) => {
+                const isTaken = slot.status === 'taken';
+                const isSkipped = slot.status === 'skipped';
+                const stockForecast = computeMedicationStockForecast(slot.plan, todayStr);
+                return (
+                  <Pressable
+                    key={`${slot.plan.id}_${slot.time}`}
+                    onPress={() => handleToggleDose(slot)}
+                    style={[
+                      styles.slotRow,
+                      {
+                        backgroundColor: isTaken
+                          ? palette.normalSoft
+                          : isSkipped
+                            ? palette.lowSoft
+                            : palette.cardAlt,
+                        borderColor: isTaken
+                          ? palette.normal
+                          : isSkipped
+                            ? palette.low
+                            : palette.border,
+                      },
+                    ]}>
+                    <Ionicons
+                      name={
+                        isTaken
+                          ? 'checkmark-circle'
+                          : isSkipped
+                            ? 'remove-circle-outline'
+                            : 'ellipse-outline'
+                      }
+                      size={22}
+                      color={
+                        isTaken ? palette.normal : isSkipped ? palette.low : palette.textMuted
+                      }
+                    />
+                    <View style={{ flex: 1 }}>
+                      <Text
+                        style={[
+                          styles.slotMedName,
+                          {
+                            color: palette.text,
+                            textDecorationLine: isTaken ? 'line-through' : 'none',
+                          },
+                        ]}>
+                        {slot.plan.name}
+                      </Text>
+                      <Text style={[styles.slotMeta, { color: palette.textSecondary }]}>
+                        {slot.time} · {formatSlotDosageText(slot.plan, slot.time)} ·{' '}
+                        {formatMedicationScheduleSummary(slot.plan)}
+                        {stockForecast ? ` · 余 ${stockForecast.remaining}${stockForecast.unit}` : ''}
+                      </Text>
+                    </View>
                     <Text
-                      style={[
-                        styles.slotMedName,
-                        {
-                          color: palette.text,
-                          textDecorationLine: slot.taken ? 'line-through' : 'none',
-                        },
-                      ]}>
-                      {slot.plan.name}
+                      style={{
+                        fontSize: 12,
+                        fontWeight: '600',
+                        color: isTaken
+                          ? palette.normal
+                          : isSkipped
+                            ? palette.low
+                            : palette.primary,
+                      }}>
+                      {isTaken ? '已服用' : isSkipped ? '已跳过' : '点击打卡'}
                     </Text>
-                    <Text style={[styles.slotMeta, { color: palette.textSecondary }]}>
-                      {slot.time} · {slot.plan.dosage}
-                    </Text>
-                  </View>
-                  <Text
-                    style={{
-                      fontSize: 12,
-                      fontWeight: '600',
-                      color: slot.taken ? palette.normal : palette.primary,
-                    }}>
-                    {slot.taken ? '已服用' : '点击打卡'}
-                  </Text>
-                </Pressable>
-              ))}
+                  </Pressable>
+                );
+              })}
             </View>
           </>
         )}
@@ -722,6 +802,10 @@ export default function HomeOverviewScreen() {
               </Pressable>
             </View>
 
+            <FormErrorSummary
+              errors={Object.values(eventFormErrors).filter((v): v is string => Boolean(v))}
+            />
+
             <ScrollView contentContainerStyle={styles.modalBody}>
               {!editingEventId && (
                 <>
@@ -730,7 +814,10 @@ export default function HomeOverviewScreen() {
                     {EVENT_PRESETS.map((preset) => (
                       <Pressable
                         key={preset}
-                        onPress={() => setEventTitle(preset)}
+                        onPress={() => {
+                          setEventTitle(preset);
+                          setEventFormErrors((p) => ({ ...p, title: undefined }));
+                        }}
                         style={[
                           styles.presetChip,
                           {
@@ -754,34 +841,58 @@ export default function HomeOverviewScreen() {
                 </>
               )}
 
-              <Text style={[styles.fieldLabel, { color: palette.textSecondary }]}>事件名称 *</Text>
+              <FormLabel label="事件名称" required />
               <TextInput
                 value={eventTitle}
-                onChangeText={setEventTitle}
+                onChangeText={(t) => {
+                  setEventTitle(t);
+                  setEventFormErrors((p) => ({ ...p, title: undefined }));
+                }}
                 placeholder="例如：距离手术、宝宝出生、首次化疗"
                 placeholderTextColor={palette.textMuted}
-                style={[styles.input, { color: palette.text, borderColor: palette.border }]}
+                style={[
+                  styles.input,
+                  {
+                    color: palette.text,
+                    borderColor: eventFormErrors.title ? palette.high : palette.border,
+                    borderWidth: eventFormErrors.title ? 1.5 : 1,
+                  },
+                ]}
               />
+              <FieldErrorText error={eventFormErrors.title} />
 
-              <Text style={[styles.fieldLabel, { color: palette.textSecondary }]}>
-                事件日期 * (YYYY-MM-DD)
-              </Text>
+              <FormLabel label="事件日期" required hint="(YYYY-MM-DD)" />
               <View style={styles.dateInputRow}>
                 <TextInput
                   value={eventDate}
-                  onChangeText={setEventDate}
+                  onChangeText={(t) => {
+                    setEventDate(t);
+                    setEventFormErrors((p) => ({ ...p, eventDate: undefined }));
+                  }}
                   placeholder="2026-08-11"
                   placeholderTextColor={palette.textMuted}
-                  style={[styles.input, { flex: 1, color: palette.text, borderColor: palette.border }]}
+                  style={[
+                    styles.input,
+                    {
+                      flex: 1,
+                      color: palette.text,
+                      borderColor: eventFormErrors.eventDate ? palette.high : palette.border,
+                      borderWidth: eventFormErrors.eventDate ? 1.5 : 1,
+                    },
+                  ]}
                 />
                 <Pressable
-                  onPress={() => setEventDate(todayStr)}
+                  onPress={() => {
+                    setEventDate(todayStr);
+                    setEventFormErrors((p) => ({ ...p, eventDate: undefined }));
+                  }}
                   style={[styles.todayChipBtn, { backgroundColor: palette.primarySoft }]}>
                   <Text style={{ fontSize: 12, fontWeight: '700', color: palette.primaryDark }}>
                     设为今天
                   </Text>
                 </Pressable>
               </View>
+              <FieldErrorText error={eventFormErrors.eventDate} />
 
               <View
                 style={[
@@ -962,6 +1073,14 @@ const styles = StyleSheet.create({
     paddingHorizontal: 9,
     paddingVertical: 6,
     borderRadius: 8,
+    borderWidth: 1,
+  },
+  lowStockBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    padding: 11,
+    borderRadius: 12,
     borderWidth: 1,
   },
   abnormalGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },

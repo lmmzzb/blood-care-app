@@ -7,16 +7,25 @@ export {
   DEFAULT_RECHECK_REMINDER_CONFIG,
   RECHECK_CATEGORY_LABELS,
   RECHECK_PRESET_TEMPLATES,
+  WEEKDAY_SHORT_LABELS,
   addDaysToDateStr,
   completeRecheckPlanCycle,
   computeEventDayStats,
+  computeMedicationStockForecast,
   computeRecheckTriggerDateStr,
   createId,
   findNearestEventForDate,
   formatDateStr,
+  formatMedicationDosageSummary,
+  formatMedicationScheduleSummary,
+  formatSlotDosageText,
+  getDailyTotalDose,
+  getDoseAmountForTime,
+  isMedicationScheduledOnDate,
   parseValidDateUtc,
+  roundStockQty,
 } from '@/db/shared';
-export type { EventRelationSummary } from '@/db/shared';
+export type { EventRelationSummary, MedicationStockForecast } from '@/db/shared';
 
 export const initDatabase = storageDriver.initDatabase;
 export const seedDemoData = storageDriver.seedDemoData;
@@ -27,7 +36,9 @@ export const listMedications = storageDriver.listMedications;
 export const saveMedication = storageDriver.saveMedication;
 export const deleteMedication = storageDriver.deleteMedication;
 export const getLogsForDate = storageDriver.getLogsForDate;
+export const getLogsForDateRange = storageDriver.getLogsForDateRange;
 export const toggleDoseLog = storageDriver.toggleDoseLog;
+export const setDoseLogStatus = storageDriver.setDoseLogStatus;
 export const getAISettings = storageDriver.getAISettings;
 export const saveAISettings = storageDriver.saveAISettings;
 export const getAlertRules = storageDriver.getAlertRules;
@@ -83,7 +94,11 @@ export async function exportAllDataJson(): Promise<string> {
     version: 1,
     exportedAt: new Date().toISOString(),
     reports,
-    medications,
+    medications: medications.map((m) => ({
+      ...m,
+      notificationIds: [],
+      stockNotificationId: null,
+    })),
     medicationLogs,
     events,
     // Do not leak API Key in exported backups

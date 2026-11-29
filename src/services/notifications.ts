@@ -1,6 +1,9 @@
 import * as Notifications from 'expo-notifications';
 import { Platform } from 'react-native';
 
+import { addDaysToDateStr, formatDateStr, isMedicationScheduledOnDate } from '@/db/shared';
+import type { MedicationPlan, MedicationScheduleType } from '@/types/domain';
+
 const ANDROID_CHANNEL_ID = 'medication-reminders';
 const RECHECK_CHANNEL_ID = 'recheck-reminders';
 
@@ -50,13 +53,110 @@ export async function scheduleMedicationReminders(params: {
   medicationName: string;
   dosage: string;
   timesOfDay: string[];
+  scheduleType?: MedicationScheduleType;
+  intervalDays?: number;
+  weekdays?: number[];
+  startDate?: string;
+  endDate?: string | null;
 }): Promise<string[]> {
   if (Platform.OS === 'web') return [];
 
   const granted = await ensureNotificationPermissions();
   if (!granted) return [];
 
+  const scheduleType: MedicationScheduleType = params.scheduleType ?? 'daily';
   const ids: string[] = [];
+
+  if (scheduleType === 'weekdays') {
+    const validDays = [...(params.weekdays ?? [])].filter((d) => d >= 0 && d <= 6);
+    for (const day of validDays) {
+      for (const timeStr of params.timesOfDay) {
+        const [hStr, mStr] = timeStr.split(':');
+        const hour = Number.parseInt(hStr, 10);
+        const minute = Number.parseInt(mStr, 10);
+        if (Number.isNaN(hour) || Number.isNaN(minute)) continue;
+
+        const id = await Notifications.scheduleNotificationAsync({
+          content: {
+            title: `用药提醒：${params.medicationName}`,
+            body: `请按计划服用 ${params.dosage}（计划时间 ${timeStr}）`,
+            sound: 'default',
+          },
+          trigger: {
+            type: Notifications.SchedulableTriggerInputTypes.WEEKLY,
+            channelId: ANDROID_CHANNEL_ID,
+            weekday: day + 1, // expo-notifications uses 1 = Sunday .. 7 = Saturday
+            hour,
+            minute,
+          },
+        });
+        ids.push(id);
+      }
+    }
+    return ids;
+  }
+
+  if (
+    scheduleType === 'interval_days' &&
+    params.intervalDays &&
+    params.intervalDays >= 2 &&
+    params.startDate
+  ) {
+    const todayStr = formatDateStr();
+    const mockPlan: MedicationPlan = {
+      id: 'tmp',
+      name: params.medicationName,
+      dosage: params.dosage,
+      frequencyLabel: '',
+      timesOfDay: params.timesOfDay,
+      scheduleType: 'interval_days',
+      intervalDays: params.intervalDays,
+      weekdays: [],
+      reminderEnabled: true,
+      notificationIds: [],
+      startDate: params.startDate,
+      endDate: params.endDate ?? null,
+      note: '',
+      active: true,
+      createdAt: '',
+    };
+
+    const maxDatesToSchedule = 12;
+    for (let offset = 0; offset < 45 && ids.length < maxDatesToSchedule; offset++) {
+      const targetDateStr = addDaysToDateStr(todayStr, offset);
+      if (!targetDateStr || !isMedicationScheduledOnDate(mockPlan, targetDateStr)) continue;
+      const [yStr, moStr, dStr] = targetDateStr.split('-');
+      const year = Number(yStr);
+      const month = Number(moStr);
+      const day = Number(dStr);
+
+      for (const timeStr of params.timesOfDay) {
+        if (ids.length >= maxDatesToSchedule) break;
+        const [hStr, mStr] = timeStr.split(':');
+        const hour = Number.parseInt(hStr, 10);
+        const minute = Number.parseInt(mStr, 10);
+        if (Number.isNaN(hour) || Number.isNaN(minute)) continue;
+        const targetDate = new Date(year, month - 1, day, hour, minute, 0, 0);
+        if (targetDate.getTime() <= Date.now()) continue;
+
+        const id = await Notifications.scheduleNotificationAsync({
+          content: {
+            title: `用药提醒：${params.medicationName}`,
+            body: `今日应服 ${params.dosage}（每 ${params.intervalDays} 天 · ${timeStr}）`,
+            sound: 'default',
+          },
+          trigger: {
+            type: Notifications.SchedulableTriggerInputTypes.DATE,
+            date: targetDate,
+            channelId: Platform.OS === 'android' ? ANDROID_CHANNEL_ID : undefined,
+          },
+        });
+        ids.push(id);
+      }
+    }
+    return ids;
+  }
+
   for (const timeStr of params.timesOfDay) {
     const [hStr, mStr] = timeStr.split(':');
     const hour = Number.parseInt(hStr, 10);
@@ -89,6 +189,57 @@ export async function cancelMedicationReminders(notificationIds: string[]): Prom
       Notifications.cancelScheduledNotificationAsync(id).catch(() => undefined)
     )
   );
+}
+
+export async function scheduleMedicationStockReminder(params: {
+  medicationName: string;
+  alertDateStr: string;
+  daysLeftAtAlert: number;
+  stockUnit: string;
+  timeStr?: string;
+}): Promise<string | null> {
+  if (Platform.OS === 'web') return null;
+
+  const dateMatch = params.alertDateStr.trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  const timeMatch = (params.timeStr ?? '09:00').trim().match(/^(\d{2}):(\d{2})$/);
+  if (!dateMatch || !timeMatch) return null;
+
+  const year = Number(dateMatch[1]);
+  const month = Number(dateMatch[2]);
+  const day = Number(dateMatch[3]);
+  const hour = Number(timeMatch[1]);
+  const minute = Number(timeMatch[2]);
+  if (hour > 23 || minute > 59) return null;
+
+  const target = new Date(year, month - 1, day, hour, minute, 0, 0);
+  if (
+    target.getFullYear() !== year ||
+    target.getMonth() !== month - 1 ||
+    target.getDate() !== day ||
+    target.getTime() <= Date.now()
+  ) {
+    return null;
+  }
+
+  const granted = await ensureNotificationPermissions();
+  if (!granted) return null;
+
+  const cleanName = params.medicationName.trim() || '药品';
+  const daysText = params.daysLeftAtAlert > 0 ? `约 ${params.daysLeftAtAlert} 天` : '即将';
+
+  const id = await Notifications.scheduleNotificationAsync({
+    content: {
+      title: `备药提醒：「${cleanName}」余量不足`,
+      body: `按当前用量推算，「${cleanName}」剩余用量仅够服用${daysText}，请及时复诊开药或补充库存。`,
+      sound: 'default',
+    },
+    trigger: {
+      type: Notifications.SchedulableTriggerInputTypes.DATE,
+      date: target,
+      channelId: Platform.OS === 'android' ? ANDROID_CHANNEL_ID : undefined,
+    },
+  });
+  return id;
 }
 
 export async function scheduleRecheckReminder(params: {

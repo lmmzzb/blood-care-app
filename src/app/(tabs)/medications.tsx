@@ -1,8 +1,9 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect } from 'expo-router';
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
 import {
   Alert,
+  KeyboardAvoidingView,
   Modal,
   Platform,
   Pressable,
@@ -14,51 +15,213 @@ import {
   View,
 } from 'react-native';
 
+import {
+  FieldErrorText,
+  FormErrorSummary,
+  FormLabel,
+  SelectDropdown,
+} from '@/components/FormFeedback';
 import { useAppPalette } from '@/constants/palette';
 import {
+  WEEKDAY_SHORT_LABELS,
+  computeMedicationStockForecast,
   deleteMedication,
   formatDateStr,
+  formatMedicationDosageSummary,
+  formatMedicationScheduleSummary,
+  formatSlotDosageText,
+  getDailyTotalDose,
+  getDoseAmountForTime,
   getLogsForDate,
+  getLogsForDateRange,
+  isMedicationScheduledOnDate,
   listMedications,
+  parseValidDateUtc,
+  roundStockQty,
   saveMedication,
-  toggleDoseLog,
+  setDoseLogStatus,
 } from '@/db/database';
 import {
   cancelMedicationReminders,
   scheduleMedicationReminders,
+  scheduleMedicationStockReminder,
 } from '@/services/notifications';
-import type { MedicationLog, MedicationPlan } from '@/types/domain';
+import type {
+  MedicationDoseStatus,
+  MedicationLog,
+  MedicationPlan,
+  MedicationScheduleType,
+} from '@/types/domain';
 
 const PRESET_TIMES = ['07:30', '08:00', '08:30', '12:00', '18:00', '20:00', '22:00'];
+const DAILY_COUNT_PRESETS = [1, 2, 3, 4];
+const STOCK_UNIT_PRESETS = ['颗', '片', '粒', '袋', '支'];
+const MAX_STOCK_ALERT_DAYS = 15;
+const STOCK_THRESHOLD_DAY_OPTIONS = Array.from(
+  { length: MAX_STOCK_ALERT_DAYS + 1 },
+  (_, day) => ({
+    value: String(day),
+    label: day === 0 ? '用完当天提醒 (0 天)' : `提前 ${day} 天`,
+  })
+);
+
+interface DoseEntry {
+  plan: MedicationPlan;
+  time: string;
+  status: MedicationDoseStatus;
+  historicalOnly?: boolean;
+}
+
+function getMonthBounds(year: number, monthIndexZeroBased: number) {
+  const daysInMonth = new Date(year, monthIndexZeroBased + 1, 0).getDate();
+  const firstWeekday = new Date(year, monthIndexZeroBased, 1).getDay();
+  const monthStr = String(monthIndexZeroBased + 1).padStart(2, '0');
+  const monthStart = `${year}-${monthStr}-01`;
+  const monthEnd = `${year}-${monthStr}-${String(daysInMonth).padStart(2, '0')}`;
+  return { daysInMonth, firstWeekday, monthStr, monthStart, monthEnd };
+}
+
+function buildDoseEntriesForDate(
+  plans: MedicationPlan[],
+  dateLogs: MedicationLog[],
+  dateStr: string
+): DoseEntry[] {
+  const logMap = new Map<string, MedicationLog>(
+    dateLogs.map((l) => [`${l.planId}_${l.scheduledTime}`, l])
+  );
+  const planMap = new Map<string, MedicationPlan>(plans.map((p) => [p.id, p]));
+  const seenKeys = new Set<string>();
+  const entries: DoseEntry[] = [];
+
+  for (const plan of plans.filter((p) => isMedicationScheduledOnDate(p, dateStr))) {
+    for (const time of plan.timesOfDay) {
+      const key = `${plan.id}_${time}`;
+      seenKeys.add(key);
+      entries.push({
+        plan,
+        time,
+        status: logMap.get(key)?.status ?? 'none',
+      });
+    }
+  }
+
+  for (const log of dateLogs) {
+    const key = `${log.planId}_${log.scheduledTime}`;
+    if (seenKeys.has(key)) continue;
+    const plan = planMap.get(log.planId);
+    if (!plan) continue;
+    entries.push({
+      plan,
+      time: log.scheduledTime,
+      status: log.status,
+      historicalOnly: true,
+    });
+  }
+
+  return entries.sort((a, b) => a.time.localeCompare(b.time));
+}
+
+function sanitizePositiveIntInput(text: string): string {
+  return text.replace(/[^0-9]/g, '');
+}
+
+function sanitizeDecimalInput(text: string): string {
+  const cleaned = text.replace(/[^0-9.]/g, '');
+  const firstDot = cleaned.indexOf('.');
+  if (firstDot === -1) return cleaned;
+  return cleaned.slice(0, firstDot + 1) + cleaned.slice(firstDot + 1).replace(/\./g, '');
+}
 
 export default function MedicationsScreen() {
   const palette = useAppPalette();
-  const [tab, setTab] = useState<'today' | 'plans'>('today');
+  const [tab, setTab] = useState<'today' | 'calendar' | 'plans'>('today');
   const [plans, setPlans] = useState<MedicationPlan[]>([]);
-  const [logs, setLogs] = useState<MedicationLog[]>([]);
-  const [modalVisible, setModalVisible] = useState(false);
+  const [todayLogs, setTodayLogs] = useState<MedicationLog[]>([]);
+  const [monthLogs, setMonthLogs] = useState<MedicationLog[]>([]);
 
-  // Modal form state
+  const todayStr = formatDateStr();
+  const nowDate = new Date();
+  const [calYear, setCalYear] = useState(nowDate.getFullYear());
+  const [calMonth, setCalMonth] = useState(nowDate.getMonth());
+  const [selectedDateStr, setSelectedDateStr] = useState(todayStr);
+
+  // Add / Edit Modal state
+  const [modalVisible, setModalVisible] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [existingCreatedAt, setExistingCreatedAt] = useState<string | undefined>(undefined);
+  const [existingActive, setExistingActive] = useState(true);
   const [existingNotifIds, setExistingNotifIds] = useState<string[]>([]);
   const [name, setName] = useState('');
-  const [dosage, setDosage] = useState('1片');
-  const [frequencyLabel, setFrequencyLabel] = useState('每日两次');
+  const [dailyCountStr, setDailyCountStr] = useState('2');
+  const [stockUnit, setStockUnit] = useState('片');
+  const [scheduleType, setScheduleType] = useState<MedicationScheduleType>('daily');
+  const [intervalDaysStr, setIntervalDaysStr] = useState('2');
+  const [weekdays, setWeekdays] = useState<number[]>([1, 3, 5]);
+  const [startDate, setStartDate] = useState(todayStr);
+  const [endDate, setEndDate] = useState('');
   const [timesOfDay, setTimesOfDay] = useState<string[]>(['08:00', '20:00']);
+  const [doseStrByTime, setDoseStrByTime] = useState<Record<string, string>>({
+    '08:00': '1',
+    '20:00': '1',
+  });
   const [customTime, setCustomTime] = useState('');
   const [reminderEnabled, setReminderEnabled] = useState(true);
   const [note, setNote] = useState('');
 
-  const todayStr = formatDateStr();
+  // Dynamic stock tracking fields (consumption comes automatically from timesOfDay + doseStrByTime)
+  const [stockTrackingEnabled, setStockTrackingEnabled] = useState(false);
+  const [stockQuantityStr, setStockQuantityStr] = useState('42');
+  const [stockThresholdDaysStr, setStockThresholdDaysStr] = useState('3');
+  const [stockThresholdDropdownOpen, setStockThresholdDropdownOpen] = useState(false);
+  const [existingStockNotifId, setExistingStockNotifId] = useState<string | null>(null);
+
+  // Quick stock adjust/refill modal state
+  const [stockModalPlan, setStockModalPlan] = useState<MedicationPlan | null>(null);
+  const [adjustQtyStr, setAdjustQtyStr] = useState('');
+  const [adjustThresholdStr, setAdjustThresholdStr] = useState('3');
+  const [adjustThresholdDropdownOpen, setAdjustThresholdDropdownOpen] = useState(false);
+  const [stockErrors, setStockErrors] = useState<{ qty?: string; threshold?: string }>({});
+
+  // Main form validation errors
+  const medModalScrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
+  type MedErrorKey =
+    | 'name'
+    | 'intervalDays'
+    | 'weekdays'
+    | 'dailyCount'
+    | 'timesOfDay'
+    | 'dosePerTime'
+    | 'startDate'
+    | 'endDate'
+    | 'stockQuantity'
+    | 'stockThresholdDays';
+  const [formErrors, setFormErrors] = useState<Partial<Record<MedErrorKey, string>>>({});
+  const [invalidDoseTimes, setInvalidDoseTimes] = useState<string[]>([]);
+
+  const clearFormError = (key: MedErrorKey) => {
+    setFormErrors((prev) => {
+      if (!prev[key]) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+  };
+
+  const { daysInMonth, firstWeekday, monthStr, monthStart, monthEnd } = useMemo(
+    () => getMonthBounds(calYear, calMonth),
+    [calYear, calMonth]
+  );
 
   const loadAll = useCallback(async () => {
-    const [medList, todayLogs] = await Promise.all([
+    const [medList, tLogs, mLogs] = await Promise.all([
       listMedications(),
       getLogsForDate(todayStr),
+      getLogsForDateRange(monthStart, monthEnd),
     ]);
     setPlans(medList);
-    setLogs(todayLogs);
-  }, [todayStr]);
+    setTodayLogs(tLogs);
+    setMonthLogs(mLogs);
+  }, [todayStr, monthStart, monthEnd]);
 
   useFocusEffect(
     useCallback(() => {
@@ -68,36 +231,105 @@ export default function MedicationsScreen() {
 
   const openAddModal = () => {
     setEditingId(null);
+    setExistingCreatedAt(undefined);
+    setExistingActive(true);
     setExistingNotifIds([]);
     setName('');
-    setDosage('1片');
-    setFrequencyLabel('每日两次');
+    setDailyCountStr('2');
+    setStockUnit('片');
+    setScheduleType('daily');
+    setIntervalDaysStr('2');
+    setWeekdays([1, 3, 5]);
+    setStartDate(todayStr);
+    setEndDate('');
     setTimesOfDay(['08:00', '20:00']);
+    setDoseStrByTime({ '08:00': '1', '20:00': '1' });
     setCustomTime('');
     setReminderEnabled(Platform.OS !== 'web');
     setNote('');
+    setStockTrackingEnabled(false);
+    setStockQuantityStr('42');
+    setStockThresholdDaysStr('3');
+    setStockThresholdDropdownOpen(false);
+    setExistingStockNotifId(null);
+    setFormErrors({});
+    setInvalidDoseTimes([]);
     setModalVisible(true);
   };
 
   const openEditModal = (plan: MedicationPlan) => {
+    const initialDoses: Record<string, string> = {};
+    for (const t of plan.timesOfDay) {
+      initialDoses[t] = String(getDoseAmountForTime(plan, t));
+    }
     setEditingId(plan.id);
+    setExistingCreatedAt(plan.createdAt);
+    setExistingActive(plan.active);
     setExistingNotifIds(plan.notificationIds);
     setName(plan.name);
-    setDosage(plan.dosage);
-    setFrequencyLabel(plan.frequencyLabel);
+    setDailyCountStr(String(Math.max(1, plan.timesOfDay.length)));
+    setStockUnit(plan.stockUnit?.trim() || '片');
+    setScheduleType(plan.scheduleType ?? 'daily');
+    setIntervalDaysStr(String(plan.intervalDays ?? 2));
+    setWeekdays(plan.weekdays && plan.weekdays.length > 0 ? plan.weekdays : [1, 3, 5]);
+    setStartDate(plan.startDate);
+    setEndDate(plan.endDate ?? '');
     setTimesOfDay(plan.timesOfDay);
+    setDoseStrByTime(initialDoses);
     setCustomTime('');
     setReminderEnabled(plan.reminderEnabled);
     setNote(plan.note);
+    setStockTrackingEnabled(Boolean(plan.stockTrackingEnabled));
+    setStockQuantityStr(
+      plan.stockQuantity !== null && plan.stockQuantity !== undefined
+        ? String(plan.stockQuantity)
+        : ''
+    );
+    setStockThresholdDaysStr(
+      String(Math.min(MAX_STOCK_ALERT_DAYS, Math.max(0, plan.stockLowThresholdDays ?? 3)))
+    );
+    setStockThresholdDropdownOpen(false);
+    setExistingStockNotifId(plan.stockNotificationId ?? null);
+    setFormErrors({});
+    setInvalidDoseTimes([]);
     setModalVisible(true);
+  };
+
+  const openStockAdjustModal = (plan: MedicationPlan) => {
+    setStockModalPlan(plan);
+    setAdjustQtyStr(
+      plan.stockQuantity !== null && plan.stockQuantity !== undefined
+        ? String(plan.stockQuantity)
+        : '0'
+    );
+    setAdjustThresholdStr(
+      String(Math.min(MAX_STOCK_ALERT_DAYS, Math.max(0, plan.stockLowThresholdDays ?? 3)))
+    );
+    setAdjustThresholdDropdownOpen(false);
+    setStockErrors({});
   };
 
   const toggleTimeChip = (time: string) => {
     setTimesOfDay((prev) => {
       if (prev.includes(time)) {
-        return prev.length > 1 ? prev.filter((t) => t !== time) : prev;
+        if (prev.length <= 1) return prev;
+        return prev.filter((t) => t !== time);
       }
+      setDoseStrByTime((dPrev) => {
+        if (dPrev[time]) return dPrev;
+        const firstExisting = prev[0] ? dPrev[prev[0]] : undefined;
+        return { ...dPrev, [time]: firstExisting || '1' };
+      });
       return [...prev, time].sort();
+    });
+  };
+
+  const toggleWeekdayChip = (day: number) => {
+    setWeekdays((prev) => {
+      if (prev.includes(day)) {
+        return prev.length > 1 ? prev.filter((d) => d !== day) : prev;
+      }
+      return [...prev, day].sort((a, b) => a - b);
     });
   };
 
@@ -113,130 +345,544 @@ export default function MedicationsScreen() {
       return;
     }
     if (!timesOfDay.includes(clean)) {
+      setDoseStrByTime((dPrev) => ({
+        ...dPrev,
+        [clean]: (timesOfDay[0] ? dPrev[timesOfDay[0]] : undefined) || '1',
+      }));
       setTimesOfDay((prev) => [...prev, clean].sort());
     }
     setCustomTime('');
   };
 
+  const targetDailyCount = Number.parseInt(dailyCountStr.trim(), 10);
+  const isTargetCountValid = !Number.isNaN(targetDailyCount) && targetDailyCount >= 1 && targetDailyCount <= 12;
+
+  const parsedDosePerTimePreview = useMemo(() => {
+    const map: Record<string, number> = {};
+    let allValid = timesOfDay.length > 0;
+    let total = 0;
+    for (const t of timesOfDay) {
+      const val = Number.parseFloat((doseStrByTime[t] ?? '').trim());
+      if (Number.isNaN(val) || val <= 0) {
+        allValid = false;
+      } else {
+        const rounded = roundStockQty(val);
+        map[t] = rounded;
+        total += rounded;
+      }
+    }
+    return { map, allValid, total: roundStockQty(total) };
+  }, [timesOfDay, doseStrByTime]);
+
   const handleSavePlan = async () => {
+    const nextErrors: Partial<Record<MedErrorKey, string>> = {};
+    const badDoseTimes: string[] = [];
+
     if (!name.trim()) {
-      Alert.alert('提示', '请填写药品名称');
-      return;
+      nextErrors.name = '请填写药品名称';
     }
-    if (timesOfDay.length === 0) {
-      Alert.alert('提示', '请至少选择一个服药时间点');
+    if (scheduleType === 'interval_days') {
+      const iv = Number.parseInt(intervalDaysStr.trim(), 10);
+      if (Number.isNaN(iv) || iv < 1 || iv > 90) {
+        nextErrors.intervalDays = '间隔天数请填写 1 ~ 90 的整数';
+      }
+    }
+    if (scheduleType === 'weekdays' && weekdays.length === 0) {
+      nextErrors.weekdays = '请至少选择一个星期几';
+    }
+    if (!isTargetCountValid) {
+      nextErrors.dailyCount = '服药次数请填写 1 ~ 12 的纯数字';
+    } else if (timesOfDay.length !== targetDailyCount) {
+      nextErrors.timesOfDay =
+        timesOfDay.length < targetDailyCount
+          ? `还需再选 ${targetDailyCount - timesOfDay.length} 个服药时间点（当前 ${timesOfDay.length}/${targetDailyCount}）`
+          : `已选 ${timesOfDay.length} 个时间点，超出设定的 ${targetDailyCount} 次，请取消多余时间`;
+    }
+
+    for (const t of timesOfDay) {
+      const val = Number.parseFloat((doseStrByTime[t] ?? '').trim());
+      if (Number.isNaN(val) || val <= 0) {
+        badDoseTimes.push(t);
+      }
+    }
+    if (badDoseTimes.length > 0) {
+      nextErrors.dosePerTime = `请为时间点 ${badDoseTimes.join('、')} 填写大于 0 的服药数量`;
+    }
+
+    if (parseValidDateUtc(startDate) === null) {
+      nextErrors.startDate = '请按 YYYY-MM-DD 格式填写有效的开始日期';
+    }
+    const cleanEnd = endDate.trim();
+    if (cleanEnd) {
+      if (parseValidDateUtc(cleanEnd) === null) {
+        nextErrors.endDate = '停药日期格式无效，请按 YYYY-MM-DD 填写或留空';
+      } else if (parseValidDateUtc(startDate) !== null && cleanEnd < startDate.trim()) {
+        nextErrors.endDate = '停药日期不能早于开始日期';
+      }
+    }
+
+    let parsedStockQty: number | null = null;
+    let parsedThresholdDays = 3;
+    if (stockTrackingEnabled) {
+      const qty = Number.parseFloat(stockQuantityStr.trim());
+      const thresh = Number.parseInt(stockThresholdDaysStr.trim(), 10);
+      if (Number.isNaN(qty) || qty < 0) {
+        nextErrors.stockQuantity = '当前剩余数量请填写大于或等于 0 的数字';
+      } else {
+        parsedStockQty = roundStockQty(qty);
+      }
+      if (Number.isNaN(thresh) || thresh < 0 || thresh > MAX_STOCK_ALERT_DAYS) {
+        nextErrors.stockThresholdDays = `提前提醒天数请选择 0 ~ ${MAX_STOCK_ALERT_DAYS} 天`;
+      } else {
+        parsedThresholdDays = thresh;
+      }
+    }
+
+    if (Object.keys(nextErrors).length > 0) {
+      setFormErrors(nextErrors);
+      setInvalidDoseTimes(badDoseTimes);
+      medModalScrollRef.current?.scrollTo({ y: 0, animated: true });
       return;
     }
 
-    await cancelMedicationReminders(existingNotifIds);
+    setFormErrors({});
+    setInvalidDoseTimes([]);
 
+    const parsedInterval =
+      scheduleType === 'interval_days'
+        ? Number.parseInt(intervalDaysStr.trim(), 10)
+        : undefined;
+
+    await cancelMedicationReminders([
+      ...existingNotifIds,
+      ...(existingStockNotifId ? [existingStockNotifId] : []),
+    ]);
+
+    const activeState = editingId ? existingActive : true;
     let newNotificationIds: string[] = [];
-    if (reminderEnabled && Platform.OS !== 'web') {
+    if (activeState && reminderEnabled && Platform.OS !== 'web') {
       newNotificationIds = await scheduleMedicationReminders({
         medicationName: name.trim(),
-        dosage: dosage.trim() || '按医嘱',
+        dosage: formatMedicationDosageSummary({
+          id: 'tmp',
+          name: name.trim(),
+          dosage: '',
+          frequencyLabel: '',
+          timesOfDay,
+          dosePerTime: parsedDosePerTimePreview.map,
+          stockUnit: stockUnit.trim() || '片',
+          reminderEnabled: false,
+          notificationIds: [],
+          startDate: startDate.trim(),
+          endDate: null,
+          note: '',
+          active: true,
+          createdAt: '',
+        }),
         timesOfDay,
+        scheduleType,
+        intervalDays: parsedInterval,
+        weekdays,
+        startDate: startDate.trim(),
+        endDate: cleanEnd || null,
       });
+    }
+
+    const cleanUnit = stockUnit.trim() || '片';
+    const avgDosePerIntake = roundStockQty(parsedDosePerTimePreview.total / timesOfDay.length);
+    const autoFrequencyLabel =
+      scheduleType === 'interval_days'
+        ? `每 ${parsedInterval ?? 2} 天 · 每次用药日 ${targetDailyCount} 次`
+        : scheduleType === 'weekdays'
+          ? `每周 ${weekdays.map((d) => WEEKDAY_SHORT_LABELS[d]).join('、')} · ${targetDailyCount} 次`
+          : `每日 ${targetDailyCount} 次`;
+
+    const draftPlanForSummary: MedicationPlan = {
+      id: editingId ?? 'draft',
+      name: name.trim(),
+      dosage: '',
+      frequencyLabel: autoFrequencyLabel,
+      timesOfDay,
+      dosePerTime: parsedDosePerTimePreview.map,
+      scheduleType,
+      intervalDays: parsedInterval,
+      weekdays: scheduleType === 'weekdays' ? weekdays : [],
+      reminderEnabled,
+      notificationIds: [],
+      startDate: startDate.trim(),
+      endDate: cleanEnd || null,
+      note: note.trim(),
+      active: activeState,
+      createdAt: existingCreatedAt ?? new Date().toISOString(),
+      stockTrackingEnabled,
+      stockQuantity: parsedStockQty,
+      stockUnit: cleanUnit,
+      doseAmountPerIntake: avgDosePerIntake,
+      stockLowThresholdDays: parsedThresholdDays,
+      stockUpdatedAt: stockTrackingEnabled ? todayStr : null,
+      stockNotificationId: null,
+    };
+
+    const autoDosageLabel = formatMedicationDosageSummary(draftPlanForSummary);
+    draftPlanForSummary.dosage = autoDosageLabel;
+
+    let newStockNotificationId: string | null = null;
+    if (activeState && stockTrackingEnabled && Platform.OS !== 'web') {
+      const forecast = computeMedicationStockForecast(draftPlanForSummary, todayStr);
+      if (forecast && forecast.alertDateStr && !forecast.isOutOfStock) {
+        newStockNotificationId = await scheduleMedicationStockReminder({
+          medicationName: draftPlanForSummary.name,
+          alertDateStr: forecast.alertDateStr,
+          daysLeftAtAlert: Math.min(forecast.estimatedDaysLeft, forecast.thresholdDays),
+          stockUnit: forecast.unit,
+          timeStr: timesOfDay[0] ?? '09:00',
+        });
+      }
     }
 
     await saveMedication({
       id: editingId ?? undefined,
+      createdAt: existingCreatedAt,
       name: name.trim(),
-      dosage: dosage.trim() || '1次',
-      frequencyLabel: frequencyLabel.trim() || `每日 ${timesOfDay.length} 次`,
+      dosage: autoDosageLabel,
+      frequencyLabel: autoFrequencyLabel,
       timesOfDay,
-      reminderEnabled: reminderEnabled && newNotificationIds.length > 0,
+      dosePerTime: parsedDosePerTimePreview.map,
+      scheduleType,
+      intervalDays: parsedInterval,
+      weekdays: scheduleType === 'weekdays' ? weekdays : [],
+      reminderEnabled:
+        reminderEnabled &&
+        (Platform.OS === 'web' ? true : !activeState || newNotificationIds.length > 0),
       notificationIds: newNotificationIds,
-      startDate: todayStr,
-      endDate: null,
+      startDate: startDate.trim(),
+      endDate: cleanEnd || null,
       note: note.trim(),
-      active: true,
+      active: activeState,
+      stockTrackingEnabled,
+      stockQuantity: parsedStockQty,
+      stockUnit: cleanUnit,
+      doseAmountPerIntake: avgDosePerIntake,
+      stockLowThresholdDays: parsedThresholdDays,
+      stockUpdatedAt: stockTrackingEnabled ? todayStr : null,
+      stockNotificationId: newStockNotificationId,
     });
 
-    if (reminderEnabled && Platform.OS !== 'web' && newNotificationIds.length === 0) {
-      Alert.alert('已保存计划', '未获得系统通知权限，因此定时提醒未生效，可在系统设置中开启通知权限。');
+    if (activeState && reminderEnabled && Platform.OS !== 'web' && newNotificationIds.length === 0) {
+      Alert.alert('已保存计划', '未获得系统通知权限或近期暂无应服日期，因此系统定时提醒未调度。');
     }
 
     setModalVisible(false);
     await loadAll();
   };
 
+  const handleSaveQuickStock = async () => {
+    if (!stockModalPlan) return;
+    const qty = Number.parseFloat(adjustQtyStr.trim());
+    const thresh = Number.parseInt(adjustThresholdStr.trim(), 10);
+    const nextStockErrs: { qty?: string; threshold?: string } = {};
+    if (Number.isNaN(qty) || qty < 0) {
+      nextStockErrs.qty = '剩余数量请填写大于或等于 0 的数字';
+    }
+    if (Number.isNaN(thresh) || thresh < 0 || thresh > MAX_STOCK_ALERT_DAYS) {
+      nextStockErrs.threshold = `提前提醒天数请选择 0 ~ ${MAX_STOCK_ALERT_DAYS} 天`;
+    }
+    if (Object.keys(nextStockErrs).length > 0) {
+      setStockErrors(nextStockErrs);
+      return;
+    }
+    setStockErrors({});
+
+    if (stockModalPlan.stockNotificationId) {
+      await cancelMedicationReminders([stockModalPlan.stockNotificationId]);
+    }
+
+    const dailyTotal = Math.max(0.01, getDailyTotalDose(stockModalPlan));
+    const fallbackPerIntake =
+      stockModalPlan.timesOfDay.length > 0
+        ? roundStockQty(dailyTotal / stockModalPlan.timesOfDay.length)
+        : 1;
+
+    const updatedCandidate: MedicationPlan = {
+      ...stockModalPlan,
+      stockTrackingEnabled: true,
+      stockQuantity: roundStockQty(qty),
+      stockUnit: stockModalPlan.stockUnit?.trim() || '片',
+      doseAmountPerIntake: stockModalPlan.doseAmountPerIntake ?? fallbackPerIntake,
+      stockLowThresholdDays: thresh,
+      stockUpdatedAt: todayStr,
+      stockNotificationId: null,
+    };
+
+    let newStockNotifId: string | null = null;
+    if (updatedCandidate.active && Platform.OS !== 'web') {
+      const forecast = computeMedicationStockForecast(updatedCandidate, todayStr);
+      if (forecast && forecast.alertDateStr && !forecast.isOutOfStock) {
+        newStockNotifId = await scheduleMedicationStockReminder({
+          medicationName: updatedCandidate.name,
+          alertDateStr: forecast.alertDateStr,
+          daysLeftAtAlert: Math.min(forecast.estimatedDaysLeft, forecast.thresholdDays),
+          stockUnit: forecast.unit,
+          timeStr: updatedCandidate.timesOfDay[0] ?? '09:00',
+        });
+      }
+    }
+
+    await saveMedication({ ...updatedCandidate, stockNotificationId: newStockNotifId });
+    setStockModalPlan(null);
+    await loadAll();
+  };
+
   const handleToggleActive = async (plan: MedicationPlan) => {
     const nextActive = !plan.active;
     let notificationIds = plan.notificationIds;
+    let stockNotificationId = plan.stockNotificationId ?? null;
     if (!nextActive) {
-      await cancelMedicationReminders(plan.notificationIds);
+      await cancelMedicationReminders([
+        ...plan.notificationIds,
+        ...(plan.stockNotificationId ? [plan.stockNotificationId] : []),
+      ]);
       notificationIds = [];
-    } else if (plan.reminderEnabled && Platform.OS !== 'web') {
-      notificationIds = await scheduleMedicationReminders({
-        medicationName: plan.name,
-        dosage: plan.dosage,
-        timesOfDay: plan.timesOfDay,
-      });
+      stockNotificationId = null;
+    } else {
+      if (plan.reminderEnabled && Platform.OS !== 'web') {
+        notificationIds = await scheduleMedicationReminders({
+          medicationName: plan.name,
+          dosage: formatMedicationDosageSummary(plan),
+          timesOfDay: plan.timesOfDay,
+          scheduleType: plan.scheduleType,
+          intervalDays: plan.intervalDays,
+          weekdays: plan.weekdays,
+          startDate: plan.startDate,
+          endDate: plan.endDate,
+        });
+      }
+      if (plan.stockTrackingEnabled && Platform.OS !== 'web') {
+        const forecast = computeMedicationStockForecast({ ...plan, active: true }, todayStr);
+        if (forecast && forecast.alertDateStr && !forecast.isOutOfStock) {
+          stockNotificationId = await scheduleMedicationStockReminder({
+            medicationName: plan.name,
+            alertDateStr: forecast.alertDateStr,
+            daysLeftAtAlert: Math.min(forecast.estimatedDaysLeft, forecast.thresholdDays),
+            stockUnit: forecast.unit,
+            timeStr: plan.timesOfDay[0] ?? '09:00',
+          });
+        }
+      }
     }
-    await saveMedication({ ...plan, active: nextActive, notificationIds });
+    await saveMedication({ ...plan, active: nextActive, notificationIds, stockNotificationId });
     await loadAll();
   };
 
   const handleDeletePlan = (plan: MedicationPlan) => {
     const doDelete = async () => {
-      await cancelMedicationReminders(plan.notificationIds);
+      await cancelMedicationReminders([
+        ...plan.notificationIds,
+        ...(plan.stockNotificationId ? [plan.stockNotificationId] : []),
+      ]);
       await deleteMedication(plan.id);
       await loadAll();
     };
     if (Platform.OS === 'web') {
-      doDelete();
+      void doDelete();
       return;
     }
     Alert.alert('删除用药计划', `确定删除「${plan.name}」吗？相关打卡记录也会一并清除。`, [
       { text: '取消', style: 'cancel' },
-      { text: '删除', style: 'destructive', onPress: doDelete },
+      { text: '删除', style: 'destructive', onPress: () => void doDelete() },
     ]);
   };
 
-  const logSet = new Set(logs.map((l) => `${l.planId}_${l.scheduledTime}`));
-  const todaySlots = plans
-    .filter((p) => p.active)
-    .flatMap((p) =>
-      p.timesOfDay.map((t) => ({
-        plan: p,
-        time: t,
-        taken: logSet.has(`${p.id}_${t}`),
-      }))
-    )
-    .sort((a, b) => a.time.localeCompare(b.time));
+  const handleSetDoseStatus = async (
+    planId: string,
+    dateStr: string,
+    scheduledTime: string,
+    status: MedicationDoseStatus
+  ) => {
+    await setDoseLogStatus(planId, dateStr, scheduledTime, status);
+    await loadAll();
+  };
+
+  const shiftMonth = (delta: number) => {
+    const target = new Date(calYear, calMonth + delta, 1);
+    const nextY = target.getFullYear();
+    const nextM = target.getMonth();
+    setCalYear(nextY);
+    setCalMonth(nextM);
+    const nextMonthStr = String(nextM + 1).padStart(2, '0');
+    if (todayStr.startsWith(`${nextY}-${nextMonthStr}`)) {
+      setSelectedDateStr(todayStr);
+    } else {
+      setSelectedDateStr(`${nextY}-${nextMonthStr}-01`);
+    }
+  };
+
+  const todaySlots = useMemo(
+    () => buildDoseEntriesForDate(plans, todayLogs, todayStr),
+    [plans, todayLogs, todayStr]
+  );
+
+  const monthLogsByDate = useMemo(() => {
+    const map = new Map<string, MedicationLog[]>();
+    for (const log of monthLogs) {
+      const arr = map.get(log.dateStr) ?? [];
+      arr.push(log);
+      map.set(log.dateStr, arr);
+    }
+    return map;
+  }, [monthLogs]);
+
+  const calendarCells = useMemo(() => {
+    const cells: Array<{
+      key: string;
+      dayNum: number | null;
+      dateStr: string | null;
+      dotColor: string | null;
+    }> = [];
+    for (let i = 0; i < firstWeekday; i++) {
+      cells.push({ key: `pad_${i}`, dayNum: null, dateStr: null, dotColor: null });
+    }
+    for (let day = 1; day <= daysInMonth; day++) {
+      const dateStr = `${calYear}-${monthStr}-${String(day).padStart(2, '0')}`;
+      const entries = buildDoseEntriesForDate(plans, monthLogsByDate.get(dateStr) ?? [], dateStr);
+      let dotColor: string | null = null;
+      if (entries.length > 0) {
+        if (dateStr > todayStr) {
+          dotColor = palette.info;
+        } else {
+          const taken = entries.filter((e) => e.status === 'taken').length;
+          const skipped = entries.filter((e) => e.status === 'skipped').length;
+          const handled = taken + skipped;
+          if (taken > 0 && handled >= entries.length) {
+            dotColor = palette.normal;
+          } else if (handled > 0) {
+            dotColor = palette.low;
+          } else {
+            dotColor = palette.high;
+          }
+        }
+      }
+      cells.push({ key: dateStr, dayNum: day, dateStr, dotColor });
+    }
+    return cells;
+  }, [firstWeekday, daysInMonth, calYear, monthStr, plans, monthLogsByDate, todayStr, palette]);
+
+  const selectedDateEntries = useMemo(() => {
+    const logsForSelected = monthLogsByDate.get(selectedDateStr) ?? [];
+    return buildDoseEntriesForDate(plans, logsForSelected, selectedDateStr);
+  }, [plans, monthLogsByDate, selectedDateStr]);
+
+  const selectedWeekdayLabel = useMemo(() => {
+    const utc = parseValidDateUtc(selectedDateStr);
+    if (utc === null) return '';
+    return `周${WEEKDAY_SHORT_LABELS[new Date(utc).getUTCDay()]}`;
+  }, [selectedDateStr]);
+
+  const monthTakenCount = monthLogs.filter((l) => l.status === 'taken').length;
+  const monthSkippedCount = monthLogs.filter((l) => l.status === 'skipped').length;
+
+  const modalStockForecast = useMemo(() => {
+    if (!stockTrackingEnabled || !parsedDosePerTimePreview.allValid) return null;
+    const qty = Number.parseFloat(stockQuantityStr.trim());
+    const thresh = Number.parseInt(stockThresholdDaysStr.trim(), 10);
+    if (Number.isNaN(qty) || qty < 0) return null;
+    const iv = Number.parseInt(intervalDaysStr.trim(), 10);
+    return computeMedicationStockForecast(
+      {
+        id: 'preview',
+        name: name.trim() || '药品',
+        dosage: '',
+        frequencyLabel: '',
+        timesOfDay,
+        dosePerTime: parsedDosePerTimePreview.map,
+        scheduleType,
+        intervalDays: scheduleType === 'interval_days' && !Number.isNaN(iv) ? iv : undefined,
+        weekdays,
+        reminderEnabled: false,
+        notificationIds: [],
+        startDate: parseValidDateUtc(startDate) !== null ? startDate.trim() : todayStr,
+        endDate: endDate.trim() && parseValidDateUtc(endDate) !== null ? endDate.trim() : null,
+        note: '',
+        active: true,
+        createdAt: '',
+        stockTrackingEnabled: true,
+        stockQuantity: qty,
+        stockUnit: stockUnit.trim() || '片',
+        doseAmountPerIntake:
+          timesOfDay.length > 0 ? roundStockQty(parsedDosePerTimePreview.total / timesOfDay.length) : 1,
+        stockLowThresholdDays: Number.isNaN(thresh) ? 3 : Math.max(0, thresh),
+      },
+      todayStr
+    );
+  }, [
+    stockTrackingEnabled,
+    stockQuantityStr,
+    stockThresholdDaysStr,
+    stockUnit,
+    intervalDaysStr,
+    name,
+    timesOfDay,
+    parsedDosePerTimePreview,
+    scheduleType,
+    weekdays,
+    startDate,
+    endDate,
+    todayStr,
+  ]);
+
+  const adjustModalForecast = useMemo(() => {
+    if (!stockModalPlan) return null;
+    const qty = Number.parseFloat(adjustQtyStr.trim());
+    const thresh = Number.parseInt(adjustThresholdStr.trim(), 10);
+    if (Number.isNaN(qty) || qty < 0) return null;
+    return computeMedicationStockForecast(
+      {
+        ...stockModalPlan,
+        active: true,
+        stockTrackingEnabled: true,
+        stockQuantity: qty,
+        stockLowThresholdDays: Number.isNaN(thresh) ? 3 : Math.max(0, thresh),
+      },
+      todayStr
+    );
+  }, [stockModalPlan, adjustQtyStr, adjustThresholdStr, todayStr]);
 
   return (
     <View style={[styles.container, { backgroundColor: palette.background }]}>
-      {/* Top Switch + Add Button */}
+      {/* Top 3-Segment Switch + Add Button */}
       <View style={styles.topBar}>
         <View style={[styles.segmentWrap, { backgroundColor: palette.cardAlt }]}>
           <Pressable
             onPress={() => setTab('today')}
-            style={[
-              styles.segmentBtn,
-              tab === 'today' && { backgroundColor: palette.card },
-            ]}>
+            style={[styles.segmentBtn, tab === 'today' && { backgroundColor: palette.card }]}>
             <Text
               style={[
                 styles.segmentText,
                 { color: tab === 'today' ? palette.primary : palette.textSecondary },
               ]}>
-              今日打卡 ({todaySlots.filter((s) => s.taken).length}/{todaySlots.length})
+              今日 ({todaySlots.filter((s) => s.status === 'taken').length}/{todaySlots.length})
+            </Text>
+          </Pressable>
+          <Pressable
+            onPress={() => setTab('calendar')}
+            style={[styles.segmentBtn, tab === 'calendar' && { backgroundColor: palette.card }]}>
+            <Text
+              style={[
+                styles.segmentText,
+                { color: tab === 'calendar' ? palette.primary : palette.textSecondary },
+              ]}>
+              服药日历
             </Text>
           </Pressable>
           <Pressable
             onPress={() => setTab('plans')}
-            style={[
-              styles.segmentBtn,
-              tab === 'plans' && { backgroundColor: palette.card },
-            ]}>
+            style={[styles.segmentBtn, tab === 'plans' && { backgroundColor: palette.card }]}>
             <Text
               style={[
                 styles.segmentText,
                 { color: tab === 'plans' ? palette.primary : palette.textSecondary },
               ]}>
-              用药计划 ({plans.length})
+              计划 ({plans.length})
             </Text>
           </Pressable>
         </View>
@@ -252,182 +898,782 @@ export default function MedicationsScreen() {
       <ScrollView contentContainerStyle={styles.content}>
         {tab === 'today' ? (
           todaySlots.length === 0 ? (
-            <View style={[styles.emptyCard, { backgroundColor: palette.card, borderColor: palette.border }]}>
+            <View
+              style={[
+                styles.emptyCard,
+                { backgroundColor: palette.card, borderColor: palette.border },
+              ]}>
               <Ionicons name="medkit-outline" size={38} color={palette.textMuted} />
-              <Text style={[styles.emptyTitle, { color: palette.text }]}>今日暂无待服药记录</Text>
+              <Text style={[styles.emptyTitle, { color: palette.text }]}>今日暂无应服药记录</Text>
               <Text style={[styles.emptySub, { color: palette.textMuted }]}>
-                点击右上角「+ 新增」添加医嘱用药，即可每日打卡与定时提醒。
+                点击右上角「+ 新增」添加每日、隔 N 天或每周固定日用药计划。
               </Text>
             </View>
           ) : (
-            todaySlots.map((slot) => (
-              <Pressable
-                key={`${slot.plan.id}_${slot.time}`}
-                onPress={async () => {
-                  await toggleDoseLog(slot.plan.id, todayStr, slot.time);
-                  await loadAll();
-                }}
-                style={[
-                  styles.doseCard,
-                  {
-                    backgroundColor: slot.taken ? palette.normalSoft : palette.card,
-                    borderColor: slot.taken ? palette.normal : palette.border,
-                  },
-                ]}>
-                <View style={styles.timeBadge}>
-                  <Text style={[styles.timeText, { color: palette.primary }]}>{slot.time}</Text>
-                </View>
-                <View style={{ flex: 1 }}>
-                  <Text
+            todaySlots.map((slot) => {
+              const isTaken = slot.status === 'taken';
+              const isSkipped = slot.status === 'skipped';
+              const forecast = computeMedicationStockForecast(slot.plan, todayStr);
+              return (
+                <Pressable
+                  key={`${slot.plan.id}_${slot.time}`}
+                  onPress={() =>
+                    void handleSetDoseStatus(
+                      slot.plan.id,
+                      todayStr,
+                      slot.time,
+                      isTaken ? 'none' : 'taken'
+                    )
+                  }
+                  style={[
+                    styles.doseCard,
+                    {
+                      backgroundColor: isTaken
+                        ? palette.normalSoft
+                        : isSkipped
+                          ? palette.lowSoft
+                          : palette.card,
+                      borderColor: isTaken
+                        ? palette.normal
+                        : isSkipped
+                          ? palette.low
+                          : palette.border,
+                    },
+                  ]}>
+                  <View style={styles.timeBadge}>
+                    <Text style={[styles.timeText, { color: palette.primary }]}>{slot.time}</Text>
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text
+                      style={[
+                        styles.medName,
+                        {
+                          color: palette.text,
+                          textDecorationLine: isTaken ? 'line-through' : 'none',
+                        },
+                      ]}>
+                      {slot.plan.name}
+                    </Text>
+                    <Text style={[styles.medSub, { color: palette.textSecondary }]}>
+                      本顿 {formatSlotDosageText(slot.plan, slot.time)} ·{' '}
+                      {formatMedicationScheduleSummary(slot.plan)}
+                    </Text>
+                    {forecast ? (
+                      <Text
+                        style={{
+                          fontSize: 11,
+                          fontWeight: '700',
+                          marginTop: 2,
+                          color: forecast.isLowStock ? palette.high : palette.primaryDark,
+                        }}>
+                        余 {forecast.remaining} {forecast.unit}（预计可用 {forecast.estimatedDaysLeft} 天）
+                      </Text>
+                    ) : null}
+                    {slot.plan.note ? (
+                      <Text style={[styles.medNote, { color: palette.textMuted }]}>
+                        {slot.plan.note}
+                      </Text>
+                    ) : null}
+                  </View>
+                  <Pressable
+                    onPress={() =>
+                      void handleSetDoseStatus(
+                        slot.plan.id,
+                        todayStr,
+                        slot.time,
+                        isSkipped ? 'none' : 'skipped'
+                      )
+                    }
                     style={[
-                      styles.medName,
+                      styles.skipBtn,
                       {
-                        color: palette.text,
-                        textDecorationLine: slot.taken ? 'line-through' : 'none',
+                        backgroundColor: isSkipped ? palette.low : palette.cardAlt,
+                        borderColor: isSkipped ? palette.low : palette.border,
                       },
                     ]}>
-                    {slot.plan.name}
-                  </Text>
-                  <Text style={[styles.medSub, { color: palette.textSecondary }]}>
-                    {slot.plan.dosage} · {slot.plan.frequencyLabel}
-                  </Text>
-                  {slot.plan.note ? (
-                    <Text style={[styles.medNote, { color: palette.textMuted }]}>
-                      {slot.plan.note}
+                    <Text
+                      style={{
+                        fontSize: 11,
+                        fontWeight: '700',
+                        color: isSkipped ? '#FFFFFF' : palette.textSecondary,
+                      }}>
+                      {isSkipped ? '已跳过' : '跳过'}
                     </Text>
-                  ) : null}
-                </View>
-                <Ionicons
-                  name={slot.taken ? 'checkmark-circle' : 'ellipse-outline'}
-                  size={28}
-                  color={slot.taken ? palette.normal : palette.textMuted}
-                />
-              </Pressable>
-            ))
+                  </Pressable>
+                  <Ionicons
+                    name={
+                      isTaken
+                        ? 'checkmark-circle'
+                        : isSkipped
+                          ? 'remove-circle-outline'
+                          : 'ellipse-outline'
+                    }
+                    size={26}
+                    color={isTaken ? palette.normal : isSkipped ? palette.low : palette.textMuted}
+                  />
+                </Pressable>
+              );
+            })
           )
-        ) : plans.length === 0 ? (
-          <View style={[styles.emptyCard, { backgroundColor: palette.card, borderColor: palette.border }]}>
-            <Text style={[styles.emptyTitle, { color: palette.text }]}>暂无用药计划</Text>
-          </View>
-        ) : (
-          plans.map((plan) => (
+        ) : tab === 'calendar' ? (
+          <>
             <View
-              key={plan.id}
               style={[
-                styles.planCard,
-                {
-                  backgroundColor: palette.card,
-                  borderColor: palette.border,
-                  opacity: plan.active ? 1 : 0.65,
-                },
+                styles.calendarCard,
+                { backgroundColor: palette.card, borderColor: palette.border },
               ]}>
-              <View style={styles.planTop}>
-                <View style={{ flex: 1 }}>
-                  <Text style={[styles.medName, { color: palette.text }]}>{plan.name}</Text>
-                  <Text style={[styles.medSub, { color: palette.textSecondary }]}>
-                    {plan.dosage} · {plan.frequencyLabel}
+              <View style={styles.calHeader}>
+                <Pressable onPress={() => shiftMonth(-1)} style={styles.calNavBtn}>
+                  <Ionicons name="chevron-back" size={18} color={palette.text} />
+                </Pressable>
+                <View style={styles.calTitleWrap}>
+                  <Text style={[styles.calTitle, { color: palette.text }]}>
+                    {calYear} 年 {calMonth + 1} 月
+                  </Text>
+                  <Text style={{ fontSize: 11, color: palette.textSecondary }}>
+                    已服 {monthTakenCount} 次 · 跳过 {monthSkippedCount} 次
                   </Text>
                 </View>
-                <Switch
-                  value={plan.active}
-                  onValueChange={() => handleToggleActive(plan)}
-                  trackColor={{ false: palette.border, true: palette.primary }}
-                />
+                <Pressable
+                  onPress={() => {
+                    const now = new Date();
+                    setCalYear(now.getFullYear());
+                    setCalMonth(now.getMonth());
+                    setSelectedDateStr(todayStr);
+                  }}
+                  style={[styles.todayChip, { backgroundColor: palette.primarySoft }]}>
+                  <Text style={{ fontSize: 11, fontWeight: '700', color: palette.primaryDark }}>
+                    今天
+                  </Text>
+                </Pressable>
+                <Pressable onPress={() => shiftMonth(1)} style={styles.calNavBtn}>
+                  <Ionicons name="chevron-forward" size={18} color={palette.text} />
+                </Pressable>
               </View>
 
-              <View style={styles.timesRow}>
-                {plan.timesOfDay.map((t) => (
-                  <View key={t} style={[styles.timeChip, { backgroundColor: palette.primarySurface }]}>
-                    <Ionicons name="time-outline" size={13} color={palette.primary} />
-                    <Text style={{ fontSize: 12, fontWeight: '700', color: palette.primaryDark }}>
-                      {t}
+              <View style={styles.weekRow}>
+                {WEEKDAY_SHORT_LABELS.map((w) => (
+                  <View key={w} style={styles.weekCell}>
+                    <Text style={{ fontSize: 11, fontWeight: '700', color: palette.textMuted }}>
+                      {w}
                     </Text>
                   </View>
                 ))}
-                {plan.reminderEnabled && (
-                  <View style={[styles.timeChip, { backgroundColor: palette.infoSoft }]}>
-                    <Ionicons name="notifications-outline" size={13} color={palette.info} />
-                    <Text style={{ fontSize: 11, fontWeight: '600', color: palette.info }}>
-                      系统提醒已开
-                    </Text>
-                  </View>
-                )}
               </View>
 
-              {plan.note ? (
-                <Text style={[styles.medNote, { color: palette.textSecondary }]}>
-                  注意事项：{plan.note}
-                </Text>
-              ) : null}
+              <View style={styles.daysGrid}>
+                {calendarCells.map((cell) => {
+                  if (!cell.dateStr || cell.dayNum === null) {
+                    return <View key={cell.key} style={styles.dayCell} />;
+                  }
+                  const isSelected = cell.dateStr === selectedDateStr;
+                  const isToday = cell.dateStr === todayStr;
+                  return (
+                    <Pressable
+                      key={cell.key}
+                      onPress={() => setSelectedDateStr(cell.dateStr!)}
+                      style={[
+                        styles.dayCell,
+                        isSelected && {
+                          backgroundColor: palette.primary,
+                          borderRadius: 10,
+                        },
+                        !isSelected &&
+                          isToday && {
+                            borderWidth: 1,
+                            borderColor: palette.primary,
+                            borderRadius: 10,
+                          },
+                      ]}>
+                      <Text
+                        style={{
+                          fontSize: 13,
+                          fontWeight: isSelected || isToday ? '800' : '500',
+                          color: isSelected
+                            ? '#FFFFFF'
+                            : isToday
+                              ? palette.primary
+                              : palette.text,
+                        }}>
+                        {cell.dayNum}
+                      </Text>
+                      <View
+                        style={[
+                          styles.statusDot,
+                          {
+                            backgroundColor: cell.dotColor
+                              ? isSelected
+                                ? '#FFFFFF'
+                                : cell.dotColor
+                              : 'transparent',
+                          },
+                        ]}
+                      />
+                    </Pressable>
+                  );
+                })}
+              </View>
 
-              <View style={[styles.planActions, { borderTopColor: palette.border }]}>
-                <Pressable onPress={() => openEditModal(plan)} style={styles.planActionBtn}>
-                  <Ionicons name="create-outline" size={16} color={palette.primary} />
-                  <Text style={{ fontSize: 13, color: palette.primary, fontWeight: '600' }}>
-                    编辑
-                  </Text>
-                </Pressable>
-                <Pressable onPress={() => handleDeletePlan(plan)} style={styles.planActionBtn}>
-                  <Ionicons name="trash-outline" size={16} color={palette.high} />
-                  <Text style={{ fontSize: 13, color: palette.high, fontWeight: '600' }}>
-                    删除
-                  </Text>
-                </Pressable>
+              <View style={[styles.legendRow, { borderTopColor: palette.border }]}>
+                <View style={styles.legendItem}>
+                  <View style={[styles.legendDot, { backgroundColor: palette.normal }]} />
+                  <Text style={[styles.legendText, { color: palette.textSecondary }]}>已完成</Text>
+                </View>
+                <View style={styles.legendItem}>
+                  <View style={[styles.legendDot, { backgroundColor: palette.low }]} />
+                  <Text style={[styles.legendText, { color: palette.textSecondary }]}>部分/跳过</Text>
+                </View>
+                <View style={styles.legendItem}>
+                  <View style={[styles.legendDot, { backgroundColor: palette.high }]} />
+                  <Text style={[styles.legendText, { color: palette.textSecondary }]}>未打卡</Text>
+                </View>
+                <View style={styles.legendItem}>
+                  <View style={[styles.legendDot, { backgroundColor: palette.info }]} />
+                  <Text style={[styles.legendText, { color: palette.textSecondary }]}>未来计划</Text>
+                </View>
               </View>
             </View>
-          ))
+
+            <View
+              style={[
+                styles.planCard,
+                { backgroundColor: palette.card, borderColor: palette.border },
+              ]}>
+              <View style={styles.selectedHeader}>
+                <Text style={[styles.medName, { color: palette.text }]}>
+                  {selectedDateStr}（{selectedWeekdayLabel}）
+                </Text>
+                <Text style={{ fontSize: 12, color: palette.textSecondary }}>
+                  共 {selectedDateEntries.length} 项
+                </Text>
+              </View>
+
+              {selectedDateEntries.length === 0 ? (
+                <Text style={{ fontSize: 13, color: palette.textMuted, paddingVertical: 8 }}>
+                  当天暂无排期用药记录
+                </Text>
+              ) : (
+                selectedDateEntries.map((entry) => {
+                  const isTaken = entry.status === 'taken';
+                  const isSkipped = entry.status === 'skipped';
+                  return (
+                    <View
+                      key={`${entry.plan.id}_${entry.time}`}
+                      style={[
+                        styles.histRow,
+                        {
+                          backgroundColor: isTaken
+                            ? palette.normalSoft
+                            : isSkipped
+                              ? palette.lowSoft
+                              : palette.cardAlt,
+                          borderColor: isTaken
+                            ? palette.normal
+                            : isSkipped
+                              ? palette.low
+                              : palette.border,
+                        },
+                      ]}>
+                      <View style={{ flex: 1 }}>
+                        <Text style={{ fontSize: 14, fontWeight: '700', color: palette.text }}>
+                          {entry.time} · {entry.plan.name}
+                        </Text>
+                        <Text style={{ fontSize: 12, color: palette.textSecondary, marginTop: 2 }}>
+                          本顿 {formatSlotDosageText(entry.plan, entry.time)}
+                          {entry.historicalOnly ? ' · 历史打卡记录' : ''}
+                        </Text>
+                      </View>
+                      <Pressable
+                        onPress={() =>
+                          void handleSetDoseStatus(
+                            entry.plan.id,
+                            selectedDateStr,
+                            entry.time,
+                            isTaken ? 'none' : 'taken'
+                          )
+                        }
+                        style={[
+                          styles.histActionBtn,
+                          {
+                            backgroundColor: isTaken ? palette.normal : palette.card,
+                            borderColor: isTaken ? palette.normal : palette.border,
+                          },
+                        ]}>
+                        <Text
+                          style={{
+                            fontSize: 11,
+                            fontWeight: '700',
+                            color: isTaken ? '#FFFFFF' : palette.normal,
+                          }}>
+                          {isTaken ? '已服用' : selectedDateStr < todayStr ? '补卡' : '服用'}
+                        </Text>
+                      </Pressable>
+                      <Pressable
+                        onPress={() =>
+                          void handleSetDoseStatus(
+                            entry.plan.id,
+                            selectedDateStr,
+                            entry.time,
+                            isSkipped ? 'none' : 'skipped'
+                          )
+                        }
+                        style={[
+                          styles.histActionBtn,
+                          {
+                            backgroundColor: isSkipped ? palette.low : palette.card,
+                            borderColor: isSkipped ? palette.low : palette.border,
+                          },
+                        ]}>
+                        <Text
+                          style={{
+                            fontSize: 11,
+                            fontWeight: '700',
+                            color: isSkipped ? '#FFFFFF' : palette.low,
+                          }}>
+                          {isSkipped ? '已跳过' : '跳过'}
+                        </Text>
+                      </Pressable>
+                    </View>
+                  );
+                })
+              )}
+            </View>
+          </>
+        ) : plans.length === 0 ? (
+          <View
+            style={[
+              styles.emptyCard,
+              { backgroundColor: palette.card, borderColor: palette.border },
+            ]}>
+            <Text style={[styles.emptyTitle, { color: palette.text }]}>暂无用药计划</Text>
+          </View>
+        ) : (
+          plans.map((plan) => {
+            const stockForecast = computeMedicationStockForecast(plan, todayStr);
+            return (
+              <View
+                key={plan.id}
+                style={[
+                  styles.planCard,
+                  {
+                    backgroundColor: palette.card,
+                    borderColor:
+                      stockForecast && stockForecast.isLowStock ? palette.high : palette.border,
+                    opacity: plan.active ? 1 : 0.65,
+                  },
+                ]}>
+                <View style={styles.planTop}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.medName, { color: palette.text }]}>{plan.name}</Text>
+                    <Text style={[styles.medSub, { color: palette.textSecondary }]}>
+                      {formatMedicationDosageSummary(plan)} · {plan.frequencyLabel}
+                    </Text>
+                    <Text style={{ fontSize: 11, color: palette.textMuted, marginTop: 2 }}>
+                      {formatMedicationScheduleSummary(plan)} · 起 {plan.startDate}
+                      {plan.endDate ? ` 止 ${plan.endDate}` : ''}
+                    </Text>
+                  </View>
+                  <Switch
+                    value={plan.active}
+                    onValueChange={() => void handleToggleActive(plan)}
+                    trackColor={{ false: palette.border, true: palette.primary }}
+                  />
+                </View>
+
+                <View style={styles.timesRow}>
+                  {plan.timesOfDay.map((t) => (
+                    <View key={t} style={[styles.timeChip, { backgroundColor: palette.primarySurface }]}>
+                      <Ionicons name="time-outline" size={13} color={palette.primary} />
+                      <Text style={{ fontSize: 12, fontWeight: '700', color: palette.primaryDark }}>
+                        {t} · {formatSlotDosageText(plan, t)}
+                      </Text>
+                    </View>
+                  ))}
+                  {plan.reminderEnabled && (
+                    <View style={[styles.timeChip, { backgroundColor: palette.infoSoft }]}>
+                      <Ionicons name="notifications-outline" size={13} color={palette.info} />
+                      <Text style={{ fontSize: 11, fontWeight: '600', color: palette.info }}>
+                        系统提醒已开
+                      </Text>
+                    </View>
+                  )}
+                </View>
+
+                {stockForecast ? (
+                  <View
+                    style={[
+                      styles.stockBox,
+                      {
+                        backgroundColor: stockForecast.isLowStock
+                          ? palette.highSoft
+                          : palette.primarySurface,
+                        borderColor: stockForecast.isLowStock ? palette.high : palette.primarySoft,
+                      },
+                    ]}>
+                    <View style={{ flex: 1, gap: 2 }}>
+                      <Text
+                        style={{
+                          fontSize: 12,
+                          fontWeight: '800',
+                          color: stockForecast.isLowStock ? palette.high : palette.primaryDark,
+                        }}>
+                        余药监测：剩余 {stockForecast.remaining} {stockForecast.unit}
+                        {stockForecast.isOutOfStock
+                          ? '（已用完）'
+                          : ` · 约可用 ${stockForecast.estimatedDaysLeft} 天`}
+                      </Text>
+                      <Text style={{ fontSize: 11, color: palette.textSecondary }}>
+                        日耗 {stockForecast.dailyDoseOnScheduledDay} {stockForecast.unit}/服药日
+                        {stockForecast.runOutDateStr
+                          ? ` · 约 ${stockForecast.runOutDateStr} 用完`
+                          : ''}
+                        {` · 提前 ${stockForecast.thresholdDays} 天预警`}
+                      </Text>
+                    </View>
+                  </View>
+                ) : null}
+
+                {plan.note ? (
+                  <Text style={[styles.medNote, { color: palette.textSecondary }]}>
+                    注意事项：{plan.note}
+                  </Text>
+                ) : null}
+
+                <View style={[styles.planActions, { borderTopColor: palette.border }]}>
+                  <Pressable onPress={() => openStockAdjustModal(plan)} style={styles.planActionBtn}>
+                    <Ionicons name="cube-outline" size={16} color={palette.info} />
+                    <Text style={{ fontSize: 13, color: palette.info, fontWeight: '600' }}>
+                      {stockForecast ? '补药/校准' : '设余量监测'}
+                    </Text>
+                  </Pressable>
+                  <Pressable onPress={() => openEditModal(plan)} style={styles.planActionBtn}>
+                    <Ionicons name="create-outline" size={16} color={palette.primary} />
+                    <Text style={{ fontSize: 13, color: palette.primary, fontWeight: '600' }}>
+                      编辑
+                    </Text>
+                  </Pressable>
+                  <Pressable onPress={() => handleDeletePlan(plan)} style={styles.planActionBtn}>
+                    <Ionicons name="trash-outline" size={16} color={palette.high} />
+                    <Text style={{ fontSize: 13, color: palette.high, fontWeight: '600' }}>
+                      删除
+                    </Text>
+                  </Pressable>
+                </View>
+              </View>
+            );
+          })
         )}
       </ScrollView>
 
       {/* Add / Edit Medication Modal */}
-      <Modal visible={modalVisible} animationType="slide" transparent>
-        <View style={styles.modalOverlay}>
+      <Modal
+        visible={modalVisible}
+        animationType="slide"
+        transparent
+        onRequestClose={() => setModalVisible(false)}>
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          style={styles.modalOverlay}>
+          <Pressable style={StyleSheet.absoluteFill} onPress={() => setModalVisible(false)} />
           <View style={[styles.modalCard, { backgroundColor: palette.card }]}>
             <View style={styles.modalHeader}>
               <Text style={[styles.modalTitle, { color: palette.text }]}>
                 {editingId ? '编辑用药计划' : '新增用药计划'}
               </Text>
-              <Pressable onPress={() => setModalVisible(false)}>
+              <Pressable onPress={() => setModalVisible(false)} hitSlop={8}>
                 <Ionicons name="close" size={24} color={palette.textSecondary} />
               </Pressable>
             </View>
 
-            <ScrollView contentContainerStyle={styles.modalBody}>
-              <Text style={[styles.fieldLabel, { color: palette.textSecondary }]}>药品名称 *</Text>
+            <FormErrorSummary errors={Object.values(formErrors).filter((v): v is string => Boolean(v))} />
+
+            <ScrollView
+              ref={medModalScrollRef}
+              contentContainerStyle={styles.modalBody}
+              showsVerticalScrollIndicator={false}>
+              <FormLabel label="药品名称" required />
               <TextInput
                 value={name}
-                onChangeText={setName}
-                placeholder="例如：琥珀酸亚铁片、叶酸片"
+                onChangeText={(t) => {
+                  setName(t);
+                  clearFormError('name');
+                }}
+                placeholder="例如：琥珀酸亚铁片、他克莫司、复方磺胺"
                 placeholderTextColor={palette.textMuted}
-                style={[styles.input, { color: palette.text, borderColor: palette.border }]}
+                style={[
+                  styles.input,
+                  {
+                    color: palette.text,
+                    borderColor: formErrors.name ? palette.high : palette.border,
+                    borderWidth: formErrors.name ? 1.5 : 1,
+                  },
+                ]}
               />
+              <FieldErrorText error={formErrors.name} />
 
+              {/* Schedule Type Picker */}
+              <Text style={[styles.fieldLabel, { color: palette.textSecondary }]}>服药周期模式</Text>
+              <View style={styles.modeRow}>
+                {(
+                  [
+                    { key: 'daily', label: '每日' },
+                    { key: 'interval_days', label: '隔 N 天' },
+                    { key: 'weekdays', label: '每周固定日' },
+                  ] as const
+                ).map((item) => {
+                  const active = scheduleType === item.key;
+                  return (
+                    <Pressable
+                      key={item.key}
+                      onPress={() => setScheduleType(item.key)}
+                      style={[
+                        styles.modeBtn,
+                        {
+                          backgroundColor: active ? palette.primary : palette.cardAlt,
+                          borderColor: active ? palette.primary : palette.border,
+                        },
+                      ]}>
+                      <Text
+                        style={{
+                          fontSize: 12,
+                          fontWeight: '700',
+                          color: active ? '#FFFFFF' : palette.textSecondary,
+                        }}>
+                        {item.label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+
+              {scheduleType === 'interval_days' ? (
+                <View>
+                  <View style={styles.intervalBox}>
+                    <Text style={{ fontSize: 13, color: palette.text }}>每隔</Text>
+                    <TextInput
+                      value={intervalDaysStr}
+                      onChangeText={(t) => {
+                        setIntervalDaysStr(sanitizePositiveIntInput(t));
+                        clearFormError('intervalDays');
+                      }}
+                      keyboardType="number-pad"
+                      style={[
+                        styles.intervalInput,
+                        {
+                          color: palette.text,
+                          borderColor: formErrors.intervalDays ? palette.high : palette.border,
+                          borderWidth: formErrors.intervalDays ? 1.5 : 1,
+                        },
+                      ]}
+                    />
+                    <Text style={{ fontSize: 13, color: palette.text }}>
+                      天服用一次（如 2 = 隔日一次，自开始日期起算）
+                    </Text>
+                  </View>
+                  <FieldErrorText error={formErrors.intervalDays} />
+                </View>
+              ) : null}
+
+              {scheduleType === 'weekdays' ? (
+                <View>
+                  <View style={styles.presetGrid}>
+                    {WEEKDAY_SHORT_LABELS.map((label, idx) => {
+                      const selected = weekdays.includes(idx);
+                      return (
+                        <Pressable
+                          key={label}
+                          onPress={() => {
+                            toggleWeekdayChip(idx);
+                            clearFormError('weekdays');
+                          }}
+                          style={[
+                            styles.weekdayChip,
+                            {
+                              backgroundColor: selected ? palette.primary : palette.cardAlt,
+                              borderColor: selected ? palette.primary : palette.border,
+                            },
+                          ]}>
+                          <Text
+                            style={{
+                              fontSize: 12,
+                              fontWeight: '700',
+                              color: selected ? '#FFFFFF' : palette.text,
+                            }}>
+                            周{label}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                  <FieldErrorText error={formErrors.weekdays} />
+                </View>
+              ) : null}
+
+              {/* Numeric Daily Count + Unit */}
               <View style={styles.twoCol}>
                 <View style={{ flex: 1 }}>
-                  <Text style={[styles.fieldLabel, { color: palette.textSecondary }]}>每次剂量</Text>
-                  <TextInput
-                    value={dosage}
-                    onChangeText={setDosage}
-                    placeholder="1片 (0.1g)"
-                    placeholderTextColor={palette.textMuted}
-                    style={[styles.input, { color: palette.text, borderColor: palette.border }]}
+                  <FormLabel
+                    label={scheduleType === 'daily' ? '每日几次' : '每个服药日几次'}
+                    required
+                    hint="(仅数字)"
                   />
+                  <TextInput
+                    value={dailyCountStr}
+                    onChangeText={(t) => {
+                      setDailyCountStr(sanitizePositiveIntInput(t));
+                      clearFormError('dailyCount');
+                      clearFormError('timesOfDay');
+                    }}
+                    keyboardType="number-pad"
+                    placeholder="如 2 或 3"
+                    placeholderTextColor={palette.textMuted}
+                    style={[
+                      styles.input,
+                      {
+                        color: palette.text,
+                        borderColor: formErrors.dailyCount ? palette.high : palette.border,
+                        borderWidth: formErrors.dailyCount ? 1.5 : 1,
+                      },
+                    ]}
+                  />
+                  <FieldErrorText error={formErrors.dailyCount} />
                 </View>
                 <View style={{ flex: 1 }}>
-                  <Text style={[styles.fieldLabel, { color: palette.textSecondary }]}>频次说明</Text>
+                  <FormLabel label="剂量单位" />
                   <TextInput
-                    value={frequencyLabel}
-                    onChangeText={setFrequencyLabel}
-                    placeholder="每日两次·饭后"
+                    value={stockUnit}
+                    onChangeText={setStockUnit}
+                    placeholder="颗 / 片 / 粒"
                     placeholderTextColor={palette.textMuted}
                     style={[styles.input, { color: palette.text, borderColor: palette.border }]}
                   />
                 </View>
               </View>
 
-              <Text style={[styles.fieldLabel, { color: palette.textSecondary }]}>
-                服药时间点（可多选）
-              </Text>
+              <View style={styles.twoCol}>
+                <View style={[styles.presetGrid, { flex: 1 }]}>
+                  {DAILY_COUNT_PRESETS.map((n) => {
+                    const active = dailyCountStr.trim() === String(n);
+                    return (
+                      <Pressable
+                        key={`cnt_${n}`}
+                        onPress={() => {
+                          setDailyCountStr(String(n));
+                          clearFormError('dailyCount');
+                          clearFormError('timesOfDay');
+                        }}
+                        style={[
+                          styles.weekdayChip,
+                          {
+                            backgroundColor: active ? palette.primarySurface : palette.cardAlt,
+                            borderColor: active ? palette.primary : palette.border,
+                          },
+                        ]}>
+                        <Text
+                          style={{
+                            fontSize: 12,
+                            fontWeight: '700',
+                            color: active ? palette.primaryDark : palette.text,
+                          }}>
+                          {n} 次
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+                <View style={[styles.presetGrid, { flex: 1 }]}>
+                  {STOCK_UNIT_PRESETS.map((u) => {
+                    const active = stockUnit === u;
+                    return (
+                      <Pressable
+                        key={`unit_${u}`}
+                        onPress={() => setStockUnit(u)}
+                        style={[
+                          styles.weekdayChip,
+                          {
+                            backgroundColor: active ? palette.primarySurface : palette.cardAlt,
+                            borderColor: active ? palette.primary : palette.border,
+                          },
+                        ]}>
+                        <Text
+                          style={{
+                            fontSize: 12,
+                            fontWeight: '700',
+                            color: active ? palette.primaryDark : palette.text,
+                          }}>
+                          {u}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </View>
+
+              {/* Time Count Match Prompt */}
+              <FormLabel
+                label={`选择服药时间点（需选齐 ${isTargetCountValid ? targetDailyCount : '?'} 个）`}
+                required
+              />
+              <View
+                style={[
+                  styles.countHintBox,
+                  {
+                    backgroundColor: !isTargetCountValid
+                      ? palette.highSoft
+                      : timesOfDay.length === targetDailyCount
+                        ? palette.normalSoft
+                        : timesOfDay.length < targetDailyCount
+                          ? palette.lowSoft
+                          : palette.highSoft,
+                    borderColor: !isTargetCountValid
+                      ? palette.high
+                      : timesOfDay.length === targetDailyCount
+                        ? palette.normal
+                        : timesOfDay.length < targetDailyCount
+                          ? palette.low
+                          : palette.high,
+                  },
+                ]}>
+                <Ionicons
+                  name={
+                    isTargetCountValid && timesOfDay.length === targetDailyCount
+                      ? 'checkmark-circle-outline'
+                      : 'information-circle-outline'
+                  }
+                  size={16}
+                  color={
+                    !isTargetCountValid
+                      ? palette.high
+                      : timesOfDay.length === targetDailyCount
+                        ? palette.normal
+                        : timesOfDay.length < targetDailyCount
+                          ? palette.low
+                          : palette.high
+                  }
+                />
+                <Text
+                  style={{
+                    flex: 1,
+                    fontSize: 12,
+                    fontWeight: '700',
+                    color: !isTargetCountValid
+                      ? palette.high
+                      : timesOfDay.length === targetDailyCount
+                        ? palette.normal
+                        : timesOfDay.length < targetDailyCount
+                          ? palette.low
+                          : palette.high,
+                  }}>
+                  {!isTargetCountValid
+                    ? '请先在上方输入有效的服药次数（1 ~ 12 的纯数字）'
+                    : timesOfDay.length === targetDailyCount
+                      ? `已选齐 ${targetDailyCount} / ${targetDailyCount} 个服药时间点`
+                      : timesOfDay.length < targetDailyCount
+                        ? `当前已选 ${timesOfDay.length} / ${targetDailyCount} 个，还需选择 ${targetDailyCount - timesOfDay.length} 个时间点`
+                        : `当前已选 ${timesOfDay.length} / ${targetDailyCount} 个，超出 ${timesOfDay.length - targetDailyCount} 个，请取消多余时间或调大次数`}
+                </Text>
+              </View>
+
               <View style={styles.presetGrid}>
                 {Array.from(new Set([...PRESET_TIMES, ...timesOfDay]))
                   .sort()
@@ -436,7 +1682,10 @@ export default function MedicationsScreen() {
                     return (
                       <Pressable
                         key={t}
-                        onPress={() => toggleTimeChip(t)}
+                        onPress={() => {
+                          toggleTimeChip(t);
+                          clearFormError('timesOfDay');
+                        }}
                         style={[
                           styles.presetChip,
                           {
@@ -456,6 +1705,7 @@ export default function MedicationsScreen() {
                     );
                   })}
               </View>
+              <FieldErrorText error={formErrors.timesOfDay} />
 
               <View style={styles.customTimeRow}>
                 <TextInput
@@ -466,7 +1716,10 @@ export default function MedicationsScreen() {
                   style={[styles.input, { flex: 1, color: palette.text, borderColor: palette.border }]}
                 />
                 <Pressable
-                  onPress={addCustomTime}
+                  onPress={() => {
+                    addCustomTime();
+                    clearFormError('timesOfDay');
+                  }}
                   style={[styles.addTimeBtn, { backgroundColor: palette.primarySoft }]}>
                   <Text style={{ color: palette.primaryDark, fontWeight: '700', fontSize: 13 }}>
                     添加时间
@@ -474,13 +1727,119 @@ export default function MedicationsScreen() {
                 </Pressable>
               </View>
 
+              {/* Per-Time Dosage Configuration */}
+              <FormLabel label="各时段每次用量" required hint="（可早晚不同，如 08:00 2片、22:00 4片）" />
+              <View
+                style={[
+                  styles.perTimeCard,
+                  {
+                    backgroundColor: palette.cardAlt,
+                    borderColor: formErrors.dosePerTime ? palette.high : palette.border,
+                    borderWidth: formErrors.dosePerTime ? 1.5 : 1,
+                  },
+                ]}>
+                {timesOfDay.map((t) => {
+                  const bad = invalidDoseTimes.includes(t);
+                  return (
+                    <View key={`dose_${t}`} style={styles.perTimeRow}>
+                      <View style={[styles.timeBadge, { paddingVertical: 4 }]}>
+                        <Text style={[styles.timeText, { color: palette.primary, fontSize: 13 }]}>
+                          {t}
+                        </Text>
+                      </View>
+                      <Text style={{ fontSize: 13, color: palette.textSecondary }}>服用</Text>
+                      <TextInput
+                        value={doseStrByTime[t] ?? ''}
+                        onChangeText={(txt) => {
+                          setDoseStrByTime((prev) => ({
+                            ...prev,
+                            [t]: sanitizeDecimalInput(txt),
+                          }));
+                          setInvalidDoseTimes((prev) => prev.filter((item) => item !== t));
+                          clearFormError('dosePerTime');
+                        }}
+                        keyboardType="decimal-pad"
+                        placeholder="1"
+                        placeholderTextColor={palette.textMuted}
+                        style={[
+                          styles.perTimeInput,
+                          {
+                            color: palette.text,
+                            borderColor: bad ? palette.high : palette.border,
+                            borderWidth: bad ? 1.5 : 1,
+                            backgroundColor: palette.card,
+                          },
+                        ]}
+                      />
+                      <Text style={{ fontSize: 13, fontWeight: '700', color: palette.text }}>
+                        {stockUnit.trim() || '片'}
+                      </Text>
+                    </View>
+                  );
+                })}
+                <Text style={{ fontSize: 12, fontWeight: '700', color: palette.primaryDark }}>
+                  动态合计：每个服药日共 {parsedDosePerTimePreview.allValid ? parsedDosePerTimePreview.total : '--'}{' '}
+                  {stockUnit.trim() || '片'}
+                </Text>
+              </View>
+              <FieldErrorText error={formErrors.dosePerTime} />
+
+              <View style={styles.twoCol}>
+                <View style={{ flex: 1 }}>
+                  <FormLabel label="开始日期" required hint="(YYYY-MM-DD)" />
+                  <TextInput
+                    value={startDate}
+                    onChangeText={(t) => {
+                      setStartDate(t);
+                      clearFormError('startDate');
+                    }}
+                    placeholder="2026-11-29"
+                    placeholderTextColor={palette.textMuted}
+                    style={[
+                      styles.input,
+                      {
+                        color: palette.text,
+                        borderColor: formErrors.startDate ? palette.high : palette.border,
+                        borderWidth: formErrors.startDate ? 1.5 : 1,
+                      },
+                    ]}
+                  />
+                  <FieldErrorText error={formErrors.startDate} />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <FormLabel label="停药日期" hint="(可选)" />
+                  <TextInput
+                    value={endDate}
+                    onChangeText={(t) => {
+                      setEndDate(t);
+                      clearFormError('endDate');
+                    }}
+                    placeholder="留空表示长期"
+                    placeholderTextColor={palette.textMuted}
+                    style={[
+                      styles.input,
+                      {
+                        color: palette.text,
+                        borderColor: formErrors.endDate ? palette.high : palette.border,
+                        borderWidth: formErrors.endDate ? 1.5 : 1,
+                      },
+                    ]}
+                  />
+                  <FieldErrorText error={formErrors.endDate} />
+                </View>
+              </View>
+
               <View style={styles.switchRow}>
                 <View style={{ flex: 1 }}>
-                  <Text style={[styles.switchLabel, { color: palette.text }]}>开启每日本地提醒</Text>
+                  <Text style={[styles.switchLabel, { color: palette.text }]}>开启本地定时提醒</Text>
                   <Text style={[styles.switchSub, { color: palette.textMuted }]}>
                     {Platform.OS === 'web'
                       ? 'Web 预览不支持系统推送，手机端可用'
-                      : '到点将通过手机系统通知提醒服药'}
+                      : scheduleType === 'weekdays'
+                        ? '将按所选星期几每周固定时间调度本地提醒'
+                        : scheduleType === 'interval_days'
+                          ? '将为未来 45 天内应服日期生成最多 12 条近期提醒'
+                          : '到点将通过手机系统通知提醒服药'}
                   </Text>
                 </View>
                 <Switch
@@ -489,6 +1848,79 @@ export default function MedicationsScreen() {
                   trackColor={{ false: palette.border, true: palette.primary }}
                 />
               </View>
+
+              <View style={styles.switchRow}>
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.switchLabel, { color: palette.text }]}>
+                    开启药量余量监测与缺药提醒
+                  </Text>
+                  <Text style={[styles.switchSub, { color: palette.textMuted }]}>
+                    自动按上方每日总用量（{parsedDosePerTimePreview.total} {stockUnit.trim() || '片'}/日）扣减并预警
+                  </Text>
+                </View>
+                <Switch
+                  value={stockTrackingEnabled}
+                  onValueChange={setStockTrackingEnabled}
+                  trackColor={{ false: palette.border, true: palette.primary }}
+                />
+              </View>
+
+              {stockTrackingEnabled ? (
+                <View
+                  style={[
+                    styles.stockFormCard,
+                    { backgroundColor: palette.cardAlt, borderColor: palette.border },
+                  ]}>
+                  <FormLabel
+                    label={`当前剩余数量（${stockUnit.trim() || '片'}）`}
+                    required
+                  />
+                  <TextInput
+                    value={stockQuantityStr}
+                    onChangeText={(txt) => {
+                      setStockQuantityStr(sanitizeDecimalInput(txt));
+                      clearFormError('stockQuantity');
+                    }}
+                    keyboardType="decimal-pad"
+                    placeholder="如 42"
+                    placeholderTextColor={palette.textMuted}
+                    style={[
+                      styles.input,
+                      {
+                        color: palette.text,
+                        borderColor: formErrors.stockQuantity ? palette.high : palette.border,
+                        borderWidth: formErrors.stockQuantity ? 1.5 : 1,
+                        backgroundColor: palette.card,
+                      },
+                    ]}
+                  />
+                  <FieldErrorText error={formErrors.stockQuantity} />
+
+                  <FormLabel label="用完前提前提醒（天）" required hint="（最多支持提前 15 天）" />
+                  <SelectDropdown
+                    value={stockThresholdDaysStr}
+                    options={STOCK_THRESHOLD_DAY_OPTIONS}
+                    open={stockThresholdDropdownOpen}
+                    onToggleOpen={() => setStockThresholdDropdownOpen((prev) => !prev)}
+                    onSelect={(val) => {
+                      setStockThresholdDaysStr(val);
+                      setStockThresholdDropdownOpen(false);
+                      clearFormError('stockThresholdDays');
+                    }}
+                    hasError={Boolean(formErrors.stockThresholdDays)}
+                  />
+                  <FieldErrorText error={formErrors.stockThresholdDays} />
+
+                  {modalStockForecast ? (
+                    <Text style={{ fontSize: 12, color: palette.primaryDark, fontWeight: '600', lineHeight: 18 }}>
+                      按日耗 {modalStockForecast.dailyDoseOnScheduledDay} {modalStockForecast.unit}/服药日计算：
+                      {modalStockForecast.runOutDateStr
+                        ? ` 预计可用 ${modalStockForecast.estimatedDaysLeft} 天（${modalStockForecast.runOutDateStr} 用完），将在 ${modalStockForecast.alertDateStr ?? '--'} 提前预警`
+                        : ' 余量充足（超过计划周期）'}
+                    </Text>
+                  ) : null}
+                </View>
+              ) : null}
 
               <Text style={[styles.fieldLabel, { color: palette.textSecondary }]}>医嘱备注</Text>
               <TextInput
@@ -499,18 +1931,152 @@ export default function MedicationsScreen() {
                 multiline
                 style={[
                   styles.input,
-                  { color: palette.text, borderColor: palette.border, minHeight: 68, textAlignVertical: 'top' },
+                  {
+                    color: palette.text,
+                    borderColor: palette.border,
+                    minHeight: 64,
+                    textAlignVertical: 'top',
+                  },
                 ]}
               />
 
               <Pressable
-                onPress={handleSavePlan}
+                onPress={() => void handleSavePlan()}
                 style={[styles.saveBtn, { backgroundColor: palette.primary }]}>
                 <Text style={styles.saveBtnText}>保存用药计划</Text>
               </Pressable>
             </ScrollView>
           </View>
-        </View>
+        </KeyboardAvoidingView>
+      </Modal>
+
+      {/* Quick Stock Refill / Calibrate Modal */}
+      <Modal
+        visible={stockModalPlan !== null}
+        animationType="fade"
+        transparent
+        onRequestClose={() => setStockModalPlan(null)}>
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          style={styles.stockModalOverlay}>
+          <Pressable style={StyleSheet.absoluteFill} onPress={() => setStockModalPlan(null)} />
+          <View style={[styles.stockModalCard, { backgroundColor: palette.card }]}>
+            <View style={styles.modalHeader}>
+              <Text style={[styles.modalTitle, { color: palette.text }]}>
+                补充 / 校准药量 · {stockModalPlan?.name ?? ''}
+              </Text>
+              <Pressable onPress={() => setStockModalPlan(null)} hitSlop={8}>
+                <Ionicons name="close" size={22} color={palette.textSecondary} />
+              </Pressable>
+            </View>
+
+            <FormErrorSummary
+              errors={Object.values(stockErrors).filter((v): v is string => Boolean(v))}
+            />
+
+            <View style={{ gap: 10 }}>
+              {stockModalPlan ? (
+                <Text style={{ fontSize: 12, color: palette.textSecondary }}>
+                  自动按当前方案日用量计算（{getDailyTotalDose(stockModalPlan)}{' '}
+                  {stockModalPlan.stockUnit?.trim() || '片'}/服药日）
+                </Text>
+              ) : null}
+
+              <Text style={[styles.fieldLabel, { color: palette.textSecondary }]}>
+                快捷加药（在当前剩余数量上累加）
+              </Text>
+              <View style={styles.presetGrid}>
+                {([7, 14, 30] as const).map((days) => {
+                  const dailyTotal = stockModalPlan ? Math.max(1, getDailyTotalDose(stockModalPlan)) : 1;
+                  const addAmt = roundStockQty(days * dailyTotal);
+                  const unit = stockModalPlan?.stockUnit?.trim() || '片';
+                  return (
+                    <Pressable
+                      key={days}
+                      onPress={() => {
+                        const curr = Number.parseFloat(adjustQtyStr.trim()) || 0;
+                        setAdjustQtyStr(String(roundStockQty(curr + addAmt)));
+                      }}
+                      style={[
+                        styles.weekdayChip,
+                        { backgroundColor: palette.primarySurface, borderColor: palette.primary },
+                      ]}>
+                      <Text style={{ fontSize: 12, fontWeight: '700', color: palette.primaryDark }}>
+                        +{days}天 (+{addAmt}
+                        {unit})
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+
+              <View style={styles.twoCol}>
+                <View style={{ flex: 1 }}>
+                  <FormLabel
+                    label={`当前剩余数量 (${stockModalPlan?.stockUnit?.trim() || '片'})`}
+                    required
+                  />
+                  <TextInput
+                    value={adjustQtyStr}
+                    onChangeText={(txt) => {
+                      setAdjustQtyStr(sanitizeDecimalInput(txt));
+                      setStockErrors((prev) => ({ ...prev, qty: undefined }));
+                    }}
+                    keyboardType="decimal-pad"
+                    style={[
+                      styles.input,
+                      {
+                        color: palette.text,
+                        borderColor: stockErrors.qty ? palette.high : palette.border,
+                        borderWidth: stockErrors.qty ? 1.5 : 1,
+                      },
+                    ]}
+                  />
+                  <FieldErrorText error={stockErrors.qty} />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <FormLabel label="用完前提前提醒" required hint="（最多 15 天）" />
+                  <SelectDropdown
+                    value={adjustThresholdStr}
+                    options={STOCK_THRESHOLD_DAY_OPTIONS}
+                    open={adjustThresholdDropdownOpen}
+                    onToggleOpen={() => setAdjustThresholdDropdownOpen((prev) => !prev)}
+                    onSelect={(val) => {
+                      setAdjustThresholdStr(val);
+                      setAdjustThresholdDropdownOpen(false);
+                      setStockErrors((prev) => ({ ...prev, threshold: undefined }));
+                    }}
+                    hasError={Boolean(stockErrors.threshold)}
+                    maxHeight={170}
+                  />
+                  <FieldErrorText error={stockErrors.threshold} />
+                </View>
+              </View>
+
+              {adjustModalForecast ? (
+                <View
+                  style={[
+                    styles.stockFormCard,
+                    { backgroundColor: palette.primarySurface, borderColor: palette.primarySoft },
+                  ]}>
+                  <Text style={{ fontSize: 12, fontWeight: '700', color: palette.primaryDark }}>
+                    {adjustModalForecast.isOutOfStock
+                      ? '当前余量为 0，请补充药量'
+                      : adjustModalForecast.runOutDateStr
+                        ? `预计可用 ${adjustModalForecast.estimatedDaysLeft} 天（约 ${adjustModalForecast.runOutDateStr} 用完），提前 ${adjustModalForecast.thresholdDays} 天于 ${adjustModalForecast.alertDateStr ?? '--'} 预警`
+                        : '余量充足，超出当前计划周期'}
+                  </Text>
+                </View>
+              ) : null}
+
+              <Pressable
+                onPress={() => void handleSaveQuickStock()}
+                style={[styles.saveBtn, { backgroundColor: palette.primary }]}>
+                <Text style={styles.saveBtnText}>保存最新药量并更新提醒</Text>
+              </Pressable>
+            </View>
+          </View>
+        </KeyboardAvoidingView>
       </Modal>
     </View>
   );
@@ -538,12 +2104,12 @@ const styles = StyleSheet.create({
     borderRadius: 9,
     alignItems: 'center',
   },
-  segmentText: { fontSize: 13, fontWeight: '700' },
+  segmentText: { fontSize: 12, fontWeight: '700' },
   addBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 3,
-    paddingHorizontal: 14,
+    paddingHorizontal: 13,
     paddingVertical: 10,
     borderRadius: 12,
   },
@@ -562,9 +2128,15 @@ const styles = StyleSheet.create({
   doseCard: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 12,
-    padding: 14,
+    gap: 10,
+    padding: 13,
     borderRadius: 14,
+    borderWidth: 1,
+  },
+  skipBtn: {
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    borderRadius: 8,
     borderWidth: 1,
   },
   timeBadge: {
@@ -577,6 +2149,63 @@ const styles = StyleSheet.create({
   medName: { fontSize: 15, fontWeight: '700' },
   medSub: { fontSize: 12, marginTop: 2 },
   medNote: { fontSize: 12, marginTop: 4 },
+  calendarCard: {
+    borderRadius: 16,
+    borderWidth: 1,
+    padding: 14,
+    gap: 10,
+  },
+  calHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  calNavBtn: { padding: 6 },
+  calTitleWrap: { flex: 1, alignItems: 'center' },
+  calTitle: { fontSize: 16, fontWeight: '800' },
+  todayChip: { paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999 },
+  weekRow: { flexDirection: 'row' },
+  weekCell: { width: '14.285%', alignItems: 'center', paddingVertical: 4 },
+  daysGrid: { flexDirection: 'row', flexWrap: 'wrap' },
+  dayCell: {
+    width: '14.285%',
+    height: 42,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 3,
+  },
+  statusDot: { width: 6, height: 6, borderRadius: 3 },
+  legendRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'space-around',
+    paddingTop: 10,
+    borderTopWidth: 1,
+    gap: 8,
+  },
+  legendItem: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  legendDot: { width: 8, height: 8, borderRadius: 4 },
+  legendText: { fontSize: 11, fontWeight: '600' },
+  selectedHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  histRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    padding: 11,
+    borderRadius: 12,
+    borderWidth: 1,
+  },
+  histActionBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+    borderWidth: 1,
+  },
   planCard: {
     borderRadius: 16,
     borderWidth: 1,
@@ -609,7 +2238,7 @@ const styles = StyleSheet.create({
   modalCard: {
     borderTopLeftRadius: 22,
     borderTopRightRadius: 22,
-    maxHeight: '88%',
+    maxHeight: '90%',
     padding: 18,
   },
   modalHeader: {
@@ -629,6 +2258,66 @@ const styles = StyleSheet.create({
     fontSize: 14,
   },
   twoCol: { flexDirection: 'row', gap: 10 },
+  modeRow: { flexDirection: 'row', gap: 8 },
+  modeBtn: {
+    flex: 1,
+    paddingVertical: 9,
+    borderRadius: 10,
+    borderWidth: 1,
+    alignItems: 'center',
+  },
+  intervalBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    flexWrap: 'wrap',
+  },
+  intervalInput: {
+    borderWidth: 1,
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    fontSize: 14,
+    fontWeight: '700',
+    minWidth: 52,
+    textAlign: 'center',
+  },
+  weekdayChip: {
+    paddingHorizontal: 11,
+    paddingVertical: 7,
+    borderRadius: 9,
+    borderWidth: 1,
+  },
+  countHintBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderRadius: 10,
+    borderWidth: 1,
+  },
+  perTimeCard: {
+    borderRadius: 12,
+    borderWidth: 1,
+    padding: 12,
+    gap: 8,
+  },
+  perTimeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  perTimeInput: {
+    borderWidth: 1,
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    fontSize: 14,
+    fontWeight: '700',
+    minWidth: 66,
+    textAlign: 'center',
+  },
   presetGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   presetChip: {
     paddingHorizontal: 12,
@@ -648,4 +2337,26 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   saveBtnText: { color: '#FFFFFF', fontSize: 15, fontWeight: '800' },
+  stockBox: {
+    borderRadius: 10,
+    borderWidth: 1,
+    paddingHorizontal: 11,
+    paddingVertical: 9,
+  },
+  stockFormCard: {
+    borderRadius: 12,
+    borderWidth: 1,
+    padding: 12,
+    gap: 8,
+  },
+  stockModalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(15, 23, 42, 0.5)',
+    justifyContent: 'center',
+    padding: 18,
+  },
+  stockModalCard: {
+    borderRadius: 20,
+    padding: 18,
+  },
 });

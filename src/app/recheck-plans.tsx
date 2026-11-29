@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect } from 'expo-router';
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   KeyboardAvoidingView,
@@ -15,6 +15,7 @@ import {
   View,
 } from 'react-native';
 
+import { FieldErrorText, FormErrorSummary, FormLabel } from '@/components/FormFeedback';
 import { useAppPalette } from '@/constants/palette';
 import {
   RECHECK_CATEGORY_LABELS,
@@ -92,6 +93,10 @@ export default function RecheckPlansScreen() {
   const [note, setNote] = useState('');
   const [enabled, setEnabled] = useState(true);
 
+  const modalScrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
+  type RecheckErrKey = 'title' | 'intervalDays' | 'nextDateStr' | 'remindTime';
+  const [formErrors, setFormErrors] = useState<Partial<Record<RecheckErrKey, string>>>({});
+
   const todayStr = formatDateStr();
 
   const loadData = useCallback(async () => {
@@ -125,6 +130,7 @@ export default function RecheckPlansScreen() {
     setAdvanceDays(0);
     setNote('');
     setEnabled(true);
+    setFormErrors({});
     setModalOpen(true);
   };
 
@@ -142,6 +148,7 @@ export default function RecheckPlansScreen() {
     setAdvanceDays(plan.advanceDays);
     setNote(plan.note);
     setEnabled(plan.enabled);
+    setFormErrors({});
     setModalOpen(true);
   };
 
@@ -156,29 +163,31 @@ export default function RecheckPlansScreen() {
     setRemindTime(tpl.remindTime);
     setAdvanceDays(tpl.advanceDays);
     setNote(tpl.note);
+    setFormErrors({});
   };
 
   const handleSavePlan = async () => {
+    const nextErrors: Partial<Record<RecheckErrKey, string>> = {};
     const cleanTitle = title.trim();
     if (!cleanTitle) {
-      Alert.alert('提示', '请填写检查项目名称，例如「血常规」或「他克莫司血药浓度」');
-      return;
+      nextErrors.title = '请填写检查项目名称（例如：血常规、他克莫司血药浓度）';
     }
 
     let intervalDays: number | null = null;
     if (mode === 'recurring') {
       const parsedDays = Number.parseInt(intervalStr.trim(), 10);
       if (Number.isNaN(parsedDays) || parsedDays < 1 || parsedDays > 365) {
-        Alert.alert('复查周期无效', '周期性复查请输入 1 ~ 365 之间的天数');
-        return;
+        nextErrors.intervalDays = '复查周期请填写 1 ~ 365 之间的整数天数';
+      } else {
+        intervalDays = parsedDays;
       }
-      intervalDays = parsedDays;
     }
 
     const cleanDate = nextDateStr.trim();
     if (enabled && parseValidDateUtc(cleanDate) === null) {
-      Alert.alert('日期格式提示', '请按 YYYY-MM-DD 格式填写有效的复查日期');
-      return;
+      nextErrors.nextDateStr = '请按 YYYY-MM-DD 格式填写有效的复查日期';
+    } else if (!enabled && cleanDate && parseValidDateUtc(cleanDate) === null) {
+      nextErrors.nextDateStr = '复查日期格式无效，请按 YYYY-MM-DD 填写或清空';
     }
 
     const cleanTime = remindTime.trim();
@@ -188,9 +197,15 @@ export default function RecheckPlansScreen() {
       Number.parseInt(timeMatch[1], 10) > 23 ||
       Number.parseInt(timeMatch[2], 10) > 59
     ) {
-      Alert.alert('时间格式提示', '请按 HH:mm 格式填写提醒时间，例如 08:30');
+      nextErrors.remindTime = '请按 HH:mm 格式填写有效提醒时间（如 08:30）';
+    }
+
+    if (Object.keys(nextErrors).length > 0) {
+      setFormErrors(nextErrors);
+      modalScrollRef.current?.scrollTo({ y: 0, animated: true });
       return;
     }
+    setFormErrors({});
 
     await cancelRecheckReminder(editingNotifId);
 
@@ -511,7 +526,12 @@ export default function RecheckPlansScreen() {
               </Pressable>
             </View>
 
+            <FormErrorSummary
+              errors={Object.values(formErrors).filter((v): v is string => Boolean(v))}
+            />
+
             <ScrollView
+              ref={modalScrollRef}
               style={styles.modalBody}
               contentContainerStyle={{ gap: 10, paddingBottom: 12 }}
               showsVerticalScrollIndicator={false}>
@@ -545,14 +565,25 @@ export default function RecheckPlansScreen() {
                 </View>
               ) : null}
 
-              <Text style={[styles.label, { color: palette.textSecondary }]}>检查名称 *</Text>
+              <FormLabel label="检查名称" required />
               <TextInput
                 value={title}
-                onChangeText={setTitle}
+                onChangeText={(t) => {
+                  setTitle(t);
+                  setFormErrors((prev) => ({ ...prev, title: undefined }));
+                }}
                 placeholder="例如：血常规、他克莫司血药浓度、骨穿"
                 placeholderTextColor={palette.textMuted}
-                style={[styles.input, { color: palette.text, borderColor: palette.border }]}
+                style={[
+                  styles.input,
+                  {
+                    color: palette.text,
+                    borderColor: formErrors.title ? palette.high : palette.border,
+                    borderWidth: formErrors.title ? 1.5 : 1,
+                  },
+                ]}
               />
+              <FieldErrorText error={formErrors.title} />
 
               <Text style={[styles.label, { color: palette.textSecondary }]}>检查分类</Text>
               <View style={styles.chipWrap}>
@@ -612,7 +643,7 @@ export default function RecheckPlansScreen() {
 
               {mode === 'recurring' ? (
                 <>
-                  <Text style={[styles.label, { color: palette.textSecondary }]}>复查周期（天）</Text>
+                  <FormLabel label="复查周期（天）" required />
                   <View style={styles.chipWrap}>
                     {INTERVAL_PRESETS.map((days) => {
                       const active = intervalStr.trim() === String(days);
@@ -621,12 +652,16 @@ export default function RecheckPlansScreen() {
                           key={days}
                           onPress={() => {
                             setIntervalStr(String(days));
+                            setFormErrors((prev) => ({ ...prev, intervalDays: undefined }));
                             const base =
                               category === 'blood_routine' && latestReportDate
                                 ? latestReportDate
                                 : todayStr;
                             const next = addDaysToDateStr(base, days);
-                            if (next) setNextDateStr(next);
+                            if (next) {
+                              setNextDateStr(next);
+                              setFormErrors((prev) => ({ ...prev, nextDateStr: undefined }));
+                            }
                           }}
                           style={[
                             styles.chip,
@@ -648,7 +683,10 @@ export default function RecheckPlansScreen() {
                     })}
                     <TextInput
                       value={intervalStr}
-                      onChangeText={setIntervalStr}
+                      onChangeText={(t) => {
+                        setIntervalStr(t.replace(/[^0-9]/g, ''));
+                        setFormErrors((prev) => ({ ...prev, intervalDays: undefined }));
+                      }}
                       keyboardType="number-pad"
                       placeholder="天数"
                       placeholderTextColor={palette.textMuted}
@@ -656,25 +694,40 @@ export default function RecheckPlansScreen() {
                         styles.intervalInput,
                         {
                           color: palette.text,
-                          borderColor: palette.border,
+                          borderColor: formErrors.intervalDays ? palette.high : palette.border,
+                          borderWidth: formErrors.intervalDays ? 1.5 : 1,
                           backgroundColor: palette.cardAlt,
                         },
                       ]}
                     />
                   </View>
+                  <FieldErrorText error={formErrors.intervalDays} />
                 </>
               ) : null}
 
-              <Text style={[styles.label, { color: palette.textSecondary }]}>
-                {mode === 'recurring' ? '下次复查日期 (YYYY-MM-DD)' : '预约复查日期 (YYYY-MM-DD)'}
-              </Text>
+              <FormLabel
+                label={mode === 'recurring' ? '下次复查日期' : '预约复查日期'}
+                required={enabled}
+                hint="(YYYY-MM-DD)"
+              />
               <TextInput
                 value={nextDateStr}
-                onChangeText={setNextDateStr}
+                onChangeText={(t) => {
+                  setNextDateStr(t);
+                  setFormErrors((prev) => ({ ...prev, nextDateStr: undefined }));
+                }}
                 placeholder="2026-12-13"
                 placeholderTextColor={palette.textMuted}
-                style={[styles.input, { color: palette.text, borderColor: palette.border }]}
+                style={[
+                  styles.input,
+                  {
+                    color: palette.text,
+                    borderColor: formErrors.nextDateStr ? palette.high : palette.border,
+                    borderWidth: formErrors.nextDateStr ? 1.5 : 1,
+                  },
+                ]}
               />
+              <FieldErrorText error={formErrors.nextDateStr} />
 
               {mode === 'recurring' ? (
                 <View style={styles.chipWrap}>
@@ -739,14 +792,25 @@ export default function RecheckPlansScreen() {
                 })}
               </View>
 
-              <Text style={[styles.label, { color: palette.textSecondary }]}>提醒时间 (HH:mm)</Text>
+              <FormLabel label="提醒时间" required hint="(HH:mm)" />
               <TextInput
                 value={remindTime}
-                onChangeText={setRemindTime}
+                onChangeText={(t) => {
+                  setRemindTime(t);
+                  setFormErrors((prev) => ({ ...prev, remindTime: undefined }));
+                }}
                 placeholder="08:30"
                 placeholderTextColor={palette.textMuted}
-                style={[styles.input, { color: palette.text, borderColor: palette.border }]}
+                style={[
+                  styles.input,
+                  {
+                    color: palette.text,
+                    borderColor: formErrors.remindTime ? palette.high : palette.border,
+                    borderWidth: formErrors.remindTime ? 1.5 : 1,
+                  },
+                ]}
               />
+              <FieldErrorText error={formErrors.remindTime} />
 
               <Text style={[styles.label, { color: palette.textSecondary }]}>
                 抽血 / 就诊注意事项（可选）

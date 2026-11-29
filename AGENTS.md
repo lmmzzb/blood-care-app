@@ -37,7 +37,7 @@ src/
 │   │   ├── index.tsx             # 首页总览：档案计数、4 种快速导入入口、今日用药打卡进度、最近一次报告异常摘要
 │   │   ├── reports.tsx           # 报告列表：按医院/日期/备注/文件名搜索、仅看异常筛选、跳转详情或导入页
 │   │   ├── trends.tsx            # 趋势分析：指标切换条、SVG 趋势图、统计卡片（最新/最高/最低/变化）、临床说明、历史列表
-│   │   └── medications.tsx       # 用药与打卡：今日打卡 vs 用药计划管理（增删改、启停开关、多时段本地提醒）
+│   │   └── medications.tsx       # 用药与打卡：今日打卡、月度服药日历（补卡/跳过）与复杂频次用药计划（每日/隔N天/每周固定日）
 │   ├── import-report.tsx         # 导入/编辑报告（modal）：支持 mode=pdf|image|text|manual 及 editId 编辑已有报告
 │   ├── compare-reports.tsx       # 多期报告横向对比矩阵：固定左侧指标列，横向滚动多期数值与较前次差值
 │   ├── recheck-plans.tsx         # 多项目复查计划管理：按检查分类独立设置周期/单次复查、提前提醒天数、注意事项与完成顺延
@@ -74,7 +74,7 @@ src/
 
 ### 核心实体（`src/types/domain.ts`）
 - **`ReportRecord` / `ReportWithValues` / `ReportValue`**：检验报告主表及其指标明细；`sourceType` 为 `'pdf' | 'image' | 'text' | 'manual' | 'sample'`；`flag` 为 `'normal' | 'high' | 'low'`。
-- **`MedicationPlan`**：用药计划，含 `timesOfDay: string[]`（如 `["08:30", "20:00"]`）、`reminderEnabled`、`notificationIds`、`active`、`note`。
+- **`MedicationPlan`**：用药计划，含 `timesOfDay: string[]`（如 `["08:00", "22:00"]`）、`dosePerTime?: Record<string, number>`（支持早晚不同剂量）、`scheduleType?: 'daily' | 'interval_days' | 'weekdays'`、`intervalDays`、`weekdays`、`startDate`、`endDate`、`reminderEnabled`、`notificationIds`、`active`、`note`，以及按每日动态总用量计算的药量余量监测字段（`stockTrackingEnabled`、`stockQuantity`、`stockUnit`、`doseAmountPerIntake`、`stockLowThresholdDays`、`stockUpdatedAt`、`stockNotificationId`）。
 - **`MedicationLog`**：按天和计划时间点的服药打卡记录（`dateStr: YYYY-MM-DD`，`scheduledTime: HH:mm`，`status: 'taken' | 'skipped'`）。
 - **`HealthEvent`**：首页事件天数记录（`title`、`eventDate: YYYY-MM-DD`、`note`），通过 `computeEventDayStats` 按 UTC 日历天计算已过去/还有多少天。
 - **`IndicatorAlertRule`**：个人重点指标警戒线规则（`code`、`minCritical`、`maxCritical`、`enabled`），通过 `evaluateIndicatorAlert` 计算 `isCritical` 并在首页/列表/详情标红提示。
@@ -124,5 +124,4 @@ src/
 - **Web 端行为差异**：
   - 不支持 `expo-notifications`（`notifications.ts` 中 `Platform.OS === 'web'` 直接返回）。
   - 删除报告、删除用药计划、清空全部数据在 `Platform.OS === 'web'` 下直接执行而不弹 `Alert.alert` 确认框。
-- **编辑用药计划副作用**（`medications.tsx` `handleSavePlan`）：目前编辑保存时会将 `startDate` 重置为 `todayStr` 并强制 `active: true`。
-- **`README.md`**：目前仍为 `create-expo-app` 默认模板说明，项目实际文档以本文件及源码为准。
+- **`README.md`**：已更新为中英双语项目说明，架构细节以本文件及源码为准。

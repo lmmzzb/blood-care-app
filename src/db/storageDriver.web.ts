@@ -4,19 +4,23 @@ import {
   type StorageDriver,
   buildSeedData,
   createId,
+  getDoseAmountForTime,
   migrateLegacyRecheckReminder,
   normalizeAlertRules,
   normalizeRecheckPlans,
   normalizeRecheckReminder,
   normalizeReportForSave,
+  roundStockQty,
 } from '@/db/shared';
 import type {
   AISettings,
   BackupPayload,
   HealthEvent,
   IndicatorAlertRule,
+  MedicationDoseStatus,
   MedicationLog,
   MedicationPlan,
+  MedicationScheduleType,
   RecheckPlan,
   RecheckReminderConfig,
   ReportRecord,
@@ -120,17 +124,65 @@ export const storageDriver: StorageDriver = {
   listMedications: async (): Promise<MedicationPlan[]> => {
     await initDatabase();
     const store = readWebStore();
-    return [...store.medications].sort(
-      (a, b) => Number(b.active) - Number(a.active) || b.createdAt.localeCompare(a.createdAt)
-    );
+    return [...store.medications]
+      .map((m) => ({
+        ...m,
+        scheduleType: (m.scheduleType ?? 'daily') as MedicationScheduleType,
+        weekdays: Array.isArray(m.weekdays) ? m.weekdays : [],
+      }))
+      .sort(
+        (a, b) => Number(b.active) - Number(a.active) || b.createdAt.localeCompare(a.createdAt)
+      );
   },
 
   saveMedication: async (
     input: Omit<MedicationPlan, 'id' | 'createdAt'> & { id?: string; createdAt?: string }
   ): Promise<MedicationPlan> => {
     await initDatabase();
+    const scheduleType: MedicationScheduleType = input.scheduleType ?? 'daily';
+    const intervalDays =
+      scheduleType === 'interval_days'
+        ? Math.max(1, Math.round(input.intervalDays ?? 2))
+        : undefined;
+    const weekdays =
+      scheduleType === 'weekdays'
+        ? [...(input.weekdays ?? [])].filter((d) => d >= 0 && d <= 6).sort((a, b) => a - b)
+        : [];
+    const dosePerTimeClean: Record<string, number> = {};
+    if (input.dosePerTime) {
+      for (const t of input.timesOfDay) {
+        const val = input.dosePerTime[t];
+        if (typeof val === 'number' && Number.isFinite(val) && val > 0) {
+          dosePerTimeClean[t] = roundStockQty(val);
+        }
+      }
+    }
     const plan: MedicationPlan = {
       ...input,
+      dosePerTime: Object.keys(dosePerTimeClean).length > 0 ? dosePerTimeClean : undefined,
+      scheduleType,
+      intervalDays,
+      weekdays,
+      stockTrackingEnabled: Boolean(input.stockTrackingEnabled),
+      stockQuantity:
+        typeof input.stockQuantity === 'number' && Number.isFinite(input.stockQuantity)
+          ? Math.max(0, roundStockQty(input.stockQuantity))
+          : null,
+      stockUnit: input.stockUnit?.trim() || '片',
+      doseAmountPerIntake:
+        typeof input.doseAmountPerIntake === 'number' &&
+        Number.isFinite(input.doseAmountPerIntake) &&
+        input.doseAmountPerIntake > 0
+          ? roundStockQty(input.doseAmountPerIntake)
+          : null,
+      stockLowThresholdDays:
+        typeof input.stockLowThresholdDays === 'number' &&
+        Number.isFinite(input.stockLowThresholdDays) &&
+        input.stockLowThresholdDays >= 0
+          ? Math.min(15, Math.round(input.stockLowThresholdDays))
+          : 3,
+      stockUpdatedAt: input.stockUpdatedAt ?? null,
+      stockNotificationId: input.stockNotificationId ?? null,
       id: input.id ?? createId('med'),
       createdAt: input.createdAt ?? new Date().toISOString(),
     };
@@ -158,6 +210,13 @@ export const storageDriver: StorageDriver = {
     return readWebStore().medicationLogs.filter((l) => l.dateStr === dateStr);
   },
 
+  getLogsForDateRange: async (startDateStr: string, endDateStr: string): Promise<MedicationLog[]> => {
+    await initDatabase();
+    return readWebStore().medicationLogs.filter(
+      (l) => l.dateStr >= startDateStr && l.dateStr <= endDateStr
+    );
+  },
+
   getAllLogs: async (): Promise<MedicationLog[]> => {
     await initDatabase();
     return readWebStore().medicationLogs;
@@ -173,21 +232,81 @@ export const storageDriver: StorageDriver = {
     const existingIdx = store.medicationLogs.findIndex(
       (l) => l.planId === planId && l.dateStr === dateStr && l.scheduledTime === scheduledTime
     );
+    const existing = existingIdx >= 0 ? store.medicationLogs[existingIdx] : null;
+    const nextTaken = !existing;
     if (existingIdx >= 0) {
       store.medicationLogs.splice(existingIdx, 1);
-      writeWebStore(store);
-      return false;
+    } else {
+      store.medicationLogs.push({
+        id: createId('log'),
+        planId,
+        dateStr,
+        scheduledTime,
+        takenAt: new Date().toISOString(),
+        status: 'taken',
+      });
     }
-    store.medicationLogs.push({
-      id: createId('log'),
-      planId,
-      dateStr,
-      scheduledTime,
-      takenAt: new Date().toISOString(),
-      status: 'taken',
-    });
+
+    const wasTaken = existing?.status === 'taken';
+    if (wasTaken !== nextTaken) {
+      const med = store.medications.find((m) => m.id === planId);
+      if (
+        med?.stockTrackingEnabled &&
+        typeof med.stockQuantity === 'number' &&
+        (!med.stockUpdatedAt || dateStr >= med.stockUpdatedAt)
+      ) {
+        const intakeDose = getDoseAmountForTime(med, scheduledTime);
+        const delta = nextTaken ? -intakeDose : intakeDose;
+        med.stockQuantity = Math.max(0, roundStockQty(med.stockQuantity + delta));
+      }
+    }
+
     writeWebStore(store);
-    return true;
+    return nextTaken;
+  },
+
+  setDoseLogStatus: async (
+    planId: string,
+    dateStr: string,
+    scheduledTime: string,
+    status: MedicationDoseStatus
+  ): Promise<void> => {
+    await initDatabase();
+    const store = readWebStore();
+    const existing = store.medicationLogs.find(
+      (l) => l.planId === planId && l.dateStr === dateStr && l.scheduledTime === scheduledTime
+    );
+    const wasTaken = existing?.status === 'taken';
+    const isNowTaken = status === 'taken';
+
+    store.medicationLogs = store.medicationLogs.filter(
+      (l) => !(l.planId === planId && l.dateStr === dateStr && l.scheduledTime === scheduledTime)
+    );
+    if (status !== 'none') {
+      store.medicationLogs.push({
+        id: createId('log'),
+        planId,
+        dateStr,
+        scheduledTime,
+        takenAt: new Date().toISOString(),
+        status,
+      });
+    }
+
+    if (wasTaken !== isNowTaken) {
+      const med = store.medications.find((m) => m.id === planId);
+      if (
+        med?.stockTrackingEnabled &&
+        typeof med.stockQuantity === 'number' &&
+        (!med.stockUpdatedAt || dateStr >= med.stockUpdatedAt)
+      ) {
+        const intakeDose = getDoseAmountForTime(med, scheduledTime);
+        const delta = isNowTaken ? -intakeDose : intakeDose;
+        med.stockQuantity = Math.max(0, roundStockQty(med.stockQuantity + delta));
+      }
+    }
+
+    writeWebStore(store);
   },
 
   getAISettings: async (): Promise<AISettings> => {

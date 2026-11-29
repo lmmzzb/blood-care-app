@@ -4,6 +4,7 @@ import type {
   BackupPayload,
   HealthEvent,
   IndicatorAlertRule,
+  MedicationDoseStatus,
   MedicationLog,
   MedicationPlan,
   RecheckCategory,
@@ -288,6 +289,259 @@ export function completeRecheckPlanCycle(
     ...plan,
     lastCompletedDateStr: validDone,
     enabled: false,
+  };
+}
+
+export const WEEKDAY_SHORT_LABELS = ['日', '一', '二', '三', '四', '五', '六'];
+
+export function isMedicationScheduledOnDate(
+  plan: MedicationPlan,
+  dateStr: string
+): boolean {
+  if (!plan.active) return false;
+  const dateUtc = parseValidDateUtc(dateStr);
+  const startUtc = parseValidDateUtc(plan.startDate);
+  if (dateUtc === null || startUtc === null) return false;
+  if (dateUtc < startUtc) return false;
+
+  if (plan.endDate) {
+    const endUtc = parseValidDateUtc(plan.endDate);
+    if (endUtc !== null && dateUtc > endUtc) return false;
+  }
+
+  const scheduleType = plan.scheduleType ?? 'daily';
+  if (scheduleType === 'daily') return true;
+
+  if (scheduleType === 'interval_days') {
+    const interval =
+      typeof plan.intervalDays === 'number' && Number.isFinite(plan.intervalDays) && plan.intervalDays >= 1
+        ? Math.round(plan.intervalDays)
+        : 1;
+    const diffDays = Math.round((dateUtc - startUtc) / 86400000);
+    return diffDays >= 0 && diffDays % interval === 0;
+  }
+
+  if (scheduleType === 'weekdays') {
+    const days = Array.isArray(plan.weekdays) ? plan.weekdays : [];
+    if (days.length === 0) return false;
+    const weekday = new Date(dateUtc).getUTCDay();
+    return days.includes(weekday);
+  }
+
+  return true;
+}
+
+export function formatMedicationScheduleSummary(plan: MedicationPlan): string {
+  const scheduleType = plan.scheduleType ?? 'daily';
+  if (scheduleType === 'interval_days') {
+    const interval = plan.intervalDays && plan.intervalDays >= 1 ? Math.round(plan.intervalDays) : 2;
+    return `每 ${interval} 天一次`;
+  }
+  if (scheduleType === 'weekdays') {
+    const days = [...(plan.weekdays ?? [])]
+      .filter((d) => d >= 0 && d <= 6)
+      .sort((a, b) => a - b);
+    if (days.length === 0) return '按周服药';
+    return `每周 ${days.map((d) => WEEKDAY_SHORT_LABELS[d]).join('、')}`;
+  }
+  return '每日服药';
+}
+
+export interface MedicationStockForecast {
+  enabled: boolean;
+  remaining: number;
+  unit: string;
+  dosePerIntake: number;
+  dailyDoseOnScheduledDay: number;
+  estimatedDaysLeft: number;
+  runOutDateStr: string | null;
+  alertDateStr: string | null;
+  thresholdDays: number;
+  isLowStock: boolean;
+  isOutOfStock: boolean;
+}
+
+export function roundStockQty(val: number): number {
+  return Math.round(val * 100) / 100;
+}
+
+export function getDoseAmountForTime(plan: MedicationPlan, scheduledTime: string): number {
+  const specific = plan.dosePerTime?.[scheduledTime];
+  if (typeof specific === 'number' && Number.isFinite(specific) && specific > 0) {
+    return roundStockQty(specific);
+  }
+  if (
+    typeof plan.doseAmountPerIntake === 'number' &&
+    Number.isFinite(plan.doseAmountPerIntake) &&
+    plan.doseAmountPerIntake > 0
+  ) {
+    return roundStockQty(plan.doseAmountPerIntake);
+  }
+  return 1;
+}
+
+export function getDailyTotalDose(plan: MedicationPlan): number {
+  if (!Array.isArray(plan.timesOfDay) || plan.timesOfDay.length === 0) return 0;
+  let sum = 0;
+  for (const t of plan.timesOfDay) {
+    sum += getDoseAmountForTime(plan, t);
+  }
+  return roundStockQty(sum);
+}
+
+export function formatSlotDosageText(plan: MedicationPlan, scheduledTime: string): string {
+  const unit = plan.stockUnit?.trim() || '片';
+  const specific = plan.dosePerTime?.[scheduledTime];
+  if (typeof specific === 'number' && Number.isFinite(specific) && specific > 0) {
+    return `${roundStockQty(specific)} ${unit}`;
+  }
+  if (
+    typeof plan.doseAmountPerIntake === 'number' &&
+    Number.isFinite(plan.doseAmountPerIntake) &&
+    plan.doseAmountPerIntake > 0
+  ) {
+    return `${roundStockQty(plan.doseAmountPerIntake)} ${unit}`;
+  }
+  return plan.dosage;
+}
+
+export function formatMedicationDosageSummary(plan: MedicationPlan): string {
+  const unit = plan.stockUnit?.trim() || '片';
+  const hasPerTime =
+    plan.dosePerTime &&
+    plan.timesOfDay.some(
+      (t) => typeof plan.dosePerTime?.[t] === 'number' && (plan.dosePerTime?.[t] ?? 0) > 0
+    );
+  if (hasPerTime && plan.timesOfDay.length > 0) {
+    const amounts = plan.timesOfDay.map((t) => getDoseAmountForTime(plan, t));
+    const total = roundStockQty(amounts.reduce((acc, v) => acc + v, 0));
+    const allEqual = amounts.every((v) => v === amounts[0]);
+    if (allEqual) {
+      return `每次 ${amounts[0]} ${unit} · 日共 ${total} ${unit}`;
+    }
+    const detail = plan.timesOfDay.map((t, i) => `${t} ${amounts[i]}${unit}`).join(' / ');
+    return `${detail}（日共 ${total}${unit}）`;
+  }
+  if (
+    typeof plan.doseAmountPerIntake === 'number' &&
+    Number.isFinite(plan.doseAmountPerIntake) &&
+    plan.doseAmountPerIntake > 0 &&
+    plan.timesOfDay.length > 0
+  ) {
+    const per = roundStockQty(plan.doseAmountPerIntake);
+    const total = roundStockQty(per * plan.timesOfDay.length);
+    return `每次 ${per} ${unit} · 日共 ${total} ${unit}`;
+  }
+  return plan.dosage;
+}
+
+/**
+ * Simulate remaining supply against the medication's schedule starting from baseDateStr.
+ * Uses per-time doses summed into daily consumption (`getDailyTotalDose`), falling back to uniform intake.
+ */
+export function computeMedicationStockForecast(
+  plan: MedicationPlan,
+  baseDateStr: string = formatDateStr()
+): MedicationStockForecast | null {
+  if (!plan.stockTrackingEnabled) return null;
+  const remaining =
+    typeof plan.stockQuantity === 'number' && Number.isFinite(plan.stockQuantity)
+      ? Math.max(0, roundStockQty(plan.stockQuantity))
+      : null;
+
+  const dailyDoseOnScheduledDay = getDailyTotalDose(plan);
+  if (remaining === null || dailyDoseOnScheduledDay <= 0 || plan.timesOfDay.length === 0) {
+    return null;
+  }
+
+  const dosePerIntake = roundStockQty(dailyDoseOnScheduledDay / plan.timesOfDay.length);
+  const unit = plan.stockUnit?.trim() || '片';
+  const thresholdDays =
+    typeof plan.stockLowThresholdDays === 'number' &&
+    Number.isFinite(plan.stockLowThresholdDays) &&
+    plan.stockLowThresholdDays >= 0
+      ? Math.min(15, Math.round(plan.stockLowThresholdDays))
+      : 3;
+
+  if (remaining <= 0) {
+    return {
+      enabled: true,
+      remaining: 0,
+      unit,
+      dosePerIntake,
+      dailyDoseOnScheduledDay,
+      estimatedDaysLeft: 0,
+      runOutDateStr: baseDateStr,
+      alertDateStr: baseDateStr,
+      thresholdDays,
+      isLowStock: true,
+      isOutOfStock: true,
+    };
+  }
+
+  if (!plan.active || dailyDoseOnScheduledDay <= 0) {
+    return {
+      enabled: true,
+      remaining,
+      unit,
+      dosePerIntake,
+      dailyDoseOnScheduledDay,
+      estimatedDaysLeft: Math.ceil(remaining / Math.max(dailyDoseOnScheduledDay, 0.01)),
+      runOutDateStr: null,
+      alertDateStr: null,
+      thresholdDays,
+      isLowStock: false,
+      isOutOfStock: false,
+    };
+  }
+
+  let simLeft = remaining;
+  let runOutOffset: number | null = null;
+  for (let offset = 0; offset < 365; offset++) {
+    const checkDate = addDaysToDateStr(baseDateStr, offset);
+    if (!checkDate) break;
+    if (plan.endDate && checkDate > plan.endDate) break;
+    if (isMedicationScheduledOnDate(plan, checkDate)) {
+      simLeft = roundStockQty(simLeft - dailyDoseOnScheduledDay);
+      if (simLeft <= 0) {
+        runOutOffset = offset + 1;
+        break;
+      }
+    }
+  }
+
+  if (runOutOffset === null) {
+    // Stock outlasts plan endDate or > 365 days
+    return {
+      enabled: true,
+      remaining,
+      unit,
+      dosePerIntake,
+      dailyDoseOnScheduledDay,
+      estimatedDaysLeft: 365,
+      runOutDateStr: null,
+      alertDateStr: null,
+      thresholdDays,
+      isLowStock: false,
+      isOutOfStock: false,
+    };
+  }
+
+  const runOutDateStr = addDaysToDateStr(baseDateStr, runOutOffset);
+  const alertOffset = Math.max(0, runOutOffset - thresholdDays);
+  const alertDateStr = addDaysToDateStr(baseDateStr, alertOffset);
+  return {
+    enabled: true,
+    remaining,
+    unit,
+    dosePerIntake,
+    dailyDoseOnScheduledDay,
+    estimatedDaysLeft: runOutOffset,
+    runOutDateStr,
+    alertDateStr,
+    thresholdDays,
+    isLowStock: runOutOffset <= thresholdDays,
+    isOutOfStock: false,
   };
 }
 
@@ -598,8 +852,15 @@ export interface StorageDriver {
   ): Promise<MedicationPlan>;
   deleteMedication(id: string): Promise<void>;
   getLogsForDate(dateStr: string): Promise<MedicationLog[]>;
+  getLogsForDateRange(startDateStr: string, endDateStr: string): Promise<MedicationLog[]>;
   getAllLogs(): Promise<MedicationLog[]>;
   toggleDoseLog(planId: string, dateStr: string, scheduledTime: string): Promise<boolean>;
+  setDoseLogStatus(
+    planId: string,
+    dateStr: string,
+    scheduledTime: string,
+    status: MedicationDoseStatus
+  ): Promise<void>;
   getAISettings(): Promise<AISettings>;
   saveAISettings(settings: AISettings): Promise<void>;
   getAlertRules(): Promise<IndicatorAlertRule[]>;
