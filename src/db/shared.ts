@@ -2,6 +2,7 @@ import { computeFlag } from '@/constants/cbcIndicators';
 import type {
   AISettings,
   BackupPayload,
+  HealthEvent,
   MedicationLog,
   MedicationPlan,
   ReportRecord,
@@ -26,6 +27,56 @@ export function formatDateStr(date: Date = new Date()): string {
   const m = String(date.getMonth() + 1).padStart(2, '0');
   const d = String(date.getDate()).padStart(2, '0');
   return `${y}-${m}-${d}`;
+}
+
+export function parseValidDateUtc(dateStr: string): number | null {
+  const match = dateStr.trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const utc = Date.UTC(year, month - 1, day);
+  const check = new Date(utc);
+  if (
+    check.getUTCFullYear() !== year ||
+    check.getUTCMonth() !== month - 1 ||
+    check.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  return utc;
+}
+
+export function computeEventDayStats(
+  eventDate: string,
+  baseDateStr: string = formatDateStr()
+): { days: number; isFuture: boolean; isToday: boolean; summaryText: string; approxText: string | null } | null {
+  const eventUtc = parseValidDateUtc(eventDate);
+  const baseUtc = parseValidDateUtc(baseDateStr);
+  if (eventUtc === null || baseUtc === null) return null;
+
+  const diffDays = Math.round((baseUtc - eventUtc) / 86400000);
+  const absDays = Math.abs(diffDays);
+  const isToday = diffDays === 0;
+  const isFuture = diffDays < 0;
+
+  let approxText: string | null = null;
+  if (absDays >= 365) {
+    const years = Math.floor(absDays / 365);
+    const months = Math.floor((absDays % 365) / 30);
+    approxText = months > 0 ? `约 ${years} 年 ${months} 个月` : `约 ${years} 年`;
+  } else if (absDays >= 60) {
+    const months = Math.floor(absDays / 30);
+    approxText = `约 ${months} 个月`;
+  }
+
+  const summaryText = isToday
+    ? '就是今天'
+    : isFuture
+      ? `还有 ${absDays} 天`
+      : `已过去 ${absDays} 天`;
+
+  return { days: absDays, isFuture, isToday, summaryText, approxText };
 }
 
 export function normalizeReportForSave(
@@ -207,6 +258,11 @@ export interface StorageDriver {
   toggleDoseLog(planId: string, dateStr: string, scheduledTime: string): Promise<boolean>;
   getAISettings(): Promise<AISettings>;
   saveAISettings(settings: AISettings): Promise<void>;
+  listEvents(): Promise<HealthEvent[]>;
+  saveEvent(
+    input: Omit<HealthEvent, 'id' | 'createdAt'> & { id?: string; createdAt?: string }
+  ): Promise<HealthEvent>;
+  deleteEvent(id: string): Promise<void>;
   replaceAllFromBackup(payload: BackupPayload): Promise<void>;
   clearAllData(): Promise<void>;
 }

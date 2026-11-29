@@ -3,11 +3,15 @@ import { useFocusEffect, useRouter } from 'expo-router';
 import React, { useCallback, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
+  Modal,
+  Platform,
   Pressable,
   RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
+  TextInput,
   View,
 } from 'react-native';
 
@@ -16,13 +20,25 @@ import { MedicalDisclaimer } from '@/components/MedicalDisclaimer';
 import { formatIndicatorValue } from '@/constants/cbcIndicators';
 import { useAppPalette } from '@/constants/palette';
 import {
+  computeEventDayStats,
+  deleteEvent,
   formatDateStr,
   getLogsForDate,
+  listEvents,
   listMedications,
   listReports,
+  parseValidDateUtc,
+  saveEvent,
   toggleDoseLog,
 } from '@/db/database';
-import type { MedicationLog, MedicationPlan, ReportWithValues } from '@/types/domain';
+import type {
+  HealthEvent,
+  MedicationLog,
+  MedicationPlan,
+  ReportWithValues,
+} from '@/types/domain';
+
+const EVENT_PRESETS = ['手术日期', '宝宝出生', '开始治疗', '上次复查'];
 
 interface DoseSlot {
   plan: MedicationPlan;
@@ -37,17 +53,28 @@ export default function HomeOverviewScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const [reports, setReports] = useState<ReportWithValues[]>([]);
   const [doseSlots, setDoseSlots] = useState<DoseSlot[]>([]);
+  const [events, setEvents] = useState<HealthEvent[]>([]);
+
+  // Add / Edit Event modal state
+  const [eventModalVisible, setEventModalVisible] = useState(false);
+  const [editingEventId, setEditingEventId] = useState<string | null>(null);
+  const [editingEventCreatedAt, setEditingEventCreatedAt] = useState<string | undefined>(undefined);
+  const [eventTitle, setEventTitle] = useState('');
+  const [eventDate, setEventDate] = useState(formatDateStr());
+  const [eventNote, setEventNote] = useState('');
 
   const todayStr = formatDateStr();
 
   const loadOverview = useCallback(async () => {
     try {
-      const [repList, medList, logs] = await Promise.all([
+      const [repList, medList, logs, eventList] = await Promise.all([
         listReports(),
         listMedications(),
         getLogsForDate(todayStr),
+        listEvents(),
       ]);
       setReports(repList);
+      setEvents(eventList);
 
       const logSet = new Set(logs.map((l: MedicationLog) => `${l.planId}_${l.scheduledTime}`));
       const slots: DoseSlot[] = [];
@@ -78,6 +105,64 @@ export default function HomeOverviewScreen() {
     await toggleDoseLog(slot.plan.id, todayStr, slot.time);
     await loadOverview();
   };
+
+  const openAddEventModal = () => {
+    setEditingEventId(null);
+    setEditingEventCreatedAt(undefined);
+    setEventTitle('');
+    setEventDate(todayStr);
+    setEventNote('');
+    setEventModalVisible(true);
+  };
+
+  const openEditEventModal = (ev: HealthEvent) => {
+    setEditingEventId(ev.id);
+    setEditingEventCreatedAt(ev.createdAt);
+    setEventTitle(ev.title);
+    setEventDate(ev.eventDate);
+    setEventNote(ev.note);
+    setEventModalVisible(true);
+  };
+
+  const handleSaveEvent = async () => {
+    if (!eventTitle.trim()) {
+      Alert.alert('提示', '请填写事件名称，例如「手术」或「出生」');
+      return;
+    }
+    if (parseValidDateUtc(eventDate) === null) {
+      Alert.alert('日期格式提示', '请按 YYYY-MM-DD 格式填写有效日期，例如 2026-08-11');
+      return;
+    }
+    await saveEvent({
+      id: editingEventId ?? undefined,
+      createdAt: editingEventCreatedAt,
+      title: eventTitle.trim(),
+      eventDate: eventDate.trim(),
+      note: eventNote.trim(),
+    });
+    setEventModalVisible(false);
+    await loadOverview();
+  };
+
+  const handleDeleteEvent = () => {
+    if (!editingEventId) return;
+    const idToDelete = editingEventId;
+    const runDelete = async () => {
+      await deleteEvent(idToDelete);
+      setEventModalVisible(false);
+      await loadOverview();
+    };
+    if (Platform.OS === 'web') {
+      runDelete();
+      return;
+    }
+    Alert.alert('删除事件', `确定删除事件「${eventTitle}」吗？`, [
+      { text: '取消', style: 'cancel' },
+      { text: '删除', style: 'destructive', onPress: runDelete },
+    ]);
+  };
+
+  const previewStats = computeEventDayStats(eventDate, todayStr);
 
   const latestReport = reports[0];
   const abnormalValues = latestReport?.values.filter((v) => v.flag !== 'normal') ?? [];
@@ -174,6 +259,94 @@ export default function HomeOverviewScreen() {
             <Text style={[styles.actionSub, { color: palette.textMuted }]}>{act.sub}</Text>
           </Pressable>
         ))}
+      </View>
+
+      {/* Milestone / Event Days Counter */}
+      <View style={styles.sectionHeaderRow}>
+        <Text style={[styles.sectionTitle, { color: palette.text }]}>事件记录</Text>
+        <Pressable
+          onPress={openAddEventModal}
+          style={[styles.smallAddBtn, { backgroundColor: palette.primarySoft }]}>
+          <Ionicons name="add" size={15} color={palette.primaryDark} />
+          <Text style={[styles.smallBtnText, { color: palette.primaryDark }]}>添加事件</Text>
+        </Pressable>
+      </View>
+
+      <View style={[styles.card, { backgroundColor: palette.card, borderColor: palette.border }]}>
+        {events.length === 0 ? (
+          <View style={styles.emptyInline}>
+            <Text style={[styles.emptyInlineText, { color: palette.textSecondary, flex: 1 }]}>
+              添加重要日子（如出生、手术、开始治疗），自动记录距离今天的天数
+            </Text>
+            <Pressable
+              onPress={openAddEventModal}
+              style={[styles.smallBtn, { backgroundColor: palette.primarySoft }]}>
+              <Text style={[styles.smallBtnText, { color: palette.primaryDark }]}>去添加</Text>
+            </Pressable>
+          </View>
+        ) : (
+          <View style={styles.slotList}>
+            {events.map((ev) => {
+              const stats = computeEventDayStats(ev.eventDate, todayStr);
+              const badgeBg = stats?.isToday
+                ? palette.normalSoft
+                : stats?.isFuture
+                  ? palette.infoSoft
+                  : palette.primarySurface;
+              const badgeColor = stats?.isToday
+                ? palette.normal
+                : stats?.isFuture
+                  ? palette.info
+                  : palette.primaryDark;
+
+              return (
+                <Pressable
+                  key={ev.id}
+                  onPress={() => openEditEventModal(ev)}
+                  style={[
+                    styles.eventRow,
+                    { backgroundColor: palette.cardAlt, borderColor: palette.border },
+                  ]}>
+                  <View style={[styles.eventIconWrap, { backgroundColor: palette.primarySoft }]}>
+                    <Ionicons name="calendar-outline" size={18} color={palette.primaryDark} />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.slotMedName, { color: palette.text }]}>{ev.title}</Text>
+                    <Text style={[styles.slotMeta, { color: palette.textSecondary }]}>
+                      {ev.eventDate}
+                      {stats?.approxText ? ` · ${stats.approxText}` : ''}
+                    </Text>
+                    {ev.note ? (
+                      <Text style={[styles.eventNote, { color: palette.textMuted }]} numberOfLines={1}>
+                        {ev.note}
+                      </Text>
+                    ) : null}
+                  </View>
+                  <View style={[styles.eventDaysPill, { backgroundColor: badgeBg }]}>
+                    {stats ? (
+                      stats.isToday ? (
+                        <Text style={[styles.eventDaysNum, { color: badgeColor, fontSize: 13 }]}>
+                          就是今天
+                        </Text>
+                      ) : (
+                        <>
+                          <Text style={[styles.eventDaysPrefix, { color: badgeColor }]}>
+                            {stats.isFuture ? '还有' : '已过去'}
+                          </Text>
+                          <Text style={[styles.eventDaysNum, { color: badgeColor }]}>
+                            {stats.days} 天
+                          </Text>
+                        </>
+                      )
+                    ) : (
+                      <Text style={[styles.eventDaysPrefix, { color: palette.textMuted }]}>--</Text>
+                    )}
+                  </View>
+                </Pressable>
+              );
+            })}
+          </View>
+        )}
       </View>
 
       {/* Today's Medication Summary */}
@@ -333,6 +506,124 @@ export default function HomeOverviewScreen() {
       )}
 
       <MedicalDisclaimer />
+
+      {/* Add / Edit Event Modal */}
+      <Modal visible={eventModalVisible} animationType="slide" transparent>
+        <View style={styles.modalOverlay}>
+          <View style={[styles.modalCard, { backgroundColor: palette.card }]}>
+            <View style={styles.modalHeader}>
+              <Text style={[styles.modalTitle, { color: palette.text }]}>
+                {editingEventId ? '编辑事件记录' : '添加事件记录'}
+              </Text>
+              <Pressable onPress={() => setEventModalVisible(false)}>
+                <Ionicons name="close" size={24} color={palette.textSecondary} />
+              </Pressable>
+            </View>
+
+            <ScrollView contentContainerStyle={styles.modalBody}>
+              {!editingEventId && (
+                <>
+                  <Text style={[styles.fieldLabel, { color: palette.textSecondary }]}>快捷填充</Text>
+                  <View style={styles.presetRow}>
+                    {EVENT_PRESETS.map((preset) => (
+                      <Pressable
+                        key={preset}
+                        onPress={() => setEventTitle(preset)}
+                        style={[
+                          styles.presetChip,
+                          {
+                            backgroundColor:
+                              eventTitle === preset ? palette.primarySoft : palette.cardAlt,
+                            borderColor:
+                              eventTitle === preset ? palette.primary : palette.border,
+                          },
+                        ]}>
+                        <Text
+                          style={{
+                            fontSize: 12,
+                            fontWeight: '600',
+                            color: eventTitle === preset ? palette.primaryDark : palette.text,
+                          }}>
+                          {preset}
+                        </Text>
+                      </Pressable>
+                    ))}
+                  </View>
+                </>
+              )}
+
+              <Text style={[styles.fieldLabel, { color: palette.textSecondary }]}>事件名称 *</Text>
+              <TextInput
+                value={eventTitle}
+                onChangeText={setEventTitle}
+                placeholder="例如：距离手术、宝宝出生、首次化疗"
+                placeholderTextColor={palette.textMuted}
+                style={[styles.input, { color: palette.text, borderColor: palette.border }]}
+              />
+
+              <Text style={[styles.fieldLabel, { color: palette.textSecondary }]}>
+                事件日期 * (YYYY-MM-DD)
+              </Text>
+              <View style={styles.dateInputRow}>
+                <TextInput
+                  value={eventDate}
+                  onChangeText={setEventDate}
+                  placeholder="2026-08-11"
+                  placeholderTextColor={palette.textMuted}
+                  style={[styles.input, { flex: 1, color: palette.text, borderColor: palette.border }]}
+                />
+                <Pressable
+                  onPress={() => setEventDate(todayStr)}
+                  style={[styles.todayChipBtn, { backgroundColor: palette.primarySoft }]}>
+                  <Text style={{ fontSize: 12, fontWeight: '700', color: palette.primaryDark }}>
+                    设为今天
+                  </Text>
+                </Pressable>
+              </View>
+
+              <View
+                style={[
+                  styles.previewBanner,
+                  { backgroundColor: palette.cardAlt, borderColor: palette.border },
+                ]}>
+                <Ionicons name="time-outline" size={16} color={palette.primary} />
+                <Text style={{ fontSize: 13, fontWeight: '600', color: palette.text }}>
+                  {previewStats
+                    ? `距离今天：${previewStats.summaryText}${previewStats.approxText ? `（${previewStats.approxText}）` : ''}`
+                    : '请输入有效的 YYYY-MM-DD 日期'}
+                </Text>
+              </View>
+
+              <Text style={[styles.fieldLabel, { color: palette.textSecondary }]}>备注（可选）</Text>
+              <TextInput
+                value={eventNote}
+                onChangeText={setEventNote}
+                placeholder="例如：深圳大学总医院门诊"
+                placeholderTextColor={palette.textMuted}
+                style={[styles.input, { color: palette.text, borderColor: palette.border }]}
+              />
+
+              <Pressable
+                onPress={handleSaveEvent}
+                style={[styles.modalSaveBtn, { backgroundColor: palette.primary }]}>
+                <Text style={styles.modalSaveBtnText}>
+                  {editingEventId ? '保存修改' : '添加事件'}
+                </Text>
+              </Pressable>
+
+              {editingEventId ? (
+                <Pressable
+                  onPress={handleDeleteEvent}
+                  style={[styles.modalDeleteBtn, { backgroundColor: palette.highSoft }]}>
+                  <Text style={{ color: palette.high, fontSize: 14, fontWeight: '700' }}>
+                    删除此事件
+                  </Text>
+                </Pressable>
+              ) : null}
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
     </ScrollView>
   );
 }
@@ -451,4 +742,93 @@ const styles = StyleSheet.create({
   },
   abnormalCode: { fontSize: 12, flex: 1 },
   abnormalVal: { fontSize: 16, fontWeight: '800' },
+  smallAddBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+  },
+  eventRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    padding: 12,
+    borderRadius: 12,
+    borderWidth: 1,
+  },
+  eventIconWrap: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  eventNote: { fontSize: 11, marginTop: 2 },
+  eventDaysPill: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 10,
+    alignItems: 'center',
+    minWidth: 74,
+  },
+  eventDaysPrefix: { fontSize: 10, fontWeight: '600' },
+  eventDaysNum: { fontSize: 15, fontWeight: '800' },
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(15, 23, 42, 0.5)',
+    justifyContent: 'flex-end',
+  },
+  modalCard: {
+    borderTopLeftRadius: 22,
+    borderTopRightRadius: 22,
+    maxHeight: '88%',
+    padding: 18,
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 12,
+  },
+  modalTitle: { fontSize: 18, fontWeight: '800' },
+  modalBody: { gap: 10, paddingBottom: 24 },
+  fieldLabel: { fontSize: 12, fontWeight: '700', marginTop: 4 },
+  presetRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  presetChip: {
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  dateInputRow: { flexDirection: 'row', gap: 8, alignItems: 'center' },
+  todayChipBtn: { paddingHorizontal: 12, paddingVertical: 11, borderRadius: 10 },
+  input: {
+    borderWidth: 1,
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    fontSize: 14,
+  },
+  previewBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    padding: 10,
+    borderRadius: 10,
+    borderWidth: 1,
+  },
+  modalSaveBtn: {
+    marginTop: 8,
+    paddingVertical: 14,
+    borderRadius: 12,
+    alignItems: 'center',
+  },
+  modalSaveBtnText: { color: '#FFFFFF', fontSize: 15, fontWeight: '800' },
+  modalDeleteBtn: {
+    paddingVertical: 12,
+    borderRadius: 12,
+    alignItems: 'center',
+  },
 });

@@ -8,6 +8,7 @@ import {
 import type {
   AISettings,
   BackupPayload,
+  HealthEvent,
   MedicationLog,
   MedicationPlan,
   ReportRecord,
@@ -21,6 +22,7 @@ interface WebStore {
   reports: ReportWithValues[];
   medications: MedicationPlan[];
   medicationLogs: MedicationLog[];
+  events?: HealthEvent[];
   settings: Record<string, string>;
 }
 
@@ -198,12 +200,52 @@ export const storageDriver: StorageDriver = {
     writeWebStore(store);
   },
 
+  listEvents: async (): Promise<HealthEvent[]> => {
+    await initDatabase();
+    const events = readWebStore().events ?? [];
+    return [...events].sort(
+      (a, b) => b.eventDate.localeCompare(a.eventDate) || b.createdAt.localeCompare(a.createdAt)
+    );
+  },
+
+  saveEvent: async (
+    input: Omit<HealthEvent, 'id' | 'createdAt'> & { id?: string; createdAt?: string }
+  ): Promise<HealthEvent> => {
+    await initDatabase();
+    const ev: HealthEvent = {
+      id: input.id ?? createId('evt'),
+      title: input.title.trim(),
+      eventDate: input.eventDate.trim(),
+      note: input.note.trim(),
+      createdAt: input.createdAt ?? new Date().toISOString(),
+    };
+    const store = readWebStore();
+    const list = store.events ?? [];
+    const idx = list.findIndex((item) => item.id === ev.id);
+    if (idx >= 0) {
+      list[idx] = ev;
+    } else {
+      list.unshift(ev);
+    }
+    store.events = list;
+    writeWebStore(store);
+    return ev;
+  },
+
+  deleteEvent: async (id: string): Promise<void> => {
+    await initDatabase();
+    const store = readWebStore();
+    store.events = (store.events ?? []).filter((e) => e.id !== id);
+    writeWebStore(store);
+  },
+
   replaceAllFromBackup: async (payload: BackupPayload): Promise<void> => {
     await initDatabase();
     const store = readWebStore();
     store.reports = payload.reports;
     store.medications = payload.medications;
     store.medicationLogs = Array.isArray(payload.medicationLogs) ? payload.medicationLogs : [];
+    store.events = Array.isArray(payload.events) ? payload.events : [];
     writeWebStore(store);
   },
 
@@ -213,6 +255,7 @@ export const storageDriver: StorageDriver = {
     store.reports = [];
     store.medications = [];
     store.medicationLogs = [];
+    store.events = [];
     writeWebStore(store);
   },
 };

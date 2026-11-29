@@ -72,12 +72,14 @@ src/
 - **`ReportRecord` / `ReportWithValues` / `ReportValue`**：检验报告主表及其指标明细；`sourceType` 为 `'pdf' | 'image' | 'text' | 'manual' | 'sample'`；`flag` 为 `'normal' | 'high' | 'low'`。
 - **`MedicationPlan`**：用药计划，含 `timesOfDay: string[]`（如 `["08:30", "20:00"]`）、`reminderEnabled`、`notificationIds`、`active`、`note`。
 - **`MedicationLog`**：按天和计划时间点的服药打卡记录（`dateStr: YYYY-MM-DD`，`scheduledTime: HH:mm`，`status: 'taken' | 'skipped'`）。
+- **`HealthEvent`**：首页事件天数记录（`title`、`eventDate: YYYY-MM-DD`、`note`），通过 `computeEventDayStats` 按 UTC 日历天计算已过去/还有多少天。
 - **`AISettings`**：`providerName`、`apiBaseUrl`、`apiKey`、`modelName`（默认 `https://api.openai.com/v1` / `gpt-4o-mini`）。
 - **`BackupPayload`**：`version: 1` 的全量备份 JSON 结构。
 
 ### SQLite 表结构（`src/db/storageDriver.ts`）
 - `reports`、`report_values`（`FOREIGN KEY report_id ON DELETE CASCADE`）
 - `medications`、`medication_logs`（`FOREIGN KEY plan_id ON DELETE CASCADE`）
+- `health_events`（首页事件记录）
 - `app_settings`（KV 表：存 `has_seeded` 与 `ai_settings`）
 - **首次启动初始化**：`initDatabase()` 检查 `app_settings.has_seeded`，若不存在则自动写入 `buildSeedData()` 内的 **3 份示例血常规报告 + 2 个示例用药计划**。
 

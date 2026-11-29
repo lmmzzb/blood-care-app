@@ -11,6 +11,7 @@ import {
 import type {
   AISettings,
   BackupPayload,
+  HealthEvent,
   MedicationLog,
   MedicationPlan,
   ReportRecord,
@@ -148,6 +149,14 @@ async function initDatabase(): Promise<void> {
       );
 
       CREATE INDEX IF NOT EXISTS idx_med_logs_date ON medication_logs(date_str);
+
+      CREATE TABLE IF NOT EXISTS health_events (
+        id TEXT PRIMARY KEY NOT NULL,
+        title TEXT NOT NULL,
+        event_date TEXT NOT NULL,
+        note TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL
+      );
 
       CREATE TABLE IF NOT EXISTS app_settings (
         key TEXT PRIMARY KEY NOT NULL,
@@ -444,10 +453,60 @@ export const storageDriver: StorageDriver = {
     );
   },
 
+  listEvents: async (): Promise<HealthEvent[]> => {
+    await initDatabase();
+    const db = await getDb();
+    const rows = await db.getAllAsync<{
+      id: string;
+      title: string;
+      event_date: string;
+      note: string;
+      created_at: string;
+    }>(`SELECT * FROM health_events ORDER BY event_date DESC, created_at DESC`);
+    return rows.map((r) => ({
+      id: r.id,
+      title: r.title,
+      eventDate: r.event_date,
+      note: r.note,
+      createdAt: r.created_at,
+    }));
+  },
+
+  saveEvent: async (
+    input: Omit<HealthEvent, 'id' | 'createdAt'> & { id?: string; createdAt?: string }
+  ): Promise<HealthEvent> => {
+    await initDatabase();
+    const ev: HealthEvent = {
+      id: input.id ?? createId('evt'),
+      title: input.title.trim(),
+      eventDate: input.eventDate.trim(),
+      note: input.note.trim(),
+      createdAt: input.createdAt ?? new Date().toISOString(),
+    };
+    const db = await getDb();
+    await db.runAsync(
+      `INSERT OR REPLACE INTO health_events (id, title, event_date, note, created_at)
+       VALUES (?, ?, ?, ?, ?)`,
+      ev.id,
+      ev.title,
+      ev.eventDate,
+      ev.note,
+      ev.createdAt
+    );
+    return ev;
+  },
+
+  deleteEvent: async (id: string): Promise<void> => {
+    await initDatabase();
+    const db = await getDb();
+    await db.runAsync(`DELETE FROM health_events WHERE id = ?`, id);
+  },
+
   replaceAllFromBackup: async (payload: BackupPayload): Promise<void> => {
     await initDatabase();
     const db = await getDb();
     await db.withTransactionAsync(async () => {
+      await db.runAsync(`DELETE FROM health_events`);
       await db.runAsync(`DELETE FROM medication_logs`);
       await db.runAsync(`DELETE FROM medications`);
       await db.runAsync(`DELETE FROM report_values`);
@@ -513,6 +572,18 @@ export const storageDriver: StorageDriver = {
           log.status ?? 'taken'
         );
       }
+
+      for (const ev of payload.events ?? []) {
+        await db.runAsync(
+          `INSERT INTO health_events (id, title, event_date, note, created_at)
+           VALUES (?, ?, ?, ?, ?)`,
+          ev.id || createId('evt'),
+          ev.title,
+          ev.eventDate,
+          ev.note ?? '',
+          ev.createdAt ?? new Date().toISOString()
+        );
+      }
     });
   },
 
@@ -520,6 +591,7 @@ export const storageDriver: StorageDriver = {
     await initDatabase();
     const db = await getDb();
     await db.withTransactionAsync(async () => {
+      await db.runAsync(`DELETE FROM health_events`);
       await db.runAsync(`DELETE FROM medication_logs`);
       await db.runAsync(`DELETE FROM medications`);
       await db.runAsync(`DELETE FROM report_values`);

@@ -1,7 +1,13 @@
 import { storageDriver } from '@/db/storageDriver';
 import type { BackupPayload, ReportWithValues, TrendPoint } from '@/types/domain';
 
-export { DEFAULT_AI_SETTINGS, createId, formatDateStr } from '@/db/shared';
+export {
+  DEFAULT_AI_SETTINGS,
+  computeEventDayStats,
+  createId,
+  formatDateStr,
+  parseValidDateUtc,
+} from '@/db/shared';
 
 export const initDatabase = storageDriver.initDatabase;
 export const seedDemoData = storageDriver.seedDemoData;
@@ -15,6 +21,9 @@ export const getLogsForDate = storageDriver.getLogsForDate;
 export const toggleDoseLog = storageDriver.toggleDoseLog;
 export const getAISettings = storageDriver.getAISettings;
 export const saveAISettings = storageDriver.saveAISettings;
+export const listEvents = storageDriver.listEvents;
+export const saveEvent = storageDriver.saveEvent;
+export const deleteEvent = storageDriver.deleteEvent;
 export const clearAllData = storageDriver.clearAllData;
 
 export async function getReportById(id: string): Promise<ReportWithValues | null> {
@@ -46,10 +55,11 @@ export async function getIndicatorTrend(indicatorCode: string): Promise<TrendPoi
 }
 
 export async function exportAllDataJson(): Promise<string> {
-  const [reports, medications, medicationLogs, aiSettings] = await Promise.all([
+  const [reports, medications, medicationLogs, events, aiSettings] = await Promise.all([
     listReports(),
     listMedications(),
     storageDriver.getAllLogs(),
+    listEvents(),
     getAISettings(),
   ]);
 
@@ -59,6 +69,7 @@ export async function exportAllDataJson(): Promise<string> {
     reports,
     medications,
     medicationLogs,
+    events,
     // Do not leak API Key in exported backups
     aiSettings: { ...aiSettings, apiKey: '' },
   };
@@ -67,7 +78,7 @@ export async function exportAllDataJson(): Promise<string> {
 
 export async function importAllDataJson(
   rawJson: string
-): Promise<{ reportsCount: number; medicationsCount: number }> {
+): Promise<{ reportsCount: number; medicationsCount: number; eventsCount: number }> {
   const payload = JSON.parse(rawJson) as BackupPayload;
   if (!Array.isArray(payload.reports) || !Array.isArray(payload.medications)) {
     throw new Error('备份文件格式无效');
@@ -76,5 +87,6 @@ export async function importAllDataJson(
   return {
     reportsCount: payload.reports.length,
     medicationsCount: payload.medications.length,
+    eventsCount: Array.isArray(payload.events) ? payload.events.length : 0,
   };
 }

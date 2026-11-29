@@ -88,11 +88,20 @@ export interface AISettings {
   modelName: string;
 }
 
+export interface HealthEvent {
+  id: string;
+  title: string;
+  eventDate: string; // YYYY-MM-DD
+  note: string;
+  createdAt: string;
+}
+
 export interface BackupPayload {
   version: number;
   exportedAt: string;
   reports: ReportWithValues[];
   medications: MedicationPlan[];
   medicationLogs: MedicationLog[];
+  events?: HealthEvent[];
   aiSettings?: AISettings;
 }

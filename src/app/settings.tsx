@@ -94,7 +94,7 @@ export default function SettingsScreen() {
 
       const summary = await importAllDataJson(text);
       setMessage(
-        `备份恢复成功：已导入 ${summary.reportsCount} 份报告和 ${summary.medicationsCount} 个用药计划。`
+        `备份恢复成功：已导入 ${summary.reportsCount} 份报告、${summary.medicationsCount} 个用药计划${summary.eventsCount > 0 ? `和 ${summary.eventsCount} 条事件记录` : ''}。`
       );
     } catch (err) {
       Alert.alert('恢复失败', err instanceof Error ? err.message : '文件格式无效');
