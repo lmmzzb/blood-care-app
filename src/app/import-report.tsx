@@ -1,0 +1,774 @@
+import { Ionicons } from '@expo/vector-icons';
+import * as DocumentPicker from 'expo-document-picker';
+import { File } from 'expo-file-system';
+import * as ImagePicker from 'expo-image-picker';
+import { useLocalSearchParams, useRouter } from 'expo-router';
+import React, { useEffect, useState } from 'react';
+import {
+  ActivityIndicator,
+  Alert,
+  Modal,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+
+import { FlagBadge } from '@/components/FlagBadge';
+import {
+  CBC_INDICATORS,
+  computeFlag,
+} from '@/constants/cbcIndicators';
+import { useAppPalette } from '@/constants/palette';
+import { formatDateStr, getAISettings, getReportById, saveReportWithValues } from '@/db/database';
+import {
+  SAMPLE_HOSPITAL_REPORT_TEXT,
+  callOpenAICompatibleParser,
+  createEmptyIndicatorRow,
+  parseCbcTextToValues,
+  parsePdfDocument,
+} from '@/services/pdfParser';
+import type { ReportSourceType, ReportValueInput } from '@/types/domain';
+
+interface EditableRow extends ReportValueInput {
+  valueStr: string;
+  refLowStr: string;
+  refHighStr: string;
+}
+
+function toEditableRows(items: ReportValueInput[]): EditableRow[] {
+  return items.map((item) => ({
+    ...item,
+    valueStr: item.value === 0 ? '' : String(item.value),
+    refLowStr: item.refLow !== null ? String(item.refLow) : '',
+    refHighStr: item.refHigh !== null ? String(item.refHigh) : '',
+  }));
+}
+
+export default function ImportReportScreen() {
+  const palette = useAppPalette();
+  const router = useRouter();
+  const { mode, editId } = useLocalSearchParams<{ mode?: string; editId?: string }>();
+
+  const [editingCreatedAt, setEditingCreatedAt] = useState<string | undefined>(undefined);
+  const [sourceType, setSourceType] = useState<ReportSourceType>(
+    mode === 'pdf' || mode === 'image' || mode === 'text' || mode === 'manual' ? mode : 'pdf'
+  );
+  const [sourceFileName, setSourceFileName] = useState<string | null>(null);
+  const [reportDate, setReportDate] = useState(formatDateStr());
+  const [hospitalName, setHospitalName] = useState('');
+  const [patientNote, setPatientNote] = useState('');
+  const [rows, setRows] = useState<EditableRow[]>(() =>
+    mode === 'manual'
+      ? toEditableRows(['WBC', 'NEUT_PCT', 'LYMPH_PCT', 'RBC', 'HGB', 'PLT'].map(createEmptyIndicatorRow))
+      : []
+  );
+
+  const [parsing, setParsing] = useState(false);
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [extractedPreview, setExtractedPreview] = useState<string>('');
+  const [showRawText, setShowRawText] = useState(false);
+
+  // Text paste modal
+  const [textModalOpen, setTextModalOpen] = useState(mode === 'text');
+  const [pastedText, setPastedText] = useState('');
+
+  // Add indicator modal
+  const [pickerOpen, setPickerOpen] = useState(false);
+
+  useEffect(() => {
+    if (mode === 'text' && !editId) setTextModalOpen(true);
+  }, [mode, editId]);
+
+  useEffect(() => {
+    if (!editId) return;
+    getReportById(editId).then((existing) => {
+      if (!existing) return;
+      setEditingCreatedAt(existing.createdAt);
+      setSourceType(existing.sourceType);
+      setSourceFileName(existing.sourceFileName);
+      setReportDate(existing.reportDate);
+      setHospitalName(existing.hospitalName);
+      setPatientNote(existing.patientNote);
+      setRows(
+        existing.values.map((v) => ({
+          indicatorCode: v.indicatorCode,
+          indicatorName: v.indicatorName,
+          value: v.value,
+          unit: v.unit,
+          refLow: v.refLow,
+          refHigh: v.refHigh,
+          flag: v.flag,
+          valueStr: String(v.value),
+          refLowStr: v.refLow !== null ? String(v.refLow) : '',
+          refHighStr: v.refHigh !== null ? String(v.refHigh) : '',
+        }))
+      );
+      setStatusMessage('正在编辑已有检验报告，修改完成后点击底部保存即可更新。');
+    });
+  }, [editId]);
+
+  const applyParsedResult = (result: {
+    reportDate: string;
+    hospitalName: string;
+    values: ReportValueInput[];
+    extractedText?: string;
+    warning?: string;
+  }) => {
+    if (result.reportDate) setReportDate(result.reportDate);
+    if (result.hospitalName) setHospitalName(result.hospitalName);
+    if (result.extractedText !== undefined) setExtractedPreview(result.extractedText);
+    setRows(toEditableRows(result.values));
+    setStatusMessage(
+      result.warning ??
+        (result.values.length > 0
+          ? `已成功识别 ${result.values.length} 项血常规指标，请核对数值后点击保存。`
+          : '未识别到有效指标，请手动添加或调整文本。')
+    );
+  };
+
+  const handlePickPdf = async () => {
+    try {
+      const picked = await DocumentPicker.getDocumentAsync({
+        type: 'application/pdf',
+        copyToCacheDirectory: true,
+      });
+      if (picked.canceled || !picked.assets?.[0]) return;
+
+      const asset = picked.assets[0];
+      setSourceType('pdf');
+      setSourceFileName(asset.name);
+      setParsing(true);
+      setStatusMessage('正在读取并解析 PDF 报告...');
+
+      let bytes: Uint8Array;
+      if (Platform.OS === 'web') {
+        if (asset.file) {
+          bytes = new Uint8Array(await asset.file.arrayBuffer());
+        } else {
+          const resp = await fetch(asset.uri);
+          bytes = new Uint8Array(await resp.arrayBuffer());
+        }
+      } else {
+        bytes = await new File(asset.uri).bytes();
+      }
+
+      const aiSettings = await getAISettings();
+      const result = await parsePdfDocument(bytes, aiSettings);
+      applyParsedResult(result);
+    } catch (err) {
+      setStatusMessage(`PDF 读取失败：${err instanceof Error ? err.message : '未知错误'}`);
+    } finally {
+      setParsing(false);
+    }
+  };
+
+  const handlePickImage = async (useCamera: boolean) => {
+    try {
+      if (useCamera) {
+        const perm = await ImagePicker.requestCameraPermissionsAsync();
+        if (!perm.granted) {
+          Alert.alert('权限提示', '需要相机权限才能拍摄化验单。');
+          return;
+        }
+      }
+
+      const result = useCamera
+        ? await ImagePicker.launchCameraAsync({ quality: 0.85, base64: true })
+        : await ImagePicker.launchImageLibraryAsync({
+            mediaTypes: ['images'],
+            quality: 0.85,
+            base64: true,
+          });
+
+      if (result.canceled || !result.assets?.[0]) return;
+      const asset = result.assets[0];
+      setSourceType('image');
+      setSourceFileName(asset.fileName ?? '化验单图片.jpg');
+
+      const aiSettings = await getAISettings();
+      if (!aiSettings.apiKey.trim()) {
+        setStatusMessage(
+          '图片识别需要支持视觉的多模态 AI 接口。请点击右上角或前往「设置」填入 API Key 后再识图，当前可先手动录入。'
+        );
+        return;
+      }
+
+      let base64Data = asset.base64 ?? '';
+      if (!base64Data && Platform.OS !== 'web') {
+        base64Data = await new File(asset.uri).base64();
+      }
+      if (!base64Data) {
+        setStatusMessage('无法读取图片 Base64 数据，请重试。');
+        return;
+      }
+
+      setParsing(true);
+      setStatusMessage('正在调用 AI 视觉模型识别化验单图片...');
+      const parsed = await callOpenAICompatibleParser(aiSettings, {
+        imageBase64: base64Data,
+        mimeType: asset.mimeType ?? 'image/jpeg',
+      });
+      applyParsedResult({
+        ...parsed,
+        extractedText: '（通过 AI 视觉模型从图片中识别）',
+      });
+    } catch (err) {
+      setStatusMessage(`图片识别失败：${err instanceof Error ? err.message : '未知错误'}`);
+    } finally {
+      setParsing(false);
+    }
+  };
+
+  const handleParseText = async (inputText: string) => {
+    const clean = inputText.trim();
+    if (!clean) {
+      Alert.alert('提示', '请先输入或粘贴血常规化验单文本');
+      return;
+    }
+    setTextModalOpen(false);
+    setSourceType('text');
+    setSourceFileName('文本粘贴解析');
+    setParsing(true);
+    setStatusMessage('正在解析化验单文本...');
+
+    try {
+      const aiSettings = await getAISettings();
+      if (aiSettings.apiKey.trim()) {
+        try {
+          const aiParsed = await callOpenAICompatibleParser(aiSettings, { text: clean });
+          if (aiParsed.values.length > 0) {
+            applyParsedResult({ ...aiParsed, extractedText: clean });
+            return;
+          }
+        } catch {
+          // Fallback silently to local parser
+        }
+      }
+      const localParsed = parseCbcTextToValues(clean);
+      applyParsedResult({ ...localParsed, extractedText: clean });
+    } finally {
+      setParsing(false);
+    }
+  };
+
+  const updateRowField = (
+    idx: number,
+    field: 'valueStr' | 'refLowStr' | 'refHighStr' | 'unit',
+    val: string
+  ) => {
+    setRows((prev) =>
+      prev.map((row, i) => {
+        if (i !== idx) return row;
+        const next = { ...row, [field]: val };
+        const numVal = parseFloat(next.valueStr);
+        const low = next.refLowStr.trim() ? parseFloat(next.refLowStr) : null;
+        const high = next.refHighStr.trim() ? parseFloat(next.refHighStr) : null;
+        next.value = Number.isNaN(numVal) ? 0 : numVal;
+        next.refLow = low !== null && !Number.isNaN(low) ? low : null;
+        next.refHigh = high !== null && !Number.isNaN(high) ? high : null;
+        next.flag = computeFlag(next.value, next.refLow, next.refHigh);
+        return next;
+      })
+    );
+  };
+
+  const handleAddIndicator = (code: string) => {
+    if (rows.some((r) => r.indicatorCode === code)) {
+      setPickerOpen(false);
+      return;
+    }
+    setRows((prev) => [...prev, ...toEditableRows([createEmptyIndicatorRow(code)])]);
+    setPickerOpen(false);
+  };
+
+  const handleSave = async () => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(reportDate.trim())) {
+      Alert.alert('日期格式提示', '请按 YYYY-MM-DD 格式填写检查日期，例如 2026-11-26');
+      return;
+    }
+
+    const validValues: ReportValueInput[] = [];
+    for (const row of rows) {
+      const trimmed = row.valueStr.trim();
+      if (!trimmed) continue;
+      const num = parseFloat(trimmed);
+      if (Number.isNaN(num)) {
+        Alert.alert('数值无效', `指标「${row.indicatorName}」的数值格式不正确`);
+        return;
+      }
+      validValues.push({
+        indicatorCode: row.indicatorCode,
+        indicatorName: row.indicatorName,
+        value: num,
+        unit: row.unit.trim(),
+        refLow: row.refLow,
+        refHigh: row.refHigh,
+        flag: computeFlag(num, row.refLow, row.refHigh),
+      });
+    }
+
+    if (validValues.length === 0) {
+      Alert.alert('提示', '请至少填写一项有效的血常规指标数值');
+      return;
+    }
+
+    const saved = await saveReportWithValues(
+      {
+        id: editId,
+        createdAt: editingCreatedAt,
+        reportDate: reportDate.trim(),
+        hospitalName: hospitalName.trim() || '医院门诊检验科',
+        patientNote,
+        sourceType,
+        sourceFileName,
+      },
+      validValues
+    );
+
+    router.replace(`/report/${saved.id}`);
+  };
+
+  const usedCodes = new Set(rows.map((r) => r.indicatorCode));
+  const availableIndicators = CBC_INDICATORS.filter((d) => !usedCodes.has(d.code));
+
+  return (
+    <ScrollView
+      style={[styles.container, { backgroundColor: palette.background }]}
+      contentContainerStyle={styles.content}>
+      {/* Import Source Triggers */}
+      <View style={[styles.card, { backgroundColor: palette.card, borderColor: palette.border }]}>
+        <Text style={[styles.cardTitle, { color: palette.text }]}>1. 选择报告导入方式</Text>
+        <View style={styles.btnGrid}>
+          <Pressable
+            onPress={handlePickPdf}
+            style={[styles.sourceBtn, { backgroundColor: palette.primarySurface, borderColor: palette.primary }]}>
+            <Ionicons name="document-attach-outline" size={20} color={palette.primary} />
+            <Text style={[styles.sourceBtnText, { color: palette.primaryDark }]}>选择 PDF 文件</Text>
+          </Pressable>
+
+          <Pressable
+            onPress={() => handlePickImage(false)}
+            style={[styles.sourceBtn, { backgroundColor: palette.cardAlt, borderColor: palette.border }]}>
+            <Ionicons name="images-outline" size={20} color={palette.info} />
+            <Text style={[styles.sourceBtnText, { color: palette.text }]}>相册选图</Text>
+          </Pressable>
+
+          <Pressable
+            onPress={() => handlePickImage(true)}
+            style={[styles.sourceBtn, { backgroundColor: palette.cardAlt, borderColor: palette.border }]}>
+            <Ionicons name="camera-outline" size={20} color={palette.info} />
+            <Text style={[styles.sourceBtnText, { color: palette.text }]}>拍照识单</Text>
+          </Pressable>
+
+          <Pressable
+            onPress={() => setTextModalOpen(true)}
+            style={[styles.sourceBtn, { backgroundColor: palette.cardAlt, borderColor: palette.border }]}>
+            <Ionicons name="clipboard-outline" size={20} color="#7C3AED" />
+            <Text style={[styles.sourceBtnText, { color: palette.text }]}>粘贴文本 / 示例</Text>
+          </Pressable>
+        </View>
+
+        {parsing && (
+          <View style={styles.parsingRow}>
+            <ActivityIndicator size="small" color={palette.primary} />
+            <Text style={{ fontSize: 13, color: palette.primary, fontWeight: '600' }}>
+              {statusMessage}
+            </Text>
+          </View>
+        )}
+
+        {!parsing && statusMessage && (
+          <View style={[styles.statusBox, { backgroundColor: palette.cardAlt }]}>
+            <Text style={[styles.statusText, { color: palette.textSecondary }]}>
+              {statusMessage}
+            </Text>
+            {statusMessage.includes('设置') && (
+              <Pressable onPress={() => router.push('/settings')} style={{ marginTop: 6 }}>
+                <Text style={{ color: palette.primary, fontWeight: '700', fontSize: 13 }}>
+                  前往配置 AI API Key →
+                </Text>
+              </Pressable>
+            )}
+          </View>
+        )}
+
+        {extractedPreview ? (
+          <View>
+            <Pressable
+              onPress={() => setShowRawText((p) => !p)}
+              style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+              <Text style={{ fontSize: 12, color: palette.primary, fontWeight: '600' }}>
+                {showRawText ? '收起提取文本' : '查看提取到的原始文本'}
+              </Text>
+              <Ionicons
+                name={showRawText ? 'chevron-up' : 'chevron-down'}
+                size={14}
+                color={palette.primary}
+              />
+            </Pressable>
+            {showRawText && (
+              <Text
+                style={[
+                  styles.rawPreview,
+                  { backgroundColor: palette.cardAlt, color: palette.textSecondary },
+                ]}>
+                {extractedPreview}
+              </Text>
+            )}
+          </View>
+        ) : null}
+      </View>
+
+      {/* Metadata Form */}
+      <View style={[styles.card, { backgroundColor: palette.card, borderColor: palette.border }]}>
+        <Text style={[styles.cardTitle, { color: palette.text }]}>2. 核对检查基本信息</Text>
+        <View style={styles.twoCol}>
+          <View style={{ flex: 1 }}>
+            <Text style={[styles.fieldLabel, { color: palette.textSecondary }]}>检查日期 *</Text>
+            <TextInput
+              value={reportDate}
+              onChangeText={setReportDate}
+              placeholder="YYYY-MM-DD"
+              placeholderTextColor={palette.textMuted}
+              style={[styles.input, { color: palette.text, borderColor: palette.border }]}
+            />
+          </View>
+          <View style={{ flex: 1.4 }}>
+            <Text style={[styles.fieldLabel, { color: palette.textSecondary }]}>医院 / 机构</Text>
+            <TextInput
+              value={hospitalName}
+              onChangeText={setHospitalName}
+              placeholder="如：北京协和医院"
+              placeholderTextColor={palette.textMuted}
+              style={[styles.input, { color: palette.text, borderColor: palette.border }]}
+            />
+          </View>
+        </View>
+        <Text style={[styles.fieldLabel, { color: palette.textSecondary }]}>症状 / 复查备注</Text>
+        <TextInput
+          value={patientNote}
+          onChangeText={setPatientNote}
+          placeholder="例如：发热第3天抽血、或服用铁剂后复查"
+          placeholderTextColor={palette.textMuted}
+          style={[styles.input, { color: palette.text, borderColor: palette.border }]}
+        />
+      </View>
+
+      {/* Indicators Verification List */}
+      <View style={[styles.card, { backgroundColor: palette.card, borderColor: palette.border }]}>
+        <View style={styles.listHeader}>
+          <Text style={[styles.cardTitle, { color: palette.text }]}>
+            3. 校对血常规指标 ({rows.length} 项)
+          </Text>
+          <Pressable
+            onPress={() => setPickerOpen(true)}
+            style={[styles.addRowBtn, { backgroundColor: palette.primarySoft }]}>
+            <Ionicons name="add" size={16} color={palette.primaryDark} />
+            <Text style={{ fontSize: 12, fontWeight: '700', color: palette.primaryDark }}>
+              添加指标
+            </Text>
+          </Pressable>
+        </View>
+
+        {rows.length === 0 ? (
+          <View style={styles.emptyRows}>
+            <Text style={{ color: palette.textMuted, fontSize: 13, textAlign: 'center' }}>
+              请先从上方导入 PDF / 图片 / 文本，或点击「添加指标」手动录入。
+            </Text>
+            <Pressable
+              onPress={() =>
+                setRows(
+                  toEditableRows(
+                    ['WBC', 'NEUT_PCT', 'LYMPH_PCT', 'RBC', 'HGB', 'PLT'].map(
+                      createEmptyIndicatorRow
+                    )
+                  )
+                )
+              }
+              style={[styles.quickFillBtn, { borderColor: palette.primary }]}>
+              <Text style={{ color: palette.primary, fontSize: 13, fontWeight: '700' }}>
+                生成常用 6 项空白模板
+              </Text>
+            </Pressable>
+          </View>
+        ) : (
+          rows.map((row, idx) => (
+            <View
+              key={`${row.indicatorCode}_${idx}`}
+              style={[styles.indCard, { backgroundColor: palette.cardAlt, borderColor: palette.border }]}>
+              <View style={styles.indTop}>
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.indName, { color: palette.text }]}>
+                    {row.indicatorName}{' '}
+                    <Text style={{ color: palette.textMuted, fontSize: 12 }}>
+                      ({row.indicatorCode})
+                    </Text>
+                  </Text>
+                </View>
+                {row.valueStr.trim() ? <FlagBadge flag={row.flag} compact /> : null}
+                <Pressable
+                  onPress={() => setRows((prev) => prev.filter((_, i) => i !== idx))}
+                  style={{ padding: 4 }}>
+                  <Ionicons name="close-circle-outline" size={20} color={palette.textMuted} />
+                </Pressable>
+              </View>
+
+              <View style={styles.indInputsRow}>
+                <View style={{ flex: 1.2 }}>
+                  <Text style={[styles.miniLabel, { color: palette.textMuted }]}>实测值</Text>
+                  <TextInput
+                    value={row.valueStr}
+                    onChangeText={(v) => updateRowField(idx, 'valueStr', v)}
+                    keyboardType="decimal-pad"
+                    placeholder="数值"
+                    placeholderTextColor={palette.textMuted}
+                    style={[
+                      styles.miniInput,
+                      { backgroundColor: palette.card, color: palette.text, borderColor: palette.border },
+                    ]}
+                  />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.miniLabel, { color: palette.textMuted }]}>单位</Text>
+                  <TextInput
+                    value={row.unit}
+                    onChangeText={(v) => updateRowField(idx, 'unit', v)}
+                    style={[
+                      styles.miniInput,
+                      { backgroundColor: palette.card, color: palette.text, borderColor: palette.border },
+                    ]}
+                  />
+                </View>
+                <View style={{ flex: 0.9 }}>
+                  <Text style={[styles.miniLabel, { color: palette.textMuted }]}>参考下限</Text>
+                  <TextInput
+                    value={row.refLowStr}
+                    onChangeText={(v) => updateRowField(idx, 'refLowStr', v)}
+                    keyboardType="decimal-pad"
+                    style={[
+                      styles.miniInput,
+                      { backgroundColor: palette.card, color: palette.text, borderColor: palette.border },
+                    ]}
+                  />
+                </View>
+                <View style={{ flex: 0.9 }}>
+                  <Text style={[styles.miniLabel, { color: palette.textMuted }]}>参考上限</Text>
+                  <TextInput
+                    value={row.refHighStr}
+                    onChangeText={(v) => updateRowField(idx, 'refHighStr', v)}
+                    keyboardType="decimal-pad"
+                    style={[
+                      styles.miniInput,
+                      { backgroundColor: palette.card, color: palette.text, borderColor: palette.border },
+                    ]}
+                  />
+                </View>
+              </View>
+            </View>
+          ))
+        )}
+      </View>
+
+      <Pressable onPress={handleSave} style={[styles.saveBtn, { backgroundColor: palette.primary }]}>
+        <Text style={styles.saveBtnText}>{editId ? '更新血常规报告' : '保存血常规报告'}</Text>
+      </Pressable>
+
+      {/* Paste Text Modal */}
+      <Modal visible={textModalOpen} animationType="slide" transparent>
+        <View style={styles.modalOverlay}>
+          <View style={[styles.modalCard, { backgroundColor: palette.card }]}>
+            <View style={styles.modalHeader}>
+              <Text style={[styles.modalTitle, { color: palette.text }]}>粘贴化验单文本识别</Text>
+              <Pressable onPress={() => setTextModalOpen(false)}>
+                <Ionicons name="close" size={24} color={palette.textSecondary} />
+              </Pressable>
+            </View>
+            <Text style={{ fontSize: 12, color: palette.textSecondary, marginBottom: 8 }}>
+              可从医院小程序、公众号或 PDF 复制检验报告文字粘贴到下方自动提取：
+            </Text>
+            <TextInput
+              value={pastedText}
+              onChangeText={setPastedText}
+              multiline
+              placeholder="粘贴血常规化验单文字..."
+              placeholderTextColor={palette.textMuted}
+              style={[
+                styles.pasteBox,
+                { color: palette.text, borderColor: palette.border, backgroundColor: palette.cardAlt },
+              ]}
+            />
+            <View style={styles.modalBtnRow}>
+              <Pressable
+                onPress={() => setPastedText(SAMPLE_HOSPITAL_REPORT_TEXT)}
+                style={[styles.secondaryBtn, { borderColor: palette.primary }]}>
+                <Text style={{ color: palette.primary, fontWeight: '700', fontSize: 13 }}>
+                  填入示例化验单
+                </Text>
+              </Pressable>
+              <Pressable
+                onPress={() => handleParseText(pastedText)}
+                style={[styles.primaryModalBtn, { backgroundColor: palette.primary }]}>
+                <Text style={{ color: '#FFFFFF', fontWeight: '800', fontSize: 14 }}>
+                  立即解析
+                </Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Add Indicator Picker Modal */}
+      <Modal visible={pickerOpen} animationType="slide" transparent>
+        <View style={styles.modalOverlay}>
+          <View style={[styles.modalCard, { backgroundColor: palette.card, maxHeight: '75%' }]}>
+            <View style={styles.modalHeader}>
+              <Text style={[styles.modalTitle, { color: palette.text }]}>选择血常规指标</Text>
+              <Pressable onPress={() => setPickerOpen(false)}>
+                <Ionicons name="close" size={24} color={palette.textSecondary} />
+              </Pressable>
+            </View>
+            <ScrollView>
+              {availableIndicators.length === 0 ? (
+                <Text style={{ color: palette.textMuted, padding: 16, textAlign: 'center' }}>
+                  全部内置标准指标均已添加
+                </Text>
+              ) : (
+                availableIndicators.map((ind) => (
+                  <Pressable
+                    key={ind.code}
+                    onPress={() => handleAddIndicator(ind.code)}
+                    style={[styles.pickerRow, { borderBottomColor: palette.border }]}>
+                    <View>
+                      <Text style={{ fontSize: 14, fontWeight: '700', color: palette.text }}>
+                        {ind.nameCn} ({ind.code})
+                      </Text>
+                      <Text style={{ fontSize: 12, color: palette.textMuted }}>
+                        参考区间：{ind.refLow} ~ {ind.refHigh} {ind.unit}
+                      </Text>
+                    </View>
+                    <Ionicons name="add-circle-outline" size={22} color={palette.primary} />
+                  </Pressable>
+                ))
+              )}
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
+    </ScrollView>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: { flex: 1 },
+  content: { padding: 16, gap: 14, paddingBottom: 38 },
+  card: { borderRadius: 16, borderWidth: 1, padding: 14, gap: 10 },
+  cardTitle: { fontSize: 15, fontWeight: '800' },
+  btnGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  sourceBtn: {
+    width: '48.7%',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 12,
+    borderRadius: 12,
+    borderWidth: 1,
+  },
+  sourceBtnText: { fontSize: 13, fontWeight: '700' },
+  parsingRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 4 },
+  statusBox: { padding: 10, borderRadius: 10 },
+  statusText: { fontSize: 12, lineHeight: 18 },
+  rawPreview: {
+    marginTop: 6,
+    padding: 10,
+    borderRadius: 10,
+    fontSize: 11,
+    lineHeight: 16,
+  },
+  twoCol: { flexDirection: 'row', gap: 10 },
+  fieldLabel: { fontSize: 12, fontWeight: '700', marginBottom: 4 },
+  input: {
+    borderWidth: 1,
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    fontSize: 14,
+  },
+  listHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  addRowBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+  },
+  emptyRows: { alignItems: 'center', paddingVertical: 16, gap: 12 },
+  quickFillBtn: {
+    borderWidth: 1,
+    borderRadius: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+  },
+  indCard: { borderRadius: 12, borderWidth: 1, padding: 10, gap: 8 },
+  indTop: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  indName: { fontSize: 14, fontWeight: '700' },
+  indInputsRow: { flexDirection: 'row', gap: 6 },
+  miniLabel: { fontSize: 10, marginBottom: 3 },
+  miniInput: {
+    borderWidth: 1,
+    borderRadius: 8,
+    paddingHorizontal: 8,
+    paddingVertical: 6,
+    fontSize: 13,
+  },
+  saveBtn: { paddingVertical: 15, borderRadius: 14, alignItems: 'center' },
+  saveBtnText: { color: '#FFFFFF', fontSize: 16, fontWeight: '800' },
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(15, 23, 42, 0.5)',
+    justifyContent: 'flex-end',
+  },
+  modalCard: { borderTopLeftRadius: 22, borderTopRightRadius: 22, padding: 18 },
+  modalHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 10,
+  },
+  modalTitle: { fontSize: 17, fontWeight: '800' },
+  pasteBox: {
+    borderWidth: 1,
+    borderRadius: 12,
+    padding: 12,
+    minHeight: 160,
+    maxHeight: 240,
+    fontSize: 13,
+    textAlignVertical: 'top',
+  },
+  modalBtnRow: { flexDirection: 'row', gap: 10, marginTop: 12 },
+  secondaryBtn: {
+    flex: 1,
+    borderWidth: 1,
+    borderRadius: 12,
+    paddingVertical: 12,
+    alignItems: 'center',
+  },
+  primaryModalBtn: {
+    flex: 1.3,
+    borderRadius: 12,
+    paddingVertical: 12,
+    alignItems: 'center',
+  },
+  pickerRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingVertical: 12,
+    borderBottomWidth: 1,
+  },
+});
