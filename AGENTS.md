@@ -46,7 +46,7 @@ src/
 │   ├── FlagBadge.tsx             # 指标异常徽标（normal / high ↑ / low ↓）
 │   └── MedicalDisclaimer.tsx     # 医疗免责声明卡片
 ├── constants/
-│   ├── cbcIndicators.ts          # 24 项内置血常规与炎性指标定义、别名索引、computeFlag、matchIndicatorByName
+│   ├── cbcIndicators.ts          # 26 项内置血常规与炎性指标定义、别名索引、computeFlag、matchIndicatorByName
 │   └── palette.ts                # 浅色/深色主题色板（AppPalette / useAppPalette）
 ├── db/
 │   ├── database.ts               # 对外统一数据访问入口（转发 storageDriver 并提供 getReportById/getIndicatorTrend/JSON 导入导出）
@@ -54,7 +54,10 @@ src/
 │   ├── storageDriver.ts          # 原生端实现（expo-sqlite，数据库 blood_care.db）
 │   └── storageDriver.web.ts      # Web 端实现（localStorage，键 blood_care_local_store_v1，通过平台后缀自动解析）
 ├── services/
-│   ├── pdfParser.ts              # 纯 JS PDF 流检查（文本提取 + 内嵌 JPEG 提取）、本地规则解析、OpenAI 兼容文本/视觉解析
+│   ├── pdfInspector.ts           # 纯 JS PDF 对象/ObjStm/ToUnicode CMap 文本提取与最大内嵌图像（JPEG / FlateDecode->PNG）提取
+│   ├── pdfWebRenderer.ts         # 原生端占位（返回 null），与 Web 端平台后缀自动解析
+│   ├── pdfWebRenderer.web.ts     # Web 端兜底（pdfjs-dist）：提取加密/特殊字体文本，或将扫描/转曲页面渲染为 JPEG 供视觉 AI 识别
+│   ├── pdfParser.ts              # 化验单本地规则解析、OpenAI 兼容文本/视觉解析与多级降级链路
 │   ├── notifications.ts          # expo-notifications 每日定时提醒封装（Android channel: medication-reminders）
 │   └── backup.ts                 # JSON 备份导出（原生写入缓存后调用系统分享；Web 触发 Blob 下载）
 └── types/
@@ -83,14 +86,14 @@ src/
 ## 5. 核心业务流程速记
 
 ### A. 检验报告导入与解析（`pdfParser.ts` + `import-report.tsx`）
-1. **内置标准库（`cbcIndicators.ts`）**：共 **24 项**指标（`wbc` 11 项、`rbc` 7 项、`plt` 4 项、`inflammation` 2 项），`KEY_TREND_CODES` 默认关注 8 项（`WBC, HGB, PLT, NEUT_PCT, LYMPH_PCT, RBC, NEUT_ABS, CRP`）。
-2. **PDF 解析链路（`parsePdfDocument`）**：
-   - `inspectPdfBytes` 遍历 PDF `stream...endstream`：
-     - 遇到 `/FlateDecode`（非图像）或无过滤器的文本流 -> `pako.inflate` 解压后正则提取 `Tj`/`TJ` 字面串及十六进制/UTF-16BE 字符串。
-     - 遇到 `/DCTDecode` 且大于 4000 字节 -> 提取首张内嵌 JPEG 转 Base64。
-   - 若提取文本 `>= 20` 字符：优先走 AI 文本解析（若已填 `apiKey`），失败则**自动降级**为本地正则+别名规则解析 `parseCbcTextToValues`；未填 `apiKey` 则直接走本地规则解析。
-   - 若文本不足但有内嵌 JPEG：需配置视觉 AI Key 走 `callOpenAICompatibleParser`（多模态 `image_url`），否则提示去设置或手动录入。
-   - 若为加密/特殊字体编码/非 JPEG 扫描件：提示改用拍照/相册或粘贴文本。
+1. **内置标准库（`cbcIndicators.ts`）**：共 **26 项**指标（`wbc` 11 项、`rbc` 8 项、`plt` 5 项、`inflammation` 2 项），`KEY_TREND_CODES` 默认关注 8 项（`WBC, HGB, PLT, NEUT_PCT, LYMPH_PCT, RBC, NEUT_ABS, CRP`）。
+2. **PDF 解析链路（`pdfInspector.ts` + `pdfParser.ts` `parsePdfDocument`）**：
+   - `inspectPdfBytes` 解析 PDF 间接对象与 `/ObjStm` 对象流：
+     - 解析字体 `/ToUnicode` CMap（`beginbfchar` / `beginbfrange`）并结合 `q/Q/cm/Tm/Td` `(x, y)` 坐标重建表格行文本。
+     - 提取全部 `/Subtype /Image` 图像并按像素面积选取最大扫描页（支持 `/DCTDecode` JPEG 及 `/FlateDecode` RGB/Gray 位图转 PNG）。
+   - 若提取文本 `>= 20` 字符：优先走 AI 文本解析（若已填 `apiKey`），失败或未填 Key 则走本地规则解析 `parseCbcTextToValues`（自动忽略行号与 `-----` 未测行）；若文本未匹配出指标且存在内嵌图像，自动回退至 Case 2 视觉识别。
+   - 若文本不足但有内嵌图像：需配置视觉 AI Key 走 `callOpenAICompatibleParser`（多模态 `image_url`），否则提示去设置或手动录入。
+   - 若为加密/文字转曲/特殊扫描编码：提示截图后改用拍照/相册或粘贴文本。
 3. **保存与校对**：用户在 `import-report.tsx` 校对或增删指标行后，调用 `saveReportWithValues`，经 `normalizeReportForSave` 重新用 `computeFlag` 计算异常标记并持久化（`INSERT OR REPLACE` + 重建 `report_values`）。
 
 ### B. 趋势分析（`trends.tsx` + `BloodTrendChart.tsx`）

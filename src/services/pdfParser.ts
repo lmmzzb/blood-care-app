@@ -1,5 +1,3 @@
-import pako from 'pako';
-
 import {
   CBC_INDICATORS,
   computeFlag,
@@ -7,7 +5,17 @@ import {
   matchIndicatorByName,
 } from '@/constants/cbcIndicators';
 import { formatDateStr } from '@/db/database';
+import {
+  type EmbeddedImageAsset,
+  type PdfInspectionResult,
+  inspectPdfBytes,
+  uint8ToBase64,
+} from '@/services/pdfInspector';
+import { inspectPdfOnWeb } from '@/services/pdfWebRenderer';
 import type { AISettings, ReportValueInput } from '@/types/domain';
+
+export { inspectPdfBytes, uint8ToBase64 };
+export type { EmbeddedImageAsset, PdfInspectionResult };
 
 export interface ParsedReportResult {
   reportDate: string;
@@ -36,232 +44,52 @@ export const SAMPLE_HOSPITAL_REPORT_TEXT = `北京协和医院 临床检验报�
 血小板计数(PLT)       142              10^9/L      125-350
 C反应蛋白(CRP)        12.4      ↑      mg/L        0.00-10.00`;
 
-function uint8ToLatin1(bytes: Uint8Array): string {
-  const chunkSize = 0x8000;
-  let result = '';
-  for (let i = 0; i < bytes.length; i += chunkSize) {
-    const slice = bytes.subarray(i, i + chunkSize);
-    result += String.fromCharCode(...slice);
-  }
-  return result;
-}
+const NON_INDICATOR_LINE_RE =
+  /^(?:备注|注[：:]|说明|提示[：:]|地址|医院地址|联系电话|电话|检验者|审核者|核对者|采集时间|接收时间|检验时间|报告时间|标本号|住院号|床号|登记号|姓名|性别|年龄|科别|申请医师|就诊类型|序号\s*项目|项目名称)/;
 
-export function uint8ToBase64(bytes: Uint8Array): string {
-  const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
-  let output = '';
-  let i = 0;
-  for (; i + 2 < bytes.length; i += 3) {
-    const n = (bytes[i] << 16) | (bytes[i + 1] << 8) | bytes[i + 2];
-    output +=
-      chars[(n >> 18) & 63] +
-      chars[(n >> 12) & 63] +
-      chars[(n >> 6) & 63] +
-      chars[n & 63];
-  }
-  if (i < bytes.length) {
-    const b0 = bytes[i];
-    const b1 = i + 1 < bytes.length ? bytes[i + 1] : 0;
-    const n = (b0 << 16) | (b1 << 8);
-    output += chars[(n >> 18) & 63] + chars[(n >> 12) & 63];
-    output += i + 1 < bytes.length ? chars[(n >> 6) & 63] : '=';
-    output += '=';
-  }
-  return output;
-}
-
-function decodePdfLiteralString(raw: string): string {
-  let out = '';
-  for (let i = 0; i < raw.length; i++) {
-    const ch = raw[i];
-    if (ch === '\\' && i + 1 < raw.length) {
-      const next = raw[i + 1];
-      if (next === 'n') {
-        out += '\n';
-        i++;
-      } else if (next === 'r') {
-        out += ' ';
-        i++;
-      } else if (next === 't') {
-        out += ' ';
-        i++;
-      } else if (next === '(' || next === ')' || next === '\\') {
-        out += next;
-        i++;
-      } else if (/[0-7]/.test(next)) {
-        const octMatch = raw.slice(i + 1, i + 4).match(/^[0-7]{1,3}/);
-        if (octMatch) {
-          out += String.fromCharCode(parseInt(octMatch[0], 8));
-          i += octMatch[0].length;
-        }
-      } else {
-        out += next;
-        i++;
-      }
-    } else {
-      out += ch;
-    }
-  }
-  return out;
-}
-
-function decodeHexString(hex: string): string {
-  const clean = hex.replace(/\s+/g, '');
-  if (clean.length < 2) return '';
-  // UTF-16BE with BOM FEFF or 4-hex-digit CJK codepoints
-  if (clean.toUpperCase().startsWith('FEFF') || clean.length % 4 === 0) {
-    const start = clean.toUpperCase().startsWith('FEFF') ? 4 : 0;
-    let text = '';
-    for (let i = start; i + 3 < clean.length; i += 4) {
-      const code = parseInt(clean.slice(i, i + 4), 16);
-      if (code >= 32 && code !== 127) {
-        text += String.fromCharCode(code);
-      }
-    }
-    if (/[\u4e00-\u9fa5A-Za-z0-9]/.test(text)) {
-      return text;
-    }
-  }
-  let ascii = '';
-  for (let i = 0; i + 1 < clean.length; i += 2) {
-    const code = parseInt(clean.slice(i, i + 2), 16);
-    if (code >= 32 && code < 127) {
-      ascii += String.fromCharCode(code);
-    }
-  }
-  return ascii;
-}
-
-function extractReadableSegmentsFromStream(streamText: string): string[] {
-  const lines: string[] = [];
-  // Extract Tj / TJ strings inside BT...ET blocks or general stream content
-  const tjRegex = /\(([^()\\]*(?:\\.[^()\\]*)*)\)\s*Tj|<([0-9A-Fa-f\s]+)>\s*Tj|\[([^\]]+)\]\s*TJ/g;
-  let match: RegExpExecArray | null;
-  let currentLine = '';
-
-  while ((match = tjRegex.exec(streamText)) !== null) {
-    let piece = '';
-    if (match[1] !== undefined) {
-      piece = decodePdfLiteralString(match[1]);
-    } else if (match[2] !== undefined) {
-      piece = decodeHexString(match[2]);
-    } else if (match[3] !== undefined) {
-      const arrayContent = match[3];
-      const innerRegex = /\(([^()\\]*(?:\\.[^()\\]*)*)\)|<([0-9A-Fa-f\s]+)>/g;
-      let inner: RegExpExecArray | null;
-      while ((inner = innerRegex.exec(arrayContent)) !== null) {
-        if (inner[1] !== undefined) {
-          piece += decodePdfLiteralString(inner[1]);
-        } else if (inner[2] !== undefined) {
-          piece += decodeHexString(inner[2]);
-        }
-      }
-    }
-
-    if (!piece) continue;
-    currentLine += (currentLine && !currentLine.endsWith(' ') ? ' ' : '') + piece;
-    if (currentLine.length > 140 || piece.includes('\n')) {
-      lines.push(currentLine.trim());
-      currentLine = '';
-    }
-  }
-  if (currentLine.trim()) {
-    lines.push(currentLine.trim());
-  }
-  return lines;
-}
-
-export interface PdfInspectionResult {
-  extractedText: string;
-  embeddedJpegBase64: string | null;
-}
-
-/**
- * Pure-JS PDF stream inspector:
- * 1. Decompresses /FlateDecode text streams via pako to extract selectable text.
- * 2. Extracts embedded JPEG images (/Filter /DCTDecode) from scanned hospital PDFs for AI Vision.
- */
-export function inspectPdfBytes(bytes: Uint8Array): PdfInspectionResult {
-  const latin1 = uint8ToLatin1(bytes);
-  const textLines: string[] = [];
-  let embeddedJpegBase64: string | null = null;
-
-  let cursor = 0;
-  while (cursor < latin1.length) {
-    const streamIdx = latin1.indexOf('stream', cursor);
-    if (streamIdx === -1) break;
-
-    // Locate stream payload start (\r\n or \n)
-    let dataStart = streamIdx + 6;
-    if (latin1[dataStart] === '\r' && latin1[dataStart + 1] === '\n') {
-      dataStart += 2;
-    } else if (latin1[dataStart] === '\n' || latin1[dataStart] === '\r') {
-      dataStart += 1;
-    } else {
-      cursor = streamIdx + 6;
-      continue;
-    }
-
-    const endStreamIdx = latin1.indexOf('endstream', dataStart);
-    if (endStreamIdx === -1) break;
-
-    let dataEnd = endStreamIdx;
-    if (latin1[dataEnd - 1] === '\n') dataEnd--;
-    if (latin1[dataEnd - 1] === '\r') dataEnd--;
-
-    const dictWindow = latin1.slice(Math.max(0, streamIdx - 400), streamIdx);
-    const streamBytes = bytes.subarray(dataStart, dataEnd);
-
-    if (
-      !embeddedJpegBase64 &&
-      dictWindow.includes('/DCTDecode') &&
-      streamBytes.length > 4000
-    ) {
-      embeddedJpegBase64 = uint8ToBase64(streamBytes);
-    } else if (dictWindow.includes('/FlateDecode') && !dictWindow.includes('/Image')) {
-      try {
-        const inflated = pako.inflate(streamBytes);
-        const decoded = new TextDecoder('utf-8', { fatal: false }).decode(inflated);
-        const segments = extractReadableSegmentsFromStream(decoded);
-        if (segments.length > 0) {
-          textLines.push(...segments);
-        }
-      } catch {
-        // Ignore malformed or non-zlib compressed streams
-      }
-    } else if (!dictWindow.includes('/Image') && !dictWindow.includes('/Filter')) {
-      const rawText = new TextDecoder('utf-8', { fatal: false }).decode(streamBytes);
-      const segments = extractReadableSegmentsFromStream(rawText);
-      if (segments.length > 0) {
-        textLines.push(...segments);
-      }
-    }
-
-    cursor = endStreamIdx + 9;
-  }
-
-  return {
-    extractedText: textLines.join('\n').trim(),
-    embeddedJpegBase64,
-  };
+function collapseCjkSpaces(input: string): string {
+  return input.replace(/([\u4e00-\u9fa5])\s+(?=[\u4e00-\u9fa5])/g, '$1');
 }
 
 function extractReportDate(text: string): string {
-  const match = text.match(/(20\d{2})\s*[-/.年]\s*(\d{1,2})\s*[-/.月]\s*(\d{1,2})/);
+  const labeledMatch = text.match(
+    /(?:报告日期|报告时间|检验日期|检验时间|采样时间|采集时间|检查日期)[：:\s]*(20\d{2})\s*[-/.年]\s*(\d{1,2})\s*[-/.月]\s*(\d{1,2})/
+  );
+  const match =
+    labeledMatch ?? text.match(/(20\d{2})\s*[-/.年]\s*(\d{1,2})\s*[-/.月]\s*(\d{1,2})/);
   if (!match) return formatDateStr();
   const [, y, m, d] = match;
   return `${y}-${m.padStart(2, '0')}-${d.padStart(2, '0')}`;
 }
 
 function extractHospitalName(text: string): string {
-  const lines = text.split(/\r?\n/).slice(0, 12);
+  const lines = text.split(/\r?\n/).slice(0, 20);
   for (const line of lines) {
-    const trimmed = line.trim();
-    const hospMatch = trimmed.match(/[\u4e00-\u9fa5A-Za-z0-9()（）]{2,26}(?:医院|检验中心|医学检验|卫生服务中心|诊所)/);
+    const trimmed = collapseCjkSpaces(line.trim());
+    const hospMatch = trimmed.match(
+      /[\u4e00-\u9fa5A-Za-z0-9()（）]{2,26}(?:医院|检验中心|医学检验|卫生服务中心|诊所)/
+    );
     if (hospMatch) {
       return hospMatch[0];
     }
   }
   return '';
+}
+
+function stripLeadingRowNumber(line: string): string {
+  return line.replace(/^\s*\d{1,2}(?:[.)、]|\s+(?=[\u4e00-\u9fa5A-Za-z]))\s*/, '').trim();
+}
+
+function splitLabelAndRemainder(cleanLine: string): { labelPart: string; remainder: string } {
+  // Match label up to first result token (number or placeholder like -----)
+  const m = cleanLine.match(/^(.+?)\s+((?:-{2,}|—{2,}|未检出|未测|N\/A|\d+(?:\.\d+)?)\b.*)$/i);
+  if (m) {
+    return { labelPart: m[1].trim(), remainder: m[2].trim() };
+  }
+  // Fallback: label ends before trailing spaces + unit/number
+  const labelOnly = cleanLine.replace(/\s+\d+(?:\.\d+)?.*$/, '').trim();
+  const remainder = cleanLine.slice(labelOnly.length).trim();
+  return { labelPart: labelOnly || cleanLine, remainder };
 }
 
 export function parseCbcTextToValues(rawText: string): {
@@ -273,26 +101,40 @@ export function parseCbcTextToValues(rawText: string): {
   const hospitalName = extractHospitalName(rawText);
   const lines = rawText
     .split(/\r?\n/)
-    .map((l) => l.trim())
+    .map((l) => collapseCjkSpaces(l.trim()))
     .filter(Boolean);
 
   const matchedByCode = new Map<string, ReportValueInput>();
 
   for (let idx = 0; idx < lines.length; idx++) {
     const line = lines[idx];
-    // Combine with next line in case hospital PDF wraps value onto next line
-    const candidateWindow = idx + 1 < lines.length ? `${line} ${lines[idx + 1]}` : line;
+    if (NON_INDICATOR_LINE_RE.test(line)) continue;
 
-    // Extract candidate indicator label before first standalone number
-    const labelPart = line.replace(/\s+\d+(?:\.\d+)?.*$/, '').trim();
-    const def = matchIndicatorByName(labelPart || line);
+    const cleanLine = stripLeadingRowNumber(line);
+    const { labelPart, remainder } = splitLabelAndRemainder(cleanLine);
+    const def = matchIndicatorByName(labelPart);
     if (!def || matchedByCode.has(def.code)) continue;
 
+    // Determine effective value/range window (handle wrapped next line when current line has only the label)
+    let valueSource = remainder;
+    let rangeSource = cleanLine;
+    if (!valueSource && idx + 1 < lines.length) {
+      const nextClean = stripLeadingRowNumber(lines[idx + 1]);
+      if (!matchIndicatorByName(splitLabelAndRemainder(nextClean).labelPart)) {
+        valueSource = nextClean;
+        rangeSource = `${cleanLine} ${nextClean}`;
+      }
+    }
+
+    if (!valueSource || /^(?:-{2,}|—{2,}|未检出|未测|N\/A|\/)(?:\s|$)/i.test(valueSource)) {
+      continue;
+    }
+
     // Extract reference range like 3.50-9.50 or 3.5~9.5
-    const rangeMatch = candidateWindow.match(/(\d+(?:\.\d+)?)\s*[-~～]\s*(\d+(?:\.\d+)?)/);
+    const rangeMatch = rangeSource.match(/(\d+(?:\.\d+)?)\s*[-~～]\s*(\d+(?:\.\d+)?)/);
     let refLow = def.refLow;
     let refHigh = def.refHigh;
-    let textWithoutRange = line;
+    let textWithoutRange = valueSource;
     if (rangeMatch) {
       const low = parseFloat(rangeMatch[1]);
       const high = parseFloat(rangeMatch[2]);
@@ -300,12 +142,13 @@ export function parseCbcTextToValues(rawText: string): {
         refLow = low;
         refHigh = high;
       }
-      textWithoutRange = line.replace(rangeMatch[0], ' ');
+      textWithoutRange = valueSource.replace(rangeMatch[0], ' ');
     }
 
-    // Remove power-of-ten unit tokens like 10^9/L before parsing numeric value
+    // Remove power-of-ten unit tokens like 10^9/L or superscript-split "10 9 /L" before parsing numeric value
     const sanitized = textWithoutRange
       .replace(/10\s*\^\s*\d+\s*\/\s*[A-Za-z]+/gi, ' ')
+      .replace(/10\s+(?:9|12)\s*\/\s*L\b/gi, ' ')
       .replace(/×\s*10\^\d+/gi, ' ');
 
     const numMatches = sanitized.match(/\d+(?:\.\d+)?/g);
@@ -339,7 +182,7 @@ const AI_SYSTEM_PROMPT = `你是专业的医院血常规化验单结构化提取
   "hospitalName": "医院名称，若无则填空字符串",
   "indicators": [
     {
-      "code": "标准英文缩写代码，如 WBC, NEUT_PCT, LYMPH_PCT, MONO_PCT, EOS_PCT, BASO_PCT, NEUT_ABS, LYMPH_ABS, MONO_ABS, EOS_ABS, BASO_ABS, RBC, HGB, HCT, MCV, MCH, MCHC, RDW_CV, PLT, MPV, PDW, PCT, CRP, HS_CRP",
+      "code": "标准英文缩写代码，如 WBC, NEUT_PCT, LYMPH_PCT, MONO_PCT, EOS_PCT, BASO_PCT, NEUT_ABS, LYMPH_ABS, MONO_ABS, EOS_ABS, BASO_ABS, RBC, HGB, HCT, MCV, MCH, MCHC, RDW_CV, RDW_SD, PLT, MPV, PDW, PCT, P_LCR, CRP, HS_CRP",
       "name": "中文指标名称",
       "value": 数值(number),
       "unit": "单位",
@@ -348,7 +191,7 @@ const AI_SYSTEM_PROMPT = `你是专业的医院血常规化验单结构化提取
     }
   ]
 }
-注意：只提取化验单上真实存在且带有明确数值的指标，不要臆造数据。`;
+注意：只提取化验单上真实存在且带有明确数值的指标（如遇到 ----- 或未测项请跳过），不要臆造数据。`;
 
 interface RawAIResponse {
   reportDate?: string;
@@ -479,69 +322,127 @@ export async function parsePdfDocument(
   bytes: Uint8Array,
   aiSettings: AISettings
 ): Promise<ParsedReportResult> {
-  const { extractedText, embeddedJpegBase64 } = inspectPdfBytes(bytes);
+  const inspected = inspectPdfBytes(bytes);
+  let extractedText = inspected.extractedText;
+  let embeddedImage: EmbeddedImageAsset | null = inspected.embeddedImage;
 
-  // Case 1: Electronic text PDF with readable characters
-  if (extractedText.length >= 20) {
+  const tryExtractFromText = async (
+    text: string
+  ): Promise<{
+    result: ParsedReportResult | null;
+    warning?: string;
+    meta?: { reportDate: string; hospitalName: string };
+  }> => {
+    if (text.length < 20) return { result: null };
+    let warning: string | undefined;
+
     if (aiSettings.apiKey.trim()) {
       try {
-        const aiResult = await callOpenAICompatibleParser(aiSettings, { text: extractedText });
+        const aiResult = await callOpenAICompatibleParser(aiSettings, { text });
         if (aiResult.values.length > 0) {
           return {
-            ...aiResult,
-            extractedText,
-            parseMethod: 'ai_text',
+            result: {
+              ...aiResult,
+              extractedText: text,
+              parseMethod: 'ai_text',
+            },
           };
         }
       } catch (err) {
-        const localResult = parseCbcTextToValues(extractedText);
-        return {
-          ...localResult,
-          extractedText,
-          parseMethod: 'local_text',
-          warning: `AI 解析失败，已自动降级为本地规则解析（${err instanceof Error ? err.message : '网络异常'}）`,
-        };
+        warning = `AI 解析失败，已自动降级为本地规则解析（${err instanceof Error ? err.message : '网络异常'}）`;
       }
     }
 
-    const localResult = parseCbcTextToValues(extractedText);
-    return {
-      ...localResult,
-      extractedText,
-      parseMethod: 'local_text',
-      warning:
-        localResult.values.length === 0
-          ? '已提取 PDF 文本，但未能自动匹配到标准指标，请核对文本或手动添加指标。'
-          : undefined,
-    };
+    const localResult = parseCbcTextToValues(text);
+    const meta = { reportDate: localResult.reportDate, hospitalName: localResult.hospitalName };
+    if (localResult.values.length > 0) {
+      return {
+        result: {
+          ...localResult,
+          extractedText: text,
+          parseMethod: 'local_text',
+          warning,
+        },
+      };
+    }
+
+    return { result: null, warning, meta };
+  };
+
+  // Case 1: Pure-JS text extraction
+  const initialTextAttempt = await tryExtractFromText(extractedText);
+  if (initialTextAttempt.result) return initialTextAttempt.result;
+
+  let aiFallbackWarning = initialTextAttempt.warning;
+  let partialMeta = initialTextAttempt.meta ?? null;
+
+  // Case 1.5 (Web only): Fallback to browser PDF.js for encrypted/CMap/vector-outlined PDFs
+  let usedWebRender = false;
+  const webInspection = await inspectPdfOnWeb(bytes).catch(() => null);
+  if (webInspection) {
+    if (webInspection.extractedText.length >= 20) {
+      extractedText = webInspection.extractedText;
+      const webTextAttempt = await tryExtractFromText(extractedText);
+      if (webTextAttempt.result) return webTextAttempt.result;
+      aiFallbackWarning = webTextAttempt.warning ?? aiFallbackWarning;
+      partialMeta = webTextAttempt.meta ?? partialMeta;
+    }
+    if (!embeddedImage && webInspection.renderedImageBase64) {
+      embeddedImage = {
+        base64: webInspection.renderedImageBase64,
+        mimeType: webInspection.renderedMimeType,
+        pixelArea: 1,
+      };
+      usedWebRender = true;
+    }
   }
 
-  // Case 2: Scanned PDF containing embedded JPEG image
-  if (embeddedJpegBase64) {
+  // Case 2: Scanned / bitmap / browser-rendered vector PDF -> AI Vision
+  if (embeddedImage) {
     if (!aiSettings.apiKey.trim()) {
       return {
-        reportDate: formatDateStr(),
-        hospitalName: '',
+        reportDate: partialMeta?.reportDate ?? formatDateStr(),
+        hospitalName: partialMeta?.hospitalName ?? '',
         values: [],
-        extractedText: '',
+        extractedText,
         parseMethod: 'ai_vision',
-        warning:
-          '检测到该 PDF 为扫描件（含图片），需要前往「设置」配置支持视觉的多模态 AI API Key 才能自动识别，或先下方手动录入。',
+        warning: usedWebRender
+          ? '检测到该 PDF 无可直接提取的文本层（可能是扫描件或文字转曲防篡改报告），已在本地渲染为图像。请前往「设置」配置支持视觉的多模态 AI API Key 后重新导入，或先手动录入。'
+          : '检测到该 PDF 为扫描件或图片型报告，需要前往「设置」配置支持视觉的多模态 AI API Key 才能自动识别，或先在下方手动录入。',
       };
     }
 
     const aiResult = await callOpenAICompatibleParser(aiSettings, {
-      imageBase64: embeddedJpegBase64,
-      mimeType: 'image/jpeg',
+      imageBase64: embeddedImage.base64,
+      mimeType: embeddedImage.mimeType,
     });
     return {
-      ...aiResult,
-      extractedText: '（通过 AI 视觉模型从扫描件 PDF 图像中提取）',
+      reportDate: aiResult.reportDate || partialMeta?.reportDate || formatDateStr(),
+      hospitalName: aiResult.hospitalName || partialMeta?.hospitalName || '',
+      values: aiResult.values,
+      extractedText:
+        extractedText ||
+        (usedWebRender
+          ? '（已本地渲染 PDF 页面并调用 AI 视觉模型识别）'
+          : '（通过 AI 视觉模型从扫描件 PDF 图像中提取）'),
       parseMethod: 'ai_vision',
     };
   }
 
-  // Case 3: Encrypted / custom font / non-JPEG scanned PDF
+  if (extractedText.length >= 20) {
+    return {
+      reportDate: partialMeta?.reportDate ?? formatDateStr(),
+      hospitalName: partialMeta?.hospitalName ?? '',
+      values: [],
+      extractedText,
+      parseMethod: 'local_text',
+      warning:
+        aiFallbackWarning ??
+        '已提取 PDF 文本，但未能自动匹配到标准指标，请展开查看原始文本或手动添加指标。',
+    };
+  }
+
+  // Case 3: Encrypted / outlined paths / unsupported image compression (native fallback)
   return {
     reportDate: formatDateStr(),
     hospitalName: '',
@@ -549,7 +450,7 @@ export async function parsePdfDocument(
     extractedText: '',
     parseMethod: 'local_text',
     warning:
-      '未能从该 PDF 离线提取出文本（可能是特殊字体编码或非 JPEG 扫描件）。建议使用「拍照/相册选图」上传化验单截图，或使用「粘贴报告文本」功能。',
+      `未能从该 PDF 离线提取出文本或图像（可能是文字转曲或特殊编码）。建议截图后使用「拍照/相册选图」，或复制内容使用「粘贴文本」功能。\n[PDF结构诊断：${inspected.diagnostics}]`,
   };
 }
 

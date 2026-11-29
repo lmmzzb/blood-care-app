@@ -18,6 +18,7 @@ import {
 } from 'react-native';
 
 import { FlagBadge } from '@/components/FlagBadge';
+import { PdfNativeBridge } from '@/components/PdfNativeBridge';
 import {
   CBC_INDICATORS,
   computeFlag,
@@ -39,10 +40,10 @@ interface EditableRow extends ReportValueInput {
   refHighStr: string;
 }
 
-function toEditableRows(items: ReportValueInput[]): EditableRow[] {
+function toEditableRows(items: ReportValueInput[], blankZero = false): EditableRow[] {
   return items.map((item) => ({
     ...item,
-    valueStr: item.value === 0 ? '' : String(item.value),
+    valueStr: blankZero && item.value === 0 ? '' : String(item.value),
     refLowStr: item.refLow !== null ? String(item.refLow) : '',
     refHighStr: item.refHigh !== null ? String(item.refHigh) : '',
   }));
@@ -63,7 +64,10 @@ export default function ImportReportScreen() {
   const [patientNote, setPatientNote] = useState('');
   const [rows, setRows] = useState<EditableRow[]>(() =>
     mode === 'manual'
-      ? toEditableRows(['WBC', 'NEUT_PCT', 'LYMPH_PCT', 'RBC', 'HGB', 'PLT'].map(createEmptyIndicatorRow))
+      ? toEditableRows(
+          ['WBC', 'NEUT_PCT', 'LYMPH_PCT', 'RBC', 'HGB', 'PLT'].map(createEmptyIndicatorRow),
+          true
+        )
       : []
   );
 
@@ -281,7 +285,7 @@ export default function ImportReportScreen() {
       setPickerOpen(false);
       return;
     }
-    setRows((prev) => [...prev, ...toEditableRows([createEmptyIndicatorRow(code)])]);
+    setRows((prev) => [...prev, ...toEditableRows([createEmptyIndicatorRow(code)], true)]);
     setPickerOpen(false);
   };
 
@@ -339,6 +343,7 @@ export default function ImportReportScreen() {
     <ScrollView
       style={[styles.container, { backgroundColor: palette.background }]}
       contentContainerStyle={styles.content}>
+      <PdfNativeBridge />
       {/* Import Source Triggers */}
       <View style={[styles.card, { backgroundColor: palette.card, borderColor: palette.border }]}>
         <Text style={[styles.cardTitle, { color: palette.text }]}>1. 选择报告导入方式</Text>
@@ -485,7 +490,8 @@ export default function ImportReportScreen() {
                   toEditableRows(
                     ['WBC', 'NEUT_PCT', 'LYMPH_PCT', 'RBC', 'HGB', 'PLT'].map(
                       createEmptyIndicatorRow
-                    )
+                    ),
+                    true
                   )
                 )
               }
