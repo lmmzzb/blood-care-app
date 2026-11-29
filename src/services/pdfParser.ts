@@ -51,12 +51,24 @@ function collapseCjkSpaces(input: string): string {
   return input.replace(/([\u4e00-\u9fa5])\s+(?=[\u4e00-\u9fa5])/g, '$1');
 }
 
+function normalizeMarkdownLine(line: string): string {
+  return line
+    .replace(/^\s*#{1,6}\s+/, '')
+    .replace(/^\s*[-*•]\s+/, '')
+    .replace(/\|/g, ' ')
+    .replace(/\*\*|__/g, '')
+    .replace(/`/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 function extractReportDate(text: string): string {
-  const labeledMatch = text.match(
+  const normalized = text.replace(/\*\*|__/g, '');
+  const labeledMatch = normalized.match(
     /(?:报告日期|报告时间|检验日期|检验时间|采样时间|采集时间|检查日期)[：:\s]*(20\d{2})\s*[-/.年]\s*(\d{1,2})\s*[-/.月]\s*(\d{1,2})/
   );
   const match =
-    labeledMatch ?? text.match(/(20\d{2})\s*[-/.年]\s*(\d{1,2})\s*[-/.月]\s*(\d{1,2})/);
+    labeledMatch ?? normalized.match(/(20\d{2})\s*[-/.年]\s*(\d{1,2})\s*[-/.月]\s*(\d{1,2})/);
   if (!match) return formatDateStr();
   const [, y, m, d] = match;
   return `${y}-${m.padStart(2, '0')}-${d.padStart(2, '0')}`;
@@ -65,7 +77,7 @@ function extractReportDate(text: string): string {
 function extractHospitalName(text: string): string {
   const lines = text.split(/\r?\n/).slice(0, 20);
   for (const line of lines) {
-    const trimmed = collapseCjkSpaces(line.trim());
+    const trimmed = collapseCjkSpaces(normalizeMarkdownLine(line));
     const hospMatch = trimmed.match(
       /[\u4e00-\u9fa5A-Za-z0-9()（）]{2,26}(?:医院|检验中心|医学检验|卫生服务中心|诊所)/
     );
@@ -81,8 +93,10 @@ function stripLeadingRowNumber(line: string): string {
 }
 
 function splitLabelAndRemainder(cleanLine: string): { labelPart: string; remainder: string } {
-  // Match label up to first result token (number or placeholder like -----)
-  const m = cleanLine.match(/^(.+?)\s+((?:-{2,}|—{2,}|未检出|未测|N\/A|\d+(?:\.\d+)?)\b.*)$/i);
+  // Match label up to first result token (number or placeholder like ----- / ——)
+  const m = cleanLine.match(
+    /^(.+?)\s+((?:(?:-{2,}|—{2,}|未检出|未测|N\/A)(?=\s|$)|\d+(?:\.\d+)?\b).*)$/i
+  );
   if (m) {
     return { labelPart: m[1].trim(), remainder: m[2].trim() };
   }
@@ -101,7 +115,7 @@ export function parseCbcTextToValues(rawText: string): {
   const hospitalName = extractHospitalName(rawText);
   const lines = rawText
     .split(/\r?\n/)
-    .map((l) => collapseCjkSpaces(l.trim()))
+    .map((l) => collapseCjkSpaces(normalizeMarkdownLine(l)))
     .filter(Boolean);
 
   const matchedByCode = new Map<string, ReportValueInput>();
@@ -130,8 +144,8 @@ export function parseCbcTextToValues(rawText: string): {
       continue;
     }
 
-    // Extract reference range like 3.50-9.50 or 3.5~9.5
-    const rangeMatch = rangeSource.match(/(\d+(?:\.\d+)?)\s*[-~～]\s*(\d+(?:\.\d+)?)/);
+    // Extract reference range like 3.50-9.50, 3.5–9.5 or 3.5~9.5
+    const rangeMatch = rangeSource.match(/(\d+(?:\.\d+)?)\s*[-~～\u2013]\s*(\d+(?:\.\d+)?)/);
     let refLow = def.refLow;
     let refHigh = def.refHigh;
     let textWithoutRange = valueSource;
@@ -145,11 +159,12 @@ export function parseCbcTextToValues(rawText: string): {
       textWithoutRange = valueSource.replace(rangeMatch[0], ' ');
     }
 
-    // Remove power-of-ten unit tokens like 10^9/L or superscript-split "10 9 /L" before parsing numeric value
+    // Remove power-of-ten unit tokens like 10^9/L, 10⁹/L or superscript-split "10 9 /L" before parsing numeric value
     const sanitized = textWithoutRange
       .replace(/10\s*\^\s*\d+\s*\/\s*[A-Za-z]+/gi, ' ')
+      .replace(/10\s*[⁰¹²³⁴⁵⁶⁷⁸⁹]+\s*\/\s*[A-Za-z]+/gi, ' ')
       .replace(/10\s+(?:9|12)\s*\/\s*L\b/gi, ' ')
-      .replace(/×\s*10\^\d+/gi, ' ');
+      .replace(/×\s*10(?:\^\d+|[⁰¹²³⁴⁵⁶⁷⁸⁹]+)/gi, ' ');
 
     const numMatches = sanitized.match(/\d+(?:\.\d+)?/g);
     if (!numMatches || numMatches.length === 0) continue;
@@ -175,8 +190,7 @@ export function parseCbcTextToValues(rawText: string): {
   };
 }
 
-const AI_SYSTEM_PROMPT = `你是专业的医院血常规化验单结构化提取助手。
-请从用户提供的化验单文本或图片中提取血常规信息，严格返回 JSON（不要输出 Markdown 代码块或多余解释），格式如下：
+const AI_JSON_SCHEMA_INSTRUCTION = `严格返回纯 JSON（不要输出 Markdown 标题、表格、代码块或多余解释），格式如下：
 {
   "reportDate": "YYYY-MM-DD",
   "hospitalName": "医院名称，若无则填空字符串",
@@ -193,6 +207,9 @@ const AI_SYSTEM_PROMPT = `你是专业的医院血常规化验单结构化提取
 }
 注意：只提取化验单上真实存在且带有明确数值的指标（如遇到 ----- 或未测项请跳过），不要臆造数据。`;
 
+const AI_SYSTEM_PROMPT = `你是专业的医院血常规化验单结构化提取助手。
+请从用户提供的化验单文本或图片中提取血常规信息，${AI_JSON_SCHEMA_INSTRUCTION}`;
+
 interface RawAIResponse {
   reportDate?: string;
   hospitalName?: string;
@@ -206,17 +223,54 @@ interface RawAIResponse {
   }>;
 }
 
+function tryParseAiJson(rawContent: string): RawAIResponse | null {
+  const candidates: string[] = [];
+  const trimmed = rawContent.trim();
+  if (trimmed) {
+    candidates.push(trimmed);
+  }
+
+  const fenceMatch = rawContent.match(/```(?:json)?\s*([\s\S]*?)\s*```/i);
+  if (fenceMatch?.[1]) {
+    candidates.push(fenceMatch[1].trim());
+  }
+
+  const firstBrace = rawContent.indexOf('{');
+  const lastBrace = rawContent.lastIndexOf('}');
+  if (firstBrace !== -1 && lastBrace > firstBrace) {
+    candidates.push(rawContent.slice(firstBrace, lastBrace + 1).trim());
+  }
+
+  for (const candidate of candidates) {
+    try {
+      const parsed = JSON.parse(candidate) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as RawAIResponse;
+      }
+    } catch {
+      // Try next JSON extraction candidate
+    }
+  }
+  return null;
+}
+
 function normalizeAiJsonOutput(rawContent: string): {
   reportDate: string;
   hospitalName: string;
   values: ReportValueInput[];
 } {
-  const jsonText = rawContent
-    .replace(/^```(?:json)?/i, '')
-    .replace(/```$/i, '')
-    .trim();
+  const parsed = tryParseAiJson(rawContent);
+  if (!parsed) {
+    console.warn('[pdfParser] AI 未返回标准 JSON，尝试通过 Markdown/文本规则解析');
+    const fallback = parseCbcTextToValues(rawContent);
+    if (fallback.values.length > 0) {
+      return fallback;
+    }
+    throw new Error(
+      `AI 返回内容无法解析为血常规指标（片段：${rawContent.trim().slice(0, 100)}）`
+    );
+  }
 
-  const parsed = JSON.parse(jsonText) as RawAIResponse;
   const dedup = new Map<string, ReportValueInput>();
 
   for (const item of parsed.indicators ?? []) {
@@ -269,14 +323,14 @@ export async function callOpenAICompatibleParser(
   if (input.text) {
     userContent.push({
       type: 'text',
-      text: `请提取以下血常规化验单文本中的结构化指标：\n\n${input.text}`,
+      text: `请提取以下血常规化验单文本中的结构化指标，${AI_JSON_SCHEMA_INSTRUCTION}\n\n化验单文本：\n${input.text}`,
     });
   }
   if (input.imageBase64) {
     const mime = input.mimeType || 'image/jpeg';
     userContent.push({
       type: 'text',
-      text: '请识别这张血常规化验单图片中的报告日期、医院名称及各项指标数值：',
+      text: `请识别这张血常规化验单图片中的报告日期、医院名称及各项指标数值，${AI_JSON_SCHEMA_INSTRUCTION}`,
     });
     userContent.push({
       type: 'image_url',
@@ -286,6 +340,8 @@ export async function callOpenAICompatibleParser(
     });
   }
 
+  const model = settings.modelName.trim() || 'gpt-4o-mini';
+
   const response = await fetch(`${baseUrl}/chat/completions`, {
     method: 'POST',
     headers: {
@@ -293,7 +349,7 @@ export async function callOpenAICompatibleParser(
       Authorization: `Bearer ${settings.apiKey.trim()}`,
     },
     body: JSON.stringify({
-      model: settings.modelName.trim() || 'gpt-4o-mini',
+      model,
       temperature: 0.1,
       messages: [
         { role: 'system', content: AI_SYSTEM_PROMPT },
