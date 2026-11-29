@@ -24,7 +24,17 @@ import {
   computeFlag,
 } from '@/constants/cbcIndicators';
 import { useAppPalette } from '@/constants/palette';
-import { formatDateStr, getAISettings, getReportById, saveReportWithValues } from '@/db/database';
+import {
+  addDaysToDateStr,
+  completeRecheckPlanCycle,
+  formatDateStr,
+  getAISettings,
+  getRecheckPlans,
+  getReportById,
+  saveRecheckPlans,
+  saveReportWithValues,
+} from '@/db/database';
+import { cancelRecheckReminder, scheduleRecheckReminder } from '@/services/notifications';
 import {
   SAMPLE_HOSPITAL_REPORT_TEXT,
   callOpenAICompatibleParser,
@@ -332,6 +342,77 @@ export default function ImportReportScreen() {
       },
       validValues
     );
+
+    if (!editId) {
+      const plans = await getRecheckPlans();
+      const targetPlan = plans.find(
+        (p) =>
+          p.enabled &&
+          p.category === 'blood_routine' &&
+          p.mode === 'recurring' &&
+          p.intervalDays !== null &&
+          addDaysToDateStr(saved.reportDate, p.intervalDays) !== p.nextDateStr
+      );
+      const suggestedDate =
+        targetPlan && targetPlan.intervalDays
+          ? addDaysToDateStr(saved.reportDate, targetPlan.intervalDays)
+          : null;
+
+      if (targetPlan && suggestedDate) {
+        const applyPostpone = async () => {
+          await cancelRecheckReminder(targetPlan.notificationId);
+          const updatedPlan = completeRecheckPlanCycle(targetPlan, saved.reportDate);
+          const notificationId = updatedPlan.nextDateStr
+            ? await scheduleRecheckReminder({
+                title: updatedPlan.title,
+                dateStr: updatedPlan.nextDateStr,
+                timeStr: updatedPlan.remindTime,
+                advanceDays: updatedPlan.advanceDays,
+                note: updatedPlan.note,
+              })
+            : null;
+          const nextPlans = plans.map((p) =>
+            p.id === targetPlan.id ? { ...updatedPlan, notificationId } : p
+          );
+          await saveRecheckPlans(nextPlans);
+        };
+
+        if (Platform.OS === 'web') {
+          const shouldPostpone =
+            typeof window !== 'undefined' && typeof window.confirm === 'function'
+              ? window.confirm(
+                  `已保存血常规报告！\n是否将复查计划「${targetPlan.title}」顺延至 ${suggestedDate}（报告日期后 ${targetPlan.intervalDays} 天）？`
+                )
+              : false;
+          if (shouldPostpone) {
+            await applyPostpone();
+          }
+          router.replace(`/report/${saved.id}`);
+          return;
+        }
+
+        Alert.alert(
+          '报告已保存',
+          `是否将复查计划「${targetPlan.title}」顺延至 ${suggestedDate}（报告日期后 ${targetPlan.intervalDays} 天）？`,
+          [
+            {
+              text: '保持原计划',
+              style: 'cancel',
+              onPress: () => router.replace(`/report/${saved.id}`),
+            },
+            {
+              text: '顺延提醒',
+              onPress: () => {
+                void applyPostpone().finally(() => {
+                  router.replace(`/report/${saved.id}`);
+                });
+              },
+            },
+          ]
+        );
+        return;
+      }
+    }
 
     router.replace(`/report/${saved.id}`);
   };

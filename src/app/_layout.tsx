@@ -54,6 +54,12 @@ export default function RootLayout() {
           }}
         />
         <Stack.Screen
+          name="recheck-plans"
+          options={{
+            title: '复查计划管理',
+          }}
+        />
+        <Stack.Screen
           name="settings"
           options={{
             title: '设置与数据备份',

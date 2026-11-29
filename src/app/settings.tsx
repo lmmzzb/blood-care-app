@@ -1,30 +1,53 @@
 import { Ionicons } from '@expo/vector-icons';
 import * as DocumentPicker from 'expo-document-picker';
 import { File } from 'expo-file-system';
-import React, { useEffect, useState } from 'react';
+import { useFocusEffect, useRouter } from 'expo-router';
+import React, { useCallback, useState } from 'react';
 import {
   Alert,
   Platform,
   Pressable,
   ScrollView,
   StyleSheet,
+  Switch,
   Text,
   TextInput,
   View,
 } from 'react-native';
 
 import { MedicalDisclaimer } from '@/components/MedicalDisclaimer';
+import { CBC_INDICATORS, getIndicatorDef } from '@/constants/cbcIndicators';
 import { useAppPalette } from '@/constants/palette';
 import {
   DEFAULT_AI_SETTINGS,
+  DEFAULT_INDICATOR_ALERT_RULES,
   clearAllData,
   getAISettings,
+  getAlertRules,
+  getRecheckPlans,
   importAllDataJson,
   saveAISettings,
+  saveAlertRules,
   seedDemoData,
 } from '@/db/database';
 import { shareDataBackup } from '@/services/backup';
-import type { AISettings } from '@/types/domain';
+import type { AISettings, IndicatorAlertRule, RecheckPlan } from '@/types/domain';
+
+interface AlertRuleDraft {
+  code: string;
+  minStr: string;
+  maxStr: string;
+  enabled: boolean;
+}
+
+function toAlertRuleDrafts(rules: IndicatorAlertRule[]): AlertRuleDraft[] {
+  return rules.map((r) => ({
+    code: r.code,
+    minStr: r.minCritical !== null ? String(r.minCritical) : '',
+    maxStr: r.maxCritical !== null ? String(r.maxCritical) : '',
+    enabled: r.enabled,
+  }));
+}
 
 const AI_PRESETS: Array<AISettings> = [
   {
@@ -49,17 +72,81 @@ const AI_PRESETS: Array<AISettings> = [
 
 export default function SettingsScreen() {
   const palette = useAppPalette();
+  const router = useRouter();
   const [settings, setSettings] = useState<AISettings>(DEFAULT_AI_SETTINGS);
   const [showKey, setShowKey] = useState(false);
+  const [ruleDrafts, setRuleDrafts] = useState<AlertRuleDraft[]>([]);
+  const [showIndicatorPicker, setShowIndicatorPicker] = useState(false);
+  const [recheckPlans, setRecheckPlans] = useState<RecheckPlan[]>([]);
   const [message, setMessage] = useState<string | null>(null);
 
-  useEffect(() => {
-    getAISettings().then(setSettings);
+  const loadSettingsData = useCallback(() => {
+    Promise.all([getAISettings(), getAlertRules(), getRecheckPlans()]).then(
+      ([ai, rules, plans]) => {
+        setSettings(ai);
+        setRuleDrafts(toAlertRuleDrafts(rules));
+        setRecheckPlans(plans);
+      }
+    );
   }, []);
+
+  useFocusEffect(
+    useCallback(() => {
+      loadSettingsData();
+    }, [loadSettingsData])
+  );
 
   const handleSaveAI = async () => {
     await saveAISettings(settings);
     setMessage('AI 接口配置已保存到本地数据库。');
+  };
+
+  const handleSaveAlertRules = async () => {
+    const parsed: IndicatorAlertRule[] = [];
+    for (const draft of ruleDrafts) {
+      const def = getIndicatorDef(draft.code);
+      const label = def ? def.nameCn : draft.code;
+      const minTrim = draft.minStr.trim();
+      const maxTrim = draft.maxStr.trim();
+      const minVal = minTrim ? Number.parseFloat(minTrim) : null;
+      const maxVal = maxTrim ? Number.parseFloat(maxTrim) : null;
+      if ((minTrim && Number.isNaN(minVal)) || (maxTrim && Number.isNaN(maxVal))) {
+        Alert.alert('阈值格式错误', `指标「${label}」的警戒数值格式无效，请输入数字。`);
+        return;
+      }
+      if (minVal !== null && maxVal !== null && minVal > maxVal) {
+        Alert.alert('阈值范围冲突', `指标「${label}」的警戒下限不能高于上限。`);
+        return;
+      }
+      parsed.push({
+        code: draft.code,
+        minCritical: minVal,
+        maxCritical: maxVal,
+        enabled: draft.enabled,
+      });
+    }
+    await saveAlertRules(parsed);
+    setRuleDrafts(toAlertRuleDrafts(parsed));
+    const enabledCount = parsed.filter((r) => r.enabled).length;
+    setMessage(`个人指标警戒线已保存（已启用 ${enabledCount} 项规则）。`);
+  };
+
+  const handleAddRuleCode = (code: string) => {
+    if (ruleDrafts.some((d) => d.code === code)) {
+      setShowIndicatorPicker(false);
+      return;
+    }
+    const def = getIndicatorDef(code);
+    setRuleDrafts((prev) => [
+      ...prev,
+      {
+        code,
+        minStr: def?.refLow !== null && def?.refLow !== undefined ? String(def.refLow) : '',
+        maxStr: def?.refHigh !== null && def?.refHigh !== undefined ? String(def.refHigh) : '',
+        enabled: true,
+      },
+    ]);
+    setShowIndicatorPicker(false);
   };
 
   const handleExportBackup = async () => {
@@ -93,6 +180,9 @@ export default function SettingsScreen() {
       }
 
       const summary = await importAllDataJson(text);
+      const [rules, plans] = await Promise.all([getAlertRules(), getRecheckPlans()]);
+      setRuleDrafts(toAlertRuleDrafts(rules));
+      setRecheckPlans(plans);
       setMessage(
         `备份恢复成功：已导入 ${summary.reportsCount} 份报告、${summary.medicationsCount} 个用药计划${summary.eventsCount > 0 ? `和 ${summary.eventsCount} 条事件记录` : ''}。`
       );
@@ -204,6 +294,183 @@ export default function SettingsScreen() {
         </Pressable>
       </View>
 
+      {/* Personal Critical Indicator Alert Rules */}
+      <View style={[styles.card, { backgroundColor: palette.card, borderColor: palette.border }]}>
+        <View style={styles.cardHeaderRow}>
+          <View style={{ flex: 1 }}>
+            <Text style={[styles.cardTitle, { color: palette.text }]}>重点指标警戒阈值</Text>
+            <Text style={[styles.cardSub, { color: palette.textSecondary, marginTop: 2 }]}>
+              除医院标准参考范围外，达到或超出个人警戒下限/上限时，将在首页、列表和详情中标红重点提示。
+            </Text>
+          </View>
+        </View>
+
+        {ruleDrafts.map((draft, idx) => {
+          const def = getIndicatorDef(draft.code);
+          return (
+            <View
+              key={draft.code}
+              style={[
+                styles.ruleRow,
+                {
+                  backgroundColor: palette.cardAlt,
+                  borderColor: draft.enabled ? '#DC2626' : palette.border,
+                },
+              ]}>
+              <View style={styles.ruleTop}>
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.ruleName, { color: palette.text }]}>
+                    {def?.nameCn ?? draft.code}
+                  </Text>
+                  <Text style={{ fontSize: 11, color: palette.textMuted }}>
+                    {draft.code}
+                    {def?.unit ? ` · ${def.unit}` : ''}
+                    {def ? `（常规 ${def.refLow} ~ ${def.refHigh}）` : ''}
+                  </Text>
+                </View>
+                <Switch
+                  value={draft.enabled}
+                  onValueChange={(val) =>
+                    setRuleDrafts((prev) =>
+                      prev.map((item, i) => (i === idx ? { ...item, enabled: val } : item))
+                    )
+                  }
+                  trackColor={{ false: palette.border, true: '#FCA5A5' }}
+                  thumbColor={draft.enabled ? '#DC2626' : '#F8FAFC'}
+                />
+                <Pressable
+                  onPress={() =>
+                    setRuleDrafts((prev) => prev.filter((_, i) => i !== idx))
+                  }
+                  style={{ padding: 4 }}>
+                  <Ionicons name="trash-outline" size={17} color={palette.textMuted} />
+                </Pressable>
+              </View>
+
+              <View style={styles.ruleInputRow}>
+                <View style={{ flex: 1, gap: 4 }}>
+                  <Text style={[styles.ruleInputLabel, { color: palette.textSecondary }]}>
+                    警戒下限 (≤ 触发)
+                  </Text>
+                  <TextInput
+                    value={draft.minStr}
+                    onChangeText={(v) =>
+                      setRuleDrafts((prev) =>
+                        prev.map((item, i) => (i === idx ? { ...item, minStr: v } : item))
+                      )
+                    }
+                    placeholder="留空不限"
+                    placeholderTextColor={palette.textMuted}
+                    keyboardType="decimal-pad"
+                    style={[
+                      styles.smallInput,
+                      { color: palette.text, borderColor: palette.border, backgroundColor: palette.card },
+                    ]}
+                  />
+                </View>
+                <View style={{ flex: 1, gap: 4 }}>
+                  <Text style={[styles.ruleInputLabel, { color: palette.textSecondary }]}>
+                    警戒上限 (≥ 触发)
+                  </Text>
+                  <TextInput
+                    value={draft.maxStr}
+                    onChangeText={(v) =>
+                      setRuleDrafts((prev) =>
+                        prev.map((item, i) => (i === idx ? { ...item, maxStr: v } : item))
+                      )
+                    }
+                    placeholder="留空不限"
+                    placeholderTextColor={palette.textMuted}
+                    keyboardType="decimal-pad"
+                    style={[
+                      styles.smallInput,
+                      { color: palette.text, borderColor: palette.border, backgroundColor: palette.card },
+                    ]}
+                  />
+                </View>
+              </View>
+            </View>
+          );
+        })}
+
+        <View style={styles.inlineActionRow}>
+          <Pressable
+            onPress={() => setShowIndicatorPicker((p) => !p)}
+            style={[styles.outlineBtn, { borderColor: palette.primary, backgroundColor: palette.primarySurface }]}>
+            <Ionicons name="add" size={16} color={palette.primaryDark} />
+            <Text style={{ fontSize: 12, fontWeight: '700', color: palette.primaryDark }}>
+              {showIndicatorPicker ? '收起指标列表' : '添加指标规则'}
+            </Text>
+          </Pressable>
+          <Pressable
+            onPress={() => setRuleDrafts(toAlertRuleDrafts(DEFAULT_INDICATOR_ALERT_RULES))}
+            style={[styles.outlineBtn, { borderColor: palette.border, backgroundColor: palette.cardAlt }]}>
+            <Text style={{ fontSize: 12, fontWeight: '600', color: palette.textSecondary }}>
+              恢复预设规则
+            </Text>
+          </Pressable>
+        </View>
+
+        {showIndicatorPicker ? (
+          <View style={styles.presetRow}>
+            {CBC_INDICATORS.filter((ind) => !ruleDrafts.some((d) => d.code === ind.code)).map(
+              (ind) => (
+                <Pressable
+                  key={ind.code}
+                  onPress={() => handleAddRuleCode(ind.code)}
+                  style={[
+                    styles.presetChip,
+                    { backgroundColor: palette.cardAlt, borderColor: palette.border },
+                  ]}>
+                  <Text style={{ fontSize: 12, fontWeight: '600', color: palette.text }}>
+                    + {ind.nameCn} ({ind.code})
+                  </Text>
+                </Pressable>
+              )
+            )}
+          </View>
+        ) : null}
+
+        <Pressable
+          onPress={handleSaveAlertRules}
+          style={[styles.primaryBtn, { backgroundColor: '#DC2626' }]}>
+          <Text style={styles.primaryBtnText}>保存警戒阈值配置</Text>
+        </Pressable>
+      </View>
+
+      {/* Multi-Item Periodic Recheck Plans */}
+      <View style={[styles.card, { backgroundColor: palette.card, borderColor: palette.border }]}>
+        <Text style={[styles.cardTitle, { color: palette.text }]}>多项目定期复查管理</Text>
+        <Text style={[styles.cardSub, { color: palette.textSecondary }]}>
+          支持分别配置血常规、肝肾功、血药浓度、病毒定量、骨穿/MRD、门诊复诊等检查项目的复查周期、提前提醒天数及注意事项。
+        </Text>
+
+        <View style={[styles.ruleRow, { backgroundColor: palette.cardAlt, borderColor: palette.border }]}>
+          <Text style={{ fontSize: 13, fontWeight: '700', color: palette.text }}>
+            当前已配置 {recheckPlans.length} 项（进行中 {recheckPlans.filter((p) => p.enabled).length} 项）
+          </Text>
+          {recheckPlans.filter((p) => p.enabled).length > 0 ? (
+            <Text style={{ fontSize: 12, color: palette.textSecondary }}>
+              进行中：
+              {recheckPlans
+                .filter((p) => p.enabled)
+                .map((p) => `${p.title}${p.nextDateStr ? `(${p.nextDateStr})` : ''}`)
+                .join('、')}
+            </Text>
+          ) : null}
+        </View>
+
+        <Pressable
+          onPress={() => router.push('/recheck-plans')}
+          style={[styles.menuBtn, { borderColor: palette.primary, backgroundColor: palette.primarySurface }]}>
+          <Ionicons name="calendar-outline" size={19} color={palette.primaryDark} />
+          <Text style={[styles.menuBtnText, { color: palette.primaryDark }]}>
+            管理各检查项目复查计划
+          </Text>
+          <Ionicons name="chevron-forward" size={16} color={palette.primaryDark} />
+        </Pressable>
+      </View>
+
       {/* Local Data & Backup */}
       <View style={[styles.card, { backgroundColor: palette.card, borderColor: palette.border }]}>
         <Text style={[styles.cardTitle, { color: palette.text }]}>数据备份与本地存储</Text>
@@ -261,8 +528,40 @@ const styles = StyleSheet.create({
     borderWidth: 1,
   },
   card: { borderRadius: 16, borderWidth: 1, padding: 16, gap: 10 },
+  cardHeaderRow: { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', gap: 10 },
   cardTitle: { fontSize: 16, fontWeight: '800' },
   cardSub: { fontSize: 12, lineHeight: 18 },
+  ruleRow: { borderRadius: 12, borderWidth: 1, padding: 12, gap: 10 },
+  ruleTop: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  ruleName: { fontSize: 14, fontWeight: '700' },
+  ruleInputRow: { flexDirection: 'row', gap: 10 },
+  ruleInputLabel: { fontSize: 11, fontWeight: '600' },
+  smallInput: {
+    borderWidth: 1,
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    fontSize: 13,
+  },
+  inlineActionRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  outlineBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 11,
+    paddingVertical: 7,
+    borderRadius: 10,
+    borderWidth: 1,
+  },
+  intervalInput: {
+    borderWidth: 1,
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    fontSize: 12,
+    minWidth: 64,
+    textAlign: 'center',
+  },
   presetRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
   presetChip: { paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, borderWidth: 1 },
   label: { fontSize: 12, fontWeight: '700', marginTop: 2 },

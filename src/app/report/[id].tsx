@@ -16,6 +16,7 @@ import { FlagBadge } from '@/components/FlagBadge';
 import { MedicalDisclaimer } from '@/components/MedicalDisclaimer';
 import {
   CATEGORY_LABELS,
+  evaluateIndicatorAlert,
   formatIndicatorValue,
   getIndicatorDef,
 } from '@/constants/cbcIndicators';
@@ -24,11 +25,13 @@ import {
   computeEventDayStats,
   deleteReport,
   findNearestEventForDate,
+  getAlertRules,
   getReportById,
   listEvents,
 } from '@/db/database';
 import type {
   HealthEvent,
+  IndicatorAlertRule,
   IndicatorCategory,
   ReportValue,
   ReportWithValues,
@@ -42,15 +45,21 @@ export default function ReportDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const [report, setReport] = useState<ReportWithValues | null>(null);
   const [events, setEvents] = useState<HealthEvent[]>([]);
+  const [alertRules, setAlertRules] = useState<IndicatorAlertRule[]>([]);
   const [selectedEventId, setSelectedEventId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
   const loadReport = useCallback(async () => {
     if (!id) return;
     setLoading(true);
-    const [data, eventList] = await Promise.all([getReportById(id), listEvents()]);
+    const [data, eventList, rules] = await Promise.all([
+      getReportById(id),
+      listEvents(),
+      getAlertRules(),
+    ]);
     setReport(data);
     setEvents(eventList);
+    setAlertRules(rules);
     if (data && eventList.length > 0) {
       const nearest = findNearestEventForDate(data.reportDate, eventList);
       setSelectedEventId((prev) =>
@@ -116,7 +125,12 @@ export default function ReportDetailScreen() {
     );
   }
 
+  const ruleMap = useMemo(() => new Map(alertRules.map((r) => [r.code, r])), [alertRules]);
+
   const abnormalCount = report.values.filter((v) => v.flag !== 'normal').length;
+  const criticalCount = report.values.filter(
+    (v) => evaluateIndicatorAlert(v.value, v.refLow, v.refHigh, ruleMap.get(v.indicatorCode)).isCritical
+  ).length;
   const activeEvent = events.find((e) => e.id === selectedEventId) ?? events[0] ?? null;
   const activeEventStats = activeEvent
     ? computeEventDayStats(activeEvent.eventDate, report.reportDate)
@@ -192,6 +206,13 @@ export default function ReportDetailScreen() {
               {abnormalCount > 0 ? `异常 ${abnormalCount} 项` : '全部正常'}
             </Text>
           </View>
+          {criticalCount > 0 ? (
+            <View style={[styles.summaryPill, { backgroundColor: '#DC2626' }]}>
+              <Text style={{ color: '#FFFFFF', fontSize: 12, fontWeight: '700' }}>
+                重点关注 {criticalCount} 项
+              </Text>
+            </View>
+          ) : null}
           {activeEventLabel ? (
             <View style={[styles.summaryPill, { backgroundColor: 'rgba(124, 58, 237, 0.1)' }]}>
               <Text style={{ color: '#7C3AED', fontSize: 12, fontWeight: '700' }}>
@@ -243,49 +264,64 @@ export default function ReportDetailScreen() {
           key={group.category}
           style={[styles.groupCard, { backgroundColor: palette.card, borderColor: palette.border }]}>
           <Text style={[styles.groupTitle, { color: palette.text }]}>{group.title}</Text>
-          {group.items.map((item, idx) => (
-            <Pressable
-              key={item.id}
-              onPress={() =>
-                router.push({ pathname: '/(tabs)/trends', params: { code: item.indicatorCode } })
-              }
-              style={[
-                styles.row,
-                idx > 0 && { borderTopWidth: 1, borderTopColor: palette.border },
-              ]}>
-              <View style={{ flex: 1 }}>
-                <Text style={[styles.indName, { color: palette.text }]}>{item.indicatorName}</Text>
-                <Text style={[styles.indRef, { color: palette.textMuted }]}>
-                  {item.indicatorCode} · 参考值{' '}
-                  {item.refLow !== null && item.refHigh !== null
-                    ? `${item.refLow} ~ ${item.refHigh}`
-                    : '未设置'}
-                </Text>
-              </View>
-
-              <View style={styles.rowRight}>
-                <View style={styles.valWrap}>
-                  <Text
-                    style={[
-                      styles.indVal,
-                      {
-                        color:
-                          item.flag === 'high'
-                            ? palette.high
-                            : item.flag === 'low'
-                              ? palette.low
-                              : palette.text,
-                      },
-                    ]}>
-                    {formatIndicatorValue(item.value, item.indicatorCode)}
+          {group.items.map((item, idx) => {
+            const evalResult = evaluateIndicatorAlert(
+              item.value,
+              item.refLow,
+              item.refHigh,
+              ruleMap.get(item.indicatorCode)
+            );
+            return (
+              <Pressable
+                key={item.id}
+                onPress={() =>
+                  router.push({ pathname: '/(tabs)/trends', params: { code: item.indicatorCode } })
+                }
+                style={[
+                  styles.row,
+                  idx > 0 && { borderTopWidth: 1, borderTopColor: palette.border },
+                  evalResult.isCritical && styles.criticalRow,
+                ]}>
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.indName, { color: palette.text }]}>{item.indicatorName}</Text>
+                  <Text style={[styles.indRef, { color: palette.textMuted }]}>
+                    {item.indicatorCode} · 参考值{' '}
+                    {item.refLow !== null && item.refHigh !== null
+                      ? `${item.refLow} ~ ${item.refHigh}`
+                      : '未设置'}
                   </Text>
-                  <Text style={[styles.indUnit, { color: palette.textMuted }]}>{item.unit}</Text>
                 </View>
-                <FlagBadge flag={item.flag} compact />
-                <Ionicons name="trending-up-outline" size={16} color={palette.primary} />
-              </View>
-            </Pressable>
-          ))}
+
+                <View style={styles.rowRight}>
+                  <View style={styles.valWrap}>
+                    <Text
+                      style={[
+                        styles.indVal,
+                        {
+                          color: evalResult.isCritical
+                            ? '#DC2626'
+                            : item.flag === 'high'
+                              ? palette.high
+                              : item.flag === 'low'
+                                ? palette.low
+                                : palette.text,
+                        },
+                      ]}>
+                      {formatIndicatorValue(item.value, item.indicatorCode)}
+                    </Text>
+                    <Text style={[styles.indUnit, { color: palette.textMuted }]}>{item.unit}</Text>
+                  </View>
+                  <FlagBadge
+                    flag={item.flag}
+                    critical={evalResult.isCritical}
+                    criticalDirection={evalResult.criticalReason}
+                    compact
+                  />
+                  <Ionicons name="trending-up-outline" size={16} color={palette.primary} />
+                </View>
+              </Pressable>
+            );
+          })}
         </View>
       ))}
 
@@ -330,6 +366,14 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     paddingVertical: 11,
     gap: 8,
+  },
+  criticalRow: {
+    backgroundColor: 'rgba(220, 38, 38, 0.08)',
+    borderLeftWidth: 3,
+    borderLeftColor: '#DC2626',
+    paddingHorizontal: 8,
+    marginHorizontal: -8,
+    borderRadius: 8,
   },
   indName: { fontSize: 14, fontWeight: '700' },
   indRef: { fontSize: 11, marginTop: 2 },

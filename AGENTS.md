@@ -40,8 +40,9 @@ src/
 │   │   └── medications.tsx       # 用药与打卡：今日打卡 vs 用药计划管理（增删改、启停开关、多时段本地提醒）
 │   ├── import-report.tsx         # 导入/编辑报告（modal）：支持 mode=pdf|image|text|manual 及 editId 编辑已有报告
 │   ├── compare-reports.tsx       # 多期报告横向对比矩阵：固定左侧指标列，横向滚动多期数值与较前次差值
+│   ├── recheck-plans.tsx         # 多项目复查计划管理：按检查分类独立设置周期/单次复查、提前提醒天数、注意事项与完成顺延
 │   ├── report/[id].tsx           # 报告详情：按白细胞/红细胞/血小板/炎性指标分组展示，点击指标跳对应趋势页，支持编辑与删除
-│   └── settings.tsx              # 设置与备份：OpenAI 兼容接口配置（含预设）、JSON 导出/恢复、重装示例数据、清空数据
+│   └── settings.tsx              # 设置与备份：OpenAI 兼容接口配置、指标警戒阈值、多项目复查入口、JSON 导出/恢复与清空数据
 ├── components/
 │   ├── BloodTrendChart.tsx       # 纯 SVG 趋势折线图：含参考范围绿色背景带、事件/用药节点叠加、点击交互选中数据点
 │   ├── FlagBadge.tsx             # 指标异常徽标（normal / high ↑ / low ↓）
@@ -60,7 +61,7 @@ src/
 │   ├── pdfWebRenderer.ts         # 原生端占位（返回 null），与 Web 端平台后缀自动解析
 │   ├── pdfWebRenderer.web.ts     # Web 端兜底（pdfjs-dist）：提取加密/特殊字体文本，或将扫描/转曲页面渲染为 JPEG 供视觉 AI 识别
 │   ├── pdfParser.ts              # 化验单本地规则解析、OpenAI 兼容文本/视觉解析与多级降级链路
-│   ├── notifications.ts          # expo-notifications 每日定时提醒封装（Android channel: medication-reminders）
+│   ├── notifications.ts          # expo-notifications 每日用药提醒与一次性复查提醒封装（Android channel: medication-reminders / recheck-reminders）
 │   ├── backup.ts                 # JSON 备份导出（原生写入缓存后调用系统分享；Web 触发 Blob 下载）
 │   └── visitSummary.ts           # 多期报告横向对比矩阵计算与一键复诊摘要纯文本生成
 └── types/
@@ -76,14 +77,16 @@ src/
 - **`MedicationPlan`**：用药计划，含 `timesOfDay: string[]`（如 `["08:30", "20:00"]`）、`reminderEnabled`、`notificationIds`、`active`、`note`。
 - **`MedicationLog`**：按天和计划时间点的服药打卡记录（`dateStr: YYYY-MM-DD`，`scheduledTime: HH:mm`，`status: 'taken' | 'skipped'`）。
 - **`HealthEvent`**：首页事件天数记录（`title`、`eventDate: YYYY-MM-DD`、`note`），通过 `computeEventDayStats` 按 UTC 日历天计算已过去/还有多少天。
+- **`IndicatorAlertRule`**：个人重点指标警戒线规则（`code`、`minCritical`、`maxCritical`、`enabled`），通过 `evaluateIndicatorAlert` 计算 `isCritical` 并在首页/列表/详情标红提示。
+- **`RecheckPlan`**：多项目复查日程（`title`、`category`、`mode: 'recurring' | 'once'`、`intervalDays`、`nextDateStr`、`remindTime`、`advanceDays`、`note`、`lastCompletedDateStr`、`enabled`、`notificationId`），支持不同检查项目分别管理与完成顺延。
 - **`AISettings`**：`providerName`、`apiBaseUrl`、`apiKey`、`modelName`（默认 `https://api.openai.com/v1` / `gpt-4o-mini`）。
-- **`BackupPayload`**：`version: 1` 的全量备份 JSON 结构。
+- **`BackupPayload`**：`version: 1` 的全量备份 JSON 结构（含 `alertRules` 与 `recheckPlans`，同时兼容旧版 `recheckReminder` 导入；导出时剥离 `apiKey` 与 `notificationId`）。
 
 ### SQLite 表结构（`src/db/storageDriver.ts`）
 - `reports`、`report_values`（`FOREIGN KEY report_id ON DELETE CASCADE`）
 - `medications`、`medication_logs`（`FOREIGN KEY plan_id ON DELETE CASCADE`）
 - `health_events`（首页事件记录）
-- `app_settings`（KV 表：存 `has_seeded` 与 `ai_settings`）
+- `app_settings`（KV 表：存 `has_seeded`、`ai_settings`、`alert_rules`、`recheck_plans`）
 - **首次启动初始化**：`initDatabase()` 检查 `app_settings.has_seeded`，若不存在则自动写入 `buildSeedData()` 内的 **3 份示例血常规报告 + 2 个示例用药计划**。
 
 ---

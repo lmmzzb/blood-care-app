@@ -3,17 +3,25 @@ import * as SQLite from 'expo-sqlite';
 import { computeFlag } from '@/constants/cbcIndicators';
 import {
   DEFAULT_AI_SETTINGS,
+  DEFAULT_INDICATOR_ALERT_RULES,
   type StorageDriver,
   buildSeedData,
   createId,
+  migrateLegacyRecheckReminder,
+  normalizeAlertRules,
+  normalizeRecheckPlans,
+  normalizeRecheckReminder,
   normalizeReportForSave,
 } from '@/db/shared';
 import type {
   AISettings,
   BackupPayload,
   HealthEvent,
+  IndicatorAlertRule,
   MedicationLog,
   MedicationPlan,
+  RecheckPlan,
+  RecheckReminderConfig,
   ReportRecord,
   ReportValue,
   ReportValueInput,
@@ -453,6 +461,70 @@ export const storageDriver: StorageDriver = {
     );
   },
 
+  getAlertRules: async (): Promise<IndicatorAlertRule[]> => {
+    await initDatabase();
+    const db = await getDb();
+    const row = await db.getFirstAsync<{ value: string }>(
+      `SELECT value FROM app_settings WHERE key = 'alert_rules'`
+    );
+    if (!row) return DEFAULT_INDICATOR_ALERT_RULES.map((r) => ({ ...r }));
+    try {
+      return normalizeAlertRules(JSON.parse(row.value));
+    } catch {
+      return DEFAULT_INDICATOR_ALERT_RULES.map((r) => ({ ...r }));
+    }
+  },
+
+  saveAlertRules: async (rules: IndicatorAlertRule[]): Promise<void> => {
+    await initDatabase();
+    const db = await getDb();
+    await db.runAsync(
+      `INSERT OR REPLACE INTO app_settings (key, value) VALUES ('alert_rules', ?)`,
+      JSON.stringify(normalizeAlertRules(rules))
+    );
+  },
+
+  getRecheckPlans: async (): Promise<RecheckPlan[]> => {
+    await initDatabase();
+    const db = await getDb();
+    const row = await db.getFirstAsync<{ value: string }>(
+      `SELECT value FROM app_settings WHERE key = 'recheck_plans'`
+    );
+    if (row) {
+      try {
+        return normalizeRecheckPlans(JSON.parse(row.value));
+      } catch {
+        return [];
+      }
+    }
+    const legacyRow = await db.getFirstAsync<{ value: string }>(
+      `SELECT value FROM app_settings WHERE key = 'recheck_reminder'`
+    );
+    if (!legacyRow) return [];
+    try {
+      const legacy = JSON.parse(legacyRow.value) as RecheckReminderConfig;
+      const migrated = migrateLegacyRecheckReminder(legacy);
+      if (migrated.length > 0) {
+        await db.runAsync(
+          `INSERT OR REPLACE INTO app_settings (key, value) VALUES ('recheck_plans', ?)`,
+          JSON.stringify(migrated)
+        );
+      }
+      return migrated;
+    } catch {
+      return [];
+    }
+  },
+
+  saveRecheckPlans: async (plans: RecheckPlan[]): Promise<void> => {
+    await initDatabase();
+    const db = await getDb();
+    await db.runAsync(
+      `INSERT OR REPLACE INTO app_settings (key, value) VALUES ('recheck_plans', ?)`,
+      JSON.stringify(normalizeRecheckPlans(plans))
+    );
+  },
+
   listEvents: async (): Promise<HealthEvent[]> => {
     await initDatabase();
     const db = await getDb();
@@ -582,6 +654,33 @@ export const storageDriver: StorageDriver = {
           ev.eventDate,
           ev.note ?? '',
           ev.createdAt ?? new Date().toISOString()
+        );
+      }
+
+      if (Array.isArray(payload.alertRules)) {
+        await db.runAsync(
+          `INSERT OR REPLACE INTO app_settings (key, value) VALUES ('alert_rules', ?)`,
+          JSON.stringify(normalizeAlertRules(payload.alertRules))
+        );
+      }
+
+      if (Array.isArray(payload.recheckPlans)) {
+        const sanitized = normalizeRecheckPlans(payload.recheckPlans).map((p) => ({
+          ...p,
+          notificationId: null,
+        }));
+        await db.runAsync(
+          `INSERT OR REPLACE INTO app_settings (key, value) VALUES ('recheck_plans', ?)`,
+          JSON.stringify(sanitized)
+        );
+      } else if (payload.recheckReminder) {
+        const migrated = migrateLegacyRecheckReminder({
+          ...normalizeRecheckReminder(payload.recheckReminder),
+          notificationId: null,
+        });
+        await db.runAsync(
+          `INSERT OR REPLACE INTO app_settings (key, value) VALUES ('recheck_plans', ?)`,
+          JSON.stringify(migrated)
         );
       }
     });

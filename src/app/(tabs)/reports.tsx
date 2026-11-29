@@ -12,11 +12,18 @@ import {
 
 import { FlagBadge } from '@/components/FlagBadge';
 import { VisitSummaryModal } from '@/components/VisitSummaryModal';
-import { formatIndicatorValue } from '@/constants/cbcIndicators';
+import { evaluateIndicatorAlert, formatIndicatorValue } from '@/constants/cbcIndicators';
 import { useAppPalette } from '@/constants/palette';
-import { findNearestEventForDate, listEvents, listMedications, listReports } from '@/db/database';
+import {
+  findNearestEventForDate,
+  getAlertRules,
+  listEvents,
+  listMedications,
+  listReports,
+} from '@/db/database';
 import type {
   HealthEvent,
+  IndicatorAlertRule,
   MedicationPlan,
   ReportSourceType,
   ReportWithValues,
@@ -36,20 +43,25 @@ export default function ReportsScreen() {
   const [reports, setReports] = useState<ReportWithValues[]>([]);
   const [medications, setMedications] = useState<MedicationPlan[]>([]);
   const [events, setEvents] = useState<HealthEvent[]>([]);
+  const [alertRules, setAlertRules] = useState<IndicatorAlertRule[]>([]);
   const [query, setQuery] = useState('');
   const [onlyAbnormal, setOnlyAbnormal] = useState(false);
   const [summaryOpen, setSummaryOpen] = useState(false);
 
   const loadReports = useCallback(async () => {
-    const [data, medList, eventList] = await Promise.all([
+    const [data, medList, eventList, rules] = await Promise.all([
       listReports(),
       listMedications(),
       listEvents(),
+      getAlertRules(),
     ]);
     setReports(data);
     setMedications(medList);
     setEvents(eventList);
+    setAlertRules(rules);
   }, []);
+
+  const ruleMap = useMemo(() => new Map(alertRules.map((r) => [r.code, r])), [alertRules]);
 
   useFocusEffect(
     useCallback(() => {
@@ -60,8 +72,11 @@ export default function ReportsScreen() {
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return reports.filter((rep) => {
-      const hasAbnormal = rep.values.some((v) => v.flag !== 'normal');
-      if (onlyAbnormal && !hasAbnormal) return false;
+      const hasAttention = rep.values.some((v) => {
+        const ev = evaluateIndicatorAlert(v.value, v.refLow, v.refHigh, ruleMap.get(v.indicatorCode));
+        return ev.isCritical || v.flag !== 'normal';
+      });
+      if (onlyAbnormal && !hasAttention) return false;
       if (!q) return true;
       return (
         rep.hospitalName.toLowerCase().includes(q) ||
@@ -70,7 +85,7 @@ export default function ReportsScreen() {
         (rep.sourceFileName?.toLowerCase().includes(q) ?? false)
       );
     });
-  }, [reports, query, onlyAbnormal]);
+  }, [reports, query, onlyAbnormal, ruleMap]);
 
   return (
     <View style={[styles.container, { backgroundColor: palette.background }]}>
@@ -154,7 +169,19 @@ export default function ReportsScreen() {
           </View>
         }
         renderItem={({ item }) => {
-          const abnormals = item.values.filter((v) => v.flag !== 'normal');
+          const evaluated = item.values.map((v) => ({
+            val: v,
+            evalResult: evaluateIndicatorAlert(
+              v.value,
+              v.refLow,
+              v.refHigh,
+              ruleMap.get(v.indicatorCode)
+            ),
+          }));
+          const attentionItems = evaluated
+            .filter((x) => x.evalResult.isCritical || x.val.flag !== 'normal')
+            .sort((a, b) => Number(b.evalResult.isCritical) - Number(a.evalResult.isCritical));
+          const hasCritical = attentionItems.some((x) => x.evalResult.isCritical);
           const eventRel = findNearestEventForDate(item.reportDate, events);
           return (
             <Pressable
@@ -163,7 +190,8 @@ export default function ReportsScreen() {
                 styles.reportCard,
                 {
                   backgroundColor: palette.card,
-                  borderColor: palette.border,
+                  borderColor: hasCritical ? '#DC2626' : palette.border,
+                  borderWidth: hasCritical ? 1.5 : 1,
                   opacity: pressed ? 0.85 : 1,
                 },
               ]}>
@@ -200,34 +228,47 @@ export default function ReportsScreen() {
                 <Text style={[styles.countText, { color: palette.textMuted }]}>
                   共 {item.values.length} 项指标
                 </Text>
-                {abnormals.length === 0 ? (
+                {attentionItems.length === 0 ? (
                   <FlagBadge flag="normal" />
                 ) : (
                   <View style={styles.abnBadgeRow}>
-                    {abnormals.slice(0, 2).map((a) => (
-                      <View
-                        key={a.id}
-                        style={[
-                          styles.abnPill,
-                          {
-                            backgroundColor:
-                              a.flag === 'high' ? palette.highSoft : palette.lowSoft,
-                          },
-                        ]}>
-                        <Text
-                          style={{
-                            fontSize: 11,
-                            fontWeight: '700',
-                            color: a.flag === 'high' ? palette.high : palette.low,
-                          }}>
-                          {a.indicatorCode} {formatIndicatorValue(a.value, a.indicatorCode)}{' '}
-                          {a.flag === 'high' ? '↑' : '↓'}
-                        </Text>
-                      </View>
-                    ))}
-                    {abnormals.length > 2 && (
+                    {attentionItems.slice(0, 2).map(({ val: a, evalResult }) => {
+                      const dir =
+                        evalResult.criticalReason ??
+                        (a.flag === 'high' ? 'high' : a.flag === 'low' ? 'low' : null);
+                      const arrow = dir === 'high' ? '↑' : dir === 'low' ? '↓' : '!';
+                      return (
+                        <View
+                          key={a.id}
+                          style={[
+                            styles.abnPill,
+                            {
+                              backgroundColor: evalResult.isCritical
+                                ? '#DC2626'
+                                : a.flag === 'high'
+                                  ? palette.highSoft
+                                  : palette.lowSoft,
+                            },
+                          ]}>
+                          <Text
+                            style={{
+                              fontSize: 11,
+                              fontWeight: '700',
+                              color: evalResult.isCritical
+                                ? '#FFFFFF'
+                                : a.flag === 'high'
+                                  ? palette.high
+                                  : palette.low,
+                            }}>
+                            {evalResult.isCritical ? '警戒 ' : ''}
+                            {a.indicatorCode} {formatIndicatorValue(a.value, a.indicatorCode)} {arrow}
+                          </Text>
+                        </View>
+                      );
+                    })}
+                    {attentionItems.length > 2 && (
                       <Text style={{ fontSize: 11, color: palette.textMuted }}>
-                        +{abnormals.length - 2} 项
+                        +{attentionItems.length - 2} 项
                       </Text>
                     )}
                   </View>

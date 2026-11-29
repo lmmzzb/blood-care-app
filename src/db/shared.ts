@@ -3,8 +3,12 @@ import type {
   AISettings,
   BackupPayload,
   HealthEvent,
+  IndicatorAlertRule,
   MedicationLog,
   MedicationPlan,
+  RecheckCategory,
+  RecheckPlan,
+  RecheckReminderConfig,
   ReportRecord,
   ReportValue,
   ReportValueInput,
@@ -17,6 +21,285 @@ export const DEFAULT_AI_SETTINGS: AISettings = {
   apiKey: '',
   modelName: 'gpt-4o-mini',
 };
+
+export const DEFAULT_INDICATOR_ALERT_RULES: IndicatorAlertRule[] = [
+  { code: 'WBC', minCritical: 2.0, maxCritical: 20.0, enabled: false },
+  { code: 'NEUT_ABS', minCritical: 1.0, maxCritical: null, enabled: false },
+  { code: 'HGB', minCritical: 80, maxCritical: null, enabled: false },
+  { code: 'PLT', minCritical: 50, maxCritical: 600, enabled: false },
+  { code: 'CRP', minCritical: null, maxCritical: 50, enabled: false },
+];
+
+export const DEFAULT_RECHECK_REMINDER_CONFIG: RecheckReminderConfig = {
+  enabled: false,
+  intervalDays: 14,
+  nextDateStr: null,
+  remindTime: '08:30',
+  notificationId: null,
+};
+
+export function normalizeAlertRules(raw: unknown): IndicatorAlertRule[] {
+  if (!Array.isArray(raw)) {
+    return DEFAULT_INDICATOR_ALERT_RULES.map((r) => ({ ...r }));
+  }
+  const seen = new Set<string>();
+  const result: IndicatorAlertRule[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Partial<IndicatorAlertRule>;
+    const code = typeof obj.code === 'string' ? obj.code.trim().toUpperCase() : '';
+    if (!code || seen.has(code)) continue;
+    seen.add(code);
+    result.push({
+      code,
+      minCritical:
+        typeof obj.minCritical === 'number' && Number.isFinite(obj.minCritical)
+          ? obj.minCritical
+          : null,
+      maxCritical:
+        typeof obj.maxCritical === 'number' && Number.isFinite(obj.maxCritical)
+          ? obj.maxCritical
+          : null,
+      enabled: Boolean(obj.enabled),
+    });
+  }
+  return result;
+}
+
+export function normalizeRecheckReminder(raw: unknown): RecheckReminderConfig {
+  if (!raw || typeof raw !== 'object') {
+    return { ...DEFAULT_RECHECK_REMINDER_CONFIG };
+  }
+  const obj = raw as Partial<RecheckReminderConfig>;
+  const intervalDays =
+    typeof obj.intervalDays === 'number' && Number.isFinite(obj.intervalDays) && obj.intervalDays >= 1
+      ? Math.round(obj.intervalDays)
+      : DEFAULT_RECHECK_REMINDER_CONFIG.intervalDays;
+  const nextDateStr =
+    typeof obj.nextDateStr === 'string' && parseValidDateUtc(obj.nextDateStr) !== null
+      ? obj.nextDateStr.trim()
+      : null;
+  const remindTime =
+    typeof obj.remindTime === 'string' && /^\d{2}:\d{2}$/.test(obj.remindTime.trim())
+      ? obj.remindTime.trim()
+      : DEFAULT_RECHECK_REMINDER_CONFIG.remindTime;
+  return {
+    enabled: Boolean(obj.enabled),
+    intervalDays,
+    nextDateStr,
+    remindTime,
+    notificationId: typeof obj.notificationId === 'string' && obj.notificationId ? obj.notificationId : null,
+  };
+}
+
+export const RECHECK_CATEGORY_LABELS: Record<RecheckCategory, string> = {
+  blood_routine: '血常规',
+  biochemistry: '生化/肝肾功',
+  drug_level: '血药浓度',
+  infection: '病原/病毒',
+  bone_marrow: '骨穿/MRD',
+  visit: '门诊复诊',
+  other: '其他检查',
+};
+
+export const RECHECK_PRESET_TEMPLATES: Array<{
+  title: string;
+  category: RecheckCategory;
+  mode: 'recurring' | 'once';
+  intervalDays: number | null;
+  remindTime: string;
+  advanceDays: number;
+  note: string;
+}> = [
+  {
+    title: '血常规复查',
+    category: 'blood_routine',
+    mode: 'recurring',
+    intervalDays: 14,
+    remindTime: '08:30',
+    advanceDays: 0,
+    note: '重点关注白细胞、中性粒细胞、血红蛋白与血小板',
+  },
+  {
+    title: '肝肾功能/电解质',
+    category: 'biochemistry',
+    mode: 'recurring',
+    intervalDays: 14,
+    remindTime: '08:00',
+    advanceDays: 1,
+    note: '一般需空腹抽血',
+  },
+  {
+    title: '免疫抑制剂血药浓度',
+    category: 'drug_level',
+    mode: 'recurring',
+    intervalDays: 14,
+    remindTime: '07:45',
+    advanceDays: 1,
+    note: '早晨服药前抽血测谷浓度（他克莫司/环孢素）',
+  },
+  {
+    title: 'CMV / EBV 病毒定量',
+    category: 'infection',
+    mode: 'recurring',
+    intervalDays: 14,
+    remindTime: '08:30',
+    advanceDays: 1,
+    note: '伴发热或不适时提前复查',
+  },
+  {
+    title: '骨髓穿刺 / MRD / 嵌合率',
+    category: 'bone_marrow',
+    mode: 'recurring',
+    intervalDays: 30,
+    remindTime: '08:30',
+    advanceDays: 3,
+    note: '提前确认预约时间，携带近期血常规报告',
+  },
+  {
+    title: '血液科门诊复诊',
+    category: 'visit',
+    mode: 'once',
+    intervalDays: null,
+    remindTime: '08:30',
+    advanceDays: 1,
+    note: '带上问诊摘要与在服药物清单',
+  },
+];
+
+const VALID_RECHECK_CATEGORIES = new Set<RecheckCategory>([
+  'blood_routine',
+  'biochemistry',
+  'drug_level',
+  'infection',
+  'bone_marrow',
+  'visit',
+  'other',
+]);
+
+export function normalizeRecheckPlans(raw: unknown): RecheckPlan[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const result: RecheckPlan[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Partial<RecheckPlan>;
+    const title = typeof obj.title === 'string' ? obj.title.trim() : '';
+    if (!title) continue;
+    const id = typeof obj.id === 'string' && obj.id.trim() ? obj.id.trim() : createId('chk');
+    if (seen.has(id)) continue;
+    seen.add(id);
+
+    const category: RecheckCategory =
+      obj.category && VALID_RECHECK_CATEGORIES.has(obj.category) ? obj.category : 'other';
+    const mode = obj.mode === 'once' ? 'once' : 'recurring';
+    const intervalDays =
+      mode === 'recurring'
+        ? typeof obj.intervalDays === 'number' && Number.isFinite(obj.intervalDays) && obj.intervalDays >= 1
+          ? Math.round(obj.intervalDays)
+          : 14
+        : null;
+    const nextDateStr =
+      typeof obj.nextDateStr === 'string' && parseValidDateUtc(obj.nextDateStr) !== null
+        ? obj.nextDateStr.trim()
+        : null;
+    const remindTime =
+      typeof obj.remindTime === 'string' && /^\d{2}:\d{2}$/.test(obj.remindTime.trim())
+        ? obj.remindTime.trim()
+        : '08:30';
+    const advanceDays =
+      typeof obj.advanceDays === 'number' && Number.isFinite(obj.advanceDays) && obj.advanceDays >= 0
+        ? Math.min(30, Math.round(obj.advanceDays))
+        : 0;
+    const lastCompletedDateStr =
+      typeof obj.lastCompletedDateStr === 'string' && parseValidDateUtc(obj.lastCompletedDateStr) !== null
+        ? obj.lastCompletedDateStr.trim()
+        : null;
+
+    result.push({
+      id,
+      title,
+      category,
+      mode,
+      intervalDays,
+      nextDateStr,
+      remindTime,
+      advanceDays,
+      note: typeof obj.note === 'string' ? obj.note.trim() : '',
+      lastCompletedDateStr,
+      enabled: Boolean(obj.enabled),
+      notificationId:
+        typeof obj.notificationId === 'string' && obj.notificationId ? obj.notificationId : null,
+      createdAt:
+        typeof obj.createdAt === 'string' && obj.createdAt ? obj.createdAt : new Date().toISOString(),
+    });
+  }
+  return result;
+}
+
+export function migrateLegacyRecheckReminder(
+  legacy: RecheckReminderConfig | null | undefined
+): RecheckPlan[] {
+  if (!legacy || (!legacy.enabled && !legacy.nextDateStr)) return [];
+  const norm = normalizeRecheckReminder(legacy);
+  return [
+    {
+      id: 'chk_migrated_blood',
+      title: '血常规复查',
+      category: 'blood_routine',
+      mode: 'recurring',
+      intervalDays: norm.intervalDays,
+      nextDateStr: norm.nextDateStr,
+      remindTime: norm.remindTime,
+      advanceDays: 0,
+      note: '',
+      lastCompletedDateStr: null,
+      enabled: norm.enabled,
+      notificationId: norm.notificationId,
+      createdAt: new Date().toISOString(),
+    },
+  ];
+}
+
+export function computeRecheckTriggerDateStr(
+  nextDateStr: string,
+  advanceDays: number
+): string | null {
+  if (parseValidDateUtc(nextDateStr) === null) return null;
+  const safeAdvance = Number.isFinite(advanceDays) ? Math.max(0, Math.round(advanceDays)) : 0;
+  return addDaysToDateStr(nextDateStr, -safeAdvance);
+}
+
+export function completeRecheckPlanCycle(
+  plan: RecheckPlan,
+  completedDateStr: string = formatDateStr()
+): RecheckPlan {
+  const validDone =
+    parseValidDateUtc(completedDateStr) !== null ? completedDateStr.trim() : formatDateStr();
+  if (plan.mode === 'recurring' && plan.intervalDays && plan.intervalDays >= 1) {
+    return {
+      ...plan,
+      lastCompletedDateStr: validDone,
+      nextDateStr: addDaysToDateStr(validDone, plan.intervalDays),
+      enabled: true,
+    };
+  }
+  return {
+    ...plan,
+    lastCompletedDateStr: validDone,
+    enabled: false,
+  };
+}
+
+export function addDaysToDateStr(dateStr: string, days: number): string | null {
+  const utc = parseValidDateUtc(dateStr);
+  if (utc === null || !Number.isFinite(days)) return null;
+  const next = new Date(utc + Math.round(days) * 86400000);
+  const y = next.getUTCFullYear();
+  const m = String(next.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(next.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
 
 export function createId(prefix: string): string {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
@@ -319,6 +602,10 @@ export interface StorageDriver {
   toggleDoseLog(planId: string, dateStr: string, scheduledTime: string): Promise<boolean>;
   getAISettings(): Promise<AISettings>;
   saveAISettings(settings: AISettings): Promise<void>;
+  getAlertRules(): Promise<IndicatorAlertRule[]>;
+  saveAlertRules(rules: IndicatorAlertRule[]): Promise<void>;
+  getRecheckPlans(): Promise<RecheckPlan[]>;
+  saveRecheckPlans(plans: RecheckPlan[]): Promise<void>;
   listEvents(): Promise<HealthEvent[]>;
   saveEvent(
     input: Omit<HealthEvent, 'id' | 'createdAt'> & { id?: string; createdAt?: string }

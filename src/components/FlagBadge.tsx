@@ -7,13 +7,28 @@ import type { AbnormalFlag } from '@/types/domain';
 interface FlagBadgeProps {
   flag: AbnormalFlag;
   compact?: boolean;
+  critical?: boolean;
+  criticalDirection?: 'low' | 'high' | null;
 }
 
-export function FlagBadge({ flag, compact = false }: FlagBadgeProps) {
+export function FlagBadge({
+  flag,
+  compact = false,
+  critical = false,
+  criticalDirection = null,
+}: FlagBadgeProps) {
   const palette = useAppPalette();
 
-  const config =
-    flag === 'high'
+  const dir = criticalDirection ?? (flag === 'high' ? 'high' : flag === 'low' ? 'low' : null);
+  const arrow = dir === 'high' ? '↑' : dir === 'low' ? '↓' : '!';
+
+  const config = critical
+    ? {
+        label: compact ? `警戒${arrow}` : `重点关注 ${arrow}`,
+        bg: '#DC2626',
+        color: '#FFFFFF',
+      }
+    : flag === 'high'
       ? { label: compact ? '↑' : '偏高 ↑', bg: palette.highSoft, color: palette.high }
       : flag === 'low'
         ? { label: compact ? '↓' : '偏低 ↓', bg: palette.lowSoft, color: palette.low }

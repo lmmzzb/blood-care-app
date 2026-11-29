@@ -1,16 +1,24 @@
 import {
   DEFAULT_AI_SETTINGS,
+  DEFAULT_INDICATOR_ALERT_RULES,
   type StorageDriver,
   buildSeedData,
   createId,
+  migrateLegacyRecheckReminder,
+  normalizeAlertRules,
+  normalizeRecheckPlans,
+  normalizeRecheckReminder,
   normalizeReportForSave,
 } from '@/db/shared';
 import type {
   AISettings,
   BackupPayload,
   HealthEvent,
+  IndicatorAlertRule,
   MedicationLog,
   MedicationPlan,
+  RecheckPlan,
+  RecheckReminderConfig,
   ReportRecord,
   ReportValueInput,
   ReportWithValues,
@@ -200,6 +208,57 @@ export const storageDriver: StorageDriver = {
     writeWebStore(store);
   },
 
+  getAlertRules: async (): Promise<IndicatorAlertRule[]> => {
+    await initDatabase();
+    const raw = readWebStore().settings.alert_rules;
+    if (!raw) return DEFAULT_INDICATOR_ALERT_RULES.map((r) => ({ ...r }));
+    try {
+      return normalizeAlertRules(JSON.parse(raw));
+    } catch {
+      return DEFAULT_INDICATOR_ALERT_RULES.map((r) => ({ ...r }));
+    }
+  },
+
+  saveAlertRules: async (rules: IndicatorAlertRule[]): Promise<void> => {
+    await initDatabase();
+    const store = readWebStore();
+    store.settings.alert_rules = JSON.stringify(normalizeAlertRules(rules));
+    writeWebStore(store);
+  },
+
+  getRecheckPlans: async (): Promise<RecheckPlan[]> => {
+    await initDatabase();
+    const store = readWebStore();
+    const raw = store.settings.recheck_plans;
+    if (raw) {
+      try {
+        return normalizeRecheckPlans(JSON.parse(raw));
+      } catch {
+        return [];
+      }
+    }
+    const legacyRaw = store.settings.recheck_reminder;
+    if (!legacyRaw) return [];
+    try {
+      const legacy = JSON.parse(legacyRaw) as RecheckReminderConfig;
+      const migrated = migrateLegacyRecheckReminder(legacy);
+      if (migrated.length > 0) {
+        store.settings.recheck_plans = JSON.stringify(migrated);
+        writeWebStore(store);
+      }
+      return migrated;
+    } catch {
+      return [];
+    }
+  },
+
+  saveRecheckPlans: async (plans: RecheckPlan[]): Promise<void> => {
+    await initDatabase();
+    const store = readWebStore();
+    store.settings.recheck_plans = JSON.stringify(normalizeRecheckPlans(plans));
+    writeWebStore(store);
+  },
+
   listEvents: async (): Promise<HealthEvent[]> => {
     await initDatabase();
     const events = readWebStore().events ?? [];
@@ -246,6 +305,23 @@ export const storageDriver: StorageDriver = {
     store.medications = payload.medications;
     store.medicationLogs = Array.isArray(payload.medicationLogs) ? payload.medicationLogs : [];
     store.events = Array.isArray(payload.events) ? payload.events : [];
+    if (Array.isArray(payload.alertRules)) {
+      store.settings.alert_rules = JSON.stringify(normalizeAlertRules(payload.alertRules));
+    }
+    if (Array.isArray(payload.recheckPlans)) {
+      store.settings.recheck_plans = JSON.stringify(
+        normalizeRecheckPlans(payload.recheckPlans).map((p) => ({
+          ...p,
+          notificationId: null,
+        }))
+      );
+    } else if (payload.recheckReminder) {
+      const migrated = migrateLegacyRecheckReminder({
+        ...normalizeRecheckReminder(payload.recheckReminder),
+        notificationId: null,
+      });
+      store.settings.recheck_plans = JSON.stringify(migrated);
+    }
     writeWebStore(store);
   },
 

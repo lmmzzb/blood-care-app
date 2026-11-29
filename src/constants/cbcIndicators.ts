@@ -1,4 +1,9 @@
-import type { AbnormalFlag, IndicatorCategory, IndicatorDefinition } from '@/types/domain';
+import type {
+  AbnormalFlag,
+  IndicatorAlertRule,
+  IndicatorCategory,
+  IndicatorDefinition,
+} from '@/types/domain';
 
 export const CATEGORY_LABELS: Record<IndicatorCategory, string> = {
   wbc: '白细胞系',
@@ -381,6 +386,35 @@ export function computeFlag(
   if (refHigh !== null && value > refHigh) return 'high';
   if (refLow !== null && value < refLow) return 'low';
   return 'normal';
+}
+
+export interface IndicatorAlertEvaluation {
+  flag: AbnormalFlag;
+  isCritical: boolean;
+  criticalReason: 'low' | 'high' | null;
+}
+
+/**
+ * Evaluate standard reference-range abnormality and personal critical thresholds.
+ * Critical thresholds trigger inclusively (`<= minCritical` or `>= maxCritical`) when enabled.
+ */
+export function evaluateIndicatorAlert(
+  value: number,
+  refLow: number | null,
+  refHigh: number | null,
+  rule?: IndicatorAlertRule | null
+): IndicatorAlertEvaluation {
+  const flag = computeFlag(value, refLow, refHigh);
+  if (Number.isNaN(value) || !rule?.enabled) {
+    return { flag, isCritical: false, criticalReason: null };
+  }
+  if (rule.minCritical !== null && value <= rule.minCritical) {
+    return { flag, isCritical: true, criticalReason: 'low' };
+  }
+  if (rule.maxCritical !== null && value >= rule.maxCritical) {
+    return { flag, isCritical: true, criticalReason: 'high' };
+  }
+  return { flag, isCritical: false, criticalReason: null };
 }
 
 export function formatIndicatorValue(value: number, code: string): string {

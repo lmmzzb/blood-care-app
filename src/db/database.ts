@@ -3,7 +3,14 @@ import type { BackupPayload, ReportWithValues, TrendPoint } from '@/types/domain
 
 export {
   DEFAULT_AI_SETTINGS,
+  DEFAULT_INDICATOR_ALERT_RULES,
+  DEFAULT_RECHECK_REMINDER_CONFIG,
+  RECHECK_CATEGORY_LABELS,
+  RECHECK_PRESET_TEMPLATES,
+  addDaysToDateStr,
+  completeRecheckPlanCycle,
   computeEventDayStats,
+  computeRecheckTriggerDateStr,
   createId,
   findNearestEventForDate,
   formatDateStr,
@@ -23,6 +30,10 @@ export const getLogsForDate = storageDriver.getLogsForDate;
 export const toggleDoseLog = storageDriver.toggleDoseLog;
 export const getAISettings = storageDriver.getAISettings;
 export const saveAISettings = storageDriver.saveAISettings;
+export const getAlertRules = storageDriver.getAlertRules;
+export const saveAlertRules = storageDriver.saveAlertRules;
+export const getRecheckPlans = storageDriver.getRecheckPlans;
+export const saveRecheckPlans = storageDriver.saveRecheckPlans;
 export const listEvents = storageDriver.listEvents;
 export const saveEvent = storageDriver.saveEvent;
 export const deleteEvent = storageDriver.deleteEvent;
@@ -57,13 +68,16 @@ export async function getIndicatorTrend(indicatorCode: string): Promise<TrendPoi
 }
 
 export async function exportAllDataJson(): Promise<string> {
-  const [reports, medications, medicationLogs, events, aiSettings] = await Promise.all([
-    listReports(),
-    listMedications(),
-    storageDriver.getAllLogs(),
-    listEvents(),
-    getAISettings(),
-  ]);
+  const [reports, medications, medicationLogs, events, aiSettings, alertRules, recheckPlans] =
+    await Promise.all([
+      listReports(),
+      listMedications(),
+      storageDriver.getAllLogs(),
+      listEvents(),
+      getAISettings(),
+      getAlertRules(),
+      getRecheckPlans(),
+    ]);
 
   const payload: BackupPayload = {
     version: 1,
@@ -74,6 +88,8 @@ export async function exportAllDataJson(): Promise<string> {
     events,
     // Do not leak API Key in exported backups
     aiSettings: { ...aiSettings, apiKey: '' },
+    alertRules,
+    recheckPlans: recheckPlans.map((p) => ({ ...p, notificationId: null })),
   };
   return JSON.stringify(payload, null, 2);
 }

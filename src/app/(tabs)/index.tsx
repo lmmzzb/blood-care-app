@@ -18,24 +18,32 @@ import {
 import { FlagBadge } from '@/components/FlagBadge';
 import { MedicalDisclaimer } from '@/components/MedicalDisclaimer';
 import { VisitSummaryModal } from '@/components/VisitSummaryModal';
-import { formatIndicatorValue } from '@/constants/cbcIndicators';
+import { evaluateIndicatorAlert, formatIndicatorValue } from '@/constants/cbcIndicators';
 import { useAppPalette } from '@/constants/palette';
 import {
+  RECHECK_CATEGORY_LABELS,
+  completeRecheckPlanCycle,
   computeEventDayStats,
   deleteEvent,
   formatDateStr,
+  getAlertRules,
   getLogsForDate,
+  getRecheckPlans,
   listEvents,
   listMedications,
   listReports,
   parseValidDateUtc,
   saveEvent,
+  saveRecheckPlans,
   toggleDoseLog,
 } from '@/db/database';
+import { cancelRecheckReminder, scheduleRecheckReminder } from '@/services/notifications';
 import type {
   HealthEvent,
+  IndicatorAlertRule,
   MedicationLog,
   MedicationPlan,
+  RecheckPlan,
   ReportWithValues,
 } from '@/types/domain';
 
@@ -56,6 +64,8 @@ export default function HomeOverviewScreen() {
   const [medications, setMedications] = useState<MedicationPlan[]>([]);
   const [doseSlots, setDoseSlots] = useState<DoseSlot[]>([]);
   const [events, setEvents] = useState<HealthEvent[]>([]);
+  const [alertRules, setAlertRules] = useState<IndicatorAlertRule[]>([]);
+  const [recheckPlans, setRecheckPlans] = useState<RecheckPlan[]>([]);
   const [summaryOpen, setSummaryOpen] = useState(false);
 
   // Add / Edit Event modal state
@@ -70,15 +80,19 @@ export default function HomeOverviewScreen() {
 
   const loadOverview = useCallback(async () => {
     try {
-      const [repList, medList, logs, eventList] = await Promise.all([
+      const [repList, medList, logs, eventList, rules, plans] = await Promise.all([
         listReports(),
         listMedications(),
         getLogsForDate(todayStr),
         listEvents(),
+        getAlertRules(),
+        getRecheckPlans(),
       ]);
       setReports(repList);
       setMedications(medList);
       setEvents(eventList);
+      setAlertRules(rules);
+      setRecheckPlans(plans);
 
       const logSet = new Set(logs.map((l: MedicationLog) => `${l.planId}_${l.scheduledTime}`));
       const slots: DoseSlot[] = [];
@@ -166,10 +180,49 @@ export default function HomeOverviewScreen() {
     ]);
   };
 
+  const handleCompleteRecheckPlan = async (plan: RecheckPlan) => {
+    await cancelRecheckReminder(plan.notificationId);
+    const updated = completeRecheckPlanCycle(plan, todayStr);
+    let newNotifId: string | null = null;
+    if (updated.enabled && updated.nextDateStr) {
+      newNotifId = await scheduleRecheckReminder({
+        title: updated.title,
+        dateStr: updated.nextDateStr,
+        timeStr: updated.remindTime,
+        advanceDays: updated.advanceDays,
+        note: updated.note,
+      });
+    }
+    const nextList = recheckPlans.map((p) =>
+      p.id === plan.id ? { ...updated, notificationId: newNotifId } : p
+    );
+    await saveRecheckPlans(nextList);
+    setRecheckPlans(nextList);
+  };
+
   const previewStats = computeEventDayStats(eventDate, todayStr);
 
   const latestReport = reports[0];
-  const abnormalValues = latestReport?.values.filter((v) => v.flag !== 'normal') ?? [];
+  const ruleMap = new Map(alertRules.map((r) => [r.code, r]));
+  const evaluatedLatestValues =
+    latestReport?.values.map((val) => ({
+      val,
+      evalResult: evaluateIndicatorAlert(
+        val.value,
+        val.refLow,
+        val.refHigh,
+        ruleMap.get(val.indicatorCode)
+      ),
+    })) ?? [];
+  const attentionValues = evaluatedLatestValues
+    .filter((item) => item.evalResult.isCritical || item.val.flag !== 'normal')
+    .sort((a, b) => Number(b.evalResult.isCritical) - Number(a.evalResult.isCritical));
+  const criticalCount = evaluatedLatestValues.filter((item) => item.evalResult.isCritical).length;
+  const activeRecheckPlans = [...recheckPlans]
+    .filter((p) => p.enabled)
+    .sort((a, b) =>
+      (a.nextDateStr ?? '9999-12-31').localeCompare(b.nextDateStr ?? '9999-12-31')
+    );
   const takenCount = doseSlots.filter((s) => s.taken).length;
 
   const quickActions = [
@@ -239,6 +292,102 @@ export default function HomeOverviewScreen() {
         <Text style={styles.heroSub}>
           支持医院 PDF 自动解析、趋势对比追踪与每日用药打卡提醒
         </Text>
+      </View>
+
+      {/* Multi-item Recheck Schedule */}
+      <View style={styles.sectionHeaderRow}>
+        <Text style={[styles.sectionTitle, { color: palette.text }]}>定期复查计划</Text>
+        <Pressable onPress={() => router.push('/recheck-plans')}>
+          <Text style={[styles.linkText, { color: palette.primary }]}>
+            {activeRecheckPlans.length > 0 ? `管理 (${activeRecheckPlans.length}) →` : '管理计划 →'}
+          </Text>
+        </Pressable>
+      </View>
+
+      <View style={[styles.card, { backgroundColor: palette.card, borderColor: palette.border }]}>
+        {activeRecheckPlans.length === 0 ? (
+          <View style={styles.emptyInline}>
+            <Text style={[styles.emptyInlineText, { color: palette.textSecondary, flex: 1 }]}>
+              可分项目设置血常规、肝肾功、血药浓度、骨穿或门诊等不同周期复查提醒
+            </Text>
+            <Pressable
+              onPress={() => router.push('/recheck-plans')}
+              style={[styles.smallBtn, { backgroundColor: palette.primarySoft }]}>
+              <Text style={[styles.smallBtnText, { color: palette.primaryDark }]}>去设置</Text>
+            </Pressable>
+          </View>
+        ) : (
+          <View style={styles.slotList}>
+            {activeRecheckPlans.slice(0, 3).map((plan) => {
+              const stats = plan.nextDateStr
+                ? computeEventDayStats(plan.nextDateStr, todayStr)
+                : null;
+              const isOverdue = Boolean(stats && !stats.isFuture && !stats.isToday);
+              return (
+                <View
+                  key={plan.id}
+                  style={[
+                    styles.recheckRow,
+                    {
+                      backgroundColor: isOverdue ? palette.highSoft : palette.cardAlt,
+                      borderColor: isOverdue ? palette.high : palette.border,
+                    },
+                  ]}>
+                  <View style={{ flex: 1, gap: 3 }}>
+                    <View style={styles.recheckRowTop}>
+                      <View style={[styles.recheckCatTag, { backgroundColor: palette.primarySoft }]}>
+                        <Text style={{ fontSize: 10, fontWeight: '700', color: palette.primaryDark }}>
+                          {RECHECK_CATEGORY_LABELS[plan.category]}
+                        </Text>
+                      </View>
+                      <Text style={[styles.slotMedName, { color: palette.text }]} numberOfLines={1}>
+                        {plan.title}
+                      </Text>
+                    </View>
+                    <Text style={[styles.slotMeta, { color: palette.textSecondary }]}>
+                      {plan.nextDateStr ?? '未定日期'} ·{' '}
+                      {stats
+                        ? stats.isToday
+                          ? '今天复查'
+                          : isOverdue
+                            ? `逾期 ${stats.days} 天`
+                            : `还有 ${stats.days} 天`
+                        : '--'}
+                      {plan.mode === 'recurring' && plan.intervalDays
+                        ? ` · 每 ${plan.intervalDays} 天`
+                        : ' · 单次'}
+                    </Text>
+                    {plan.note ? (
+                      <Text style={{ fontSize: 11, color: palette.low }} numberOfLines={1}>
+                        注意：{plan.note}
+                      </Text>
+                    ) : null}
+                  </View>
+                  <Pressable
+                    onPress={() => void handleCompleteRecheckPlan(plan)}
+                    style={[
+                      styles.recheckDoneBtn,
+                      { backgroundColor: palette.normalSoft, borderColor: palette.normal },
+                    ]}>
+                    <Ionicons name="checkmark" size={14} color={palette.normal} />
+                    <Text style={{ fontSize: 11, fontWeight: '700', color: palette.normal }}>
+                      {plan.mode === 'recurring' ? '完成顺延' : '完成'}
+                    </Text>
+                  </Pressable>
+                </View>
+              );
+            })}
+            {activeRecheckPlans.length > 3 ? (
+              <Pressable
+                onPress={() => router.push('/recheck-plans')}
+                style={{ alignItems: 'center', paddingTop: 4 }}>
+                <Text style={{ fontSize: 12, fontWeight: '700', color: palette.primary }}>
+                  查看全部 {activeRecheckPlans.length} 项复查计划 →
+                </Text>
+              </Pressable>
+            ) : null}
+          </View>
+        )}
       </View>
 
       {/* Quick Actions */}
@@ -483,7 +632,7 @@ export default function HomeOverviewScreen() {
             <Ionicons name="chevron-forward" size={18} color={palette.textMuted} />
           </View>
 
-          {abnormalValues.length === 0 ? (
+          {attentionValues.length === 0 ? (
             <View style={[styles.allNormalBox, { backgroundColor: palette.normalSoft }]}>
               <Ionicons name="checkmark-circle-outline" size={18} color={palette.normal} />
               <Text style={{ color: palette.normal, fontWeight: '600', fontSize: 13 }}>
@@ -492,24 +641,47 @@ export default function HomeOverviewScreen() {
             </View>
           ) : (
             <View style={styles.abnormalWrap}>
-              <Text style={[styles.abnormalHint, { color: palette.textSecondary }]}>
-                需关注的异常指标（{abnormalValues.length} 项）：
-              </Text>
+              <View style={styles.abnormalHeaderRow}>
+                <Text style={[styles.abnormalHint, { color: palette.textSecondary }]}>
+                  需关注指标（{attentionValues.length} 项）：
+                </Text>
+                {criticalCount > 0 ? (
+                  <View style={styles.criticalPill}>
+                    <Ionicons name="warning-outline" size={12} color="#FFFFFF" />
+                    <Text style={styles.criticalPillText}>触发个人警戒线 {criticalCount} 项</Text>
+                  </View>
+                ) : null}
+              </View>
               <View style={styles.abnormalGrid}>
-                {abnormalValues.slice(0, 4).map((val) => (
+                {attentionValues.slice(0, 4).map(({ val, evalResult }) => (
                   <View
                     key={val.id}
                     style={[
                       styles.abnormalItem,
-                      { backgroundColor: palette.cardAlt, borderColor: palette.border },
+                      {
+                        backgroundColor: evalResult.isCritical
+                          ? 'rgba(220, 38, 38, 0.08)'
+                          : palette.cardAlt,
+                        borderColor: evalResult.isCritical ? '#DC2626' : palette.border,
+                        borderWidth: evalResult.isCritical ? 1.5 : 1,
+                      },
                     ]}>
                     <View style={styles.abnormalItemTop}>
                       <Text style={[styles.abnormalCode, { color: palette.textSecondary }]}>
                         {val.indicatorName}
                       </Text>
-                      <FlagBadge flag={val.flag} compact />
+                      <FlagBadge
+                        flag={val.flag}
+                        critical={evalResult.isCritical}
+                        criticalDirection={evalResult.criticalReason}
+                        compact
+                      />
                     </View>
-                    <Text style={[styles.abnormalVal, { color: palette.text }]}>
+                    <Text
+                      style={[
+                        styles.abnormalVal,
+                        { color: evalResult.isCritical ? '#DC2626' : palette.text },
+                      ]}>
                       {formatIndicatorValue(val.value, val.indicatorCode)}{' '}
                       <Text style={{ fontSize: 11, color: palette.textMuted }}>{val.unit}</Text>
                     </Text>
@@ -755,7 +927,43 @@ const styles = StyleSheet.create({
     borderRadius: 10,
   },
   abnormalWrap: { gap: 8 },
+  abnormalHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    flexWrap: 'wrap',
+  },
   abnormalHint: { fontSize: 12, fontWeight: '600' },
+  criticalPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#DC2626',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 999,
+  },
+  criticalPillText: { color: '#FFFFFF', fontSize: 11, fontWeight: '700' },
+  recheckRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    padding: 11,
+    borderRadius: 12,
+    borderWidth: 1,
+  },
+  recheckRowTop: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  recheckCatTag: { paddingHorizontal: 6, paddingVertical: 2, borderRadius: 5 },
+  recheckDoneBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    paddingHorizontal: 9,
+    paddingVertical: 6,
+    borderRadius: 8,
+    borderWidth: 1,
+  },
   abnormalGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   abnormalItem: {
     width: '48.5%',

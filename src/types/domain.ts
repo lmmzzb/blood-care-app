@@ -96,6 +96,48 @@ export interface HealthEvent {
   createdAt: string;
 }
 
+export interface IndicatorAlertRule {
+  code: string;
+  minCritical: number | null;
+  maxCritical: number | null;
+  enabled: boolean;
+}
+
+export interface RecheckReminderConfig {
+  enabled: boolean;
+  intervalDays: number;
+  nextDateStr: string | null; // YYYY-MM-DD
+  remindTime: string; // HH:mm
+  notificationId: string | null;
+}
+
+export type RecheckCategory =
+  | 'blood_routine'
+  | 'biochemistry'
+  | 'drug_level'
+  | 'infection'
+  | 'bone_marrow'
+  | 'visit'
+  | 'other';
+
+export type RecheckMode = 'recurring' | 'once';
+
+export interface RecheckPlan {
+  id: string;
+  title: string;
+  category: RecheckCategory;
+  mode: RecheckMode;
+  intervalDays: number | null;
+  nextDateStr: string | null; // YYYY-MM-DD
+  remindTime: string; // HH:mm
+  advanceDays: number; // 0 = on the day, 1 = 1 day before, etc.
+  note: string;
+  lastCompletedDateStr: string | null;
+  enabled: boolean;
+  notificationId: string | null;
+  createdAt: string;
+}
+
 export interface BackupPayload {
   version: number;
   exportedAt: string;
@@ -104,4 +146,7 @@ export interface BackupPayload {
   medicationLogs: MedicationLog[];
   events?: HealthEvent[];
   aiSettings?: AISettings;
+  alertRules?: IndicatorAlertRule[];
+  recheckPlans?: RecheckPlan[];
+  recheckReminder?: RecheckReminderConfig;
 }
