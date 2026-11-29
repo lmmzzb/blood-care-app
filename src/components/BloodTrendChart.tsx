@@ -15,25 +15,39 @@ import Svg, {
 import { FlagBadge } from '@/components/FlagBadge';
 import { formatIndicatorValue } from '@/constants/cbcIndicators';
 import { useAppPalette } from '@/constants/palette';
-import type { TrendPoint } from '@/types/domain';
+import { findNearestEventForDate, parseValidDateUtc } from '@/db/database';
+import type { HealthEvent, TrendPoint } from '@/types/domain';
+
+export interface TrendMilestone {
+  id: string;
+  date: string; // YYYY-MM-DD
+  title: string;
+  kind: 'event' | 'medication';
+}
 
 interface BloodTrendChartProps {
   indicatorCode: string;
   indicatorName: string;
   points: TrendPoint[];
+  milestones?: TrendMilestone[];
+  events?: HealthEvent[];
 }
 
 export function BloodTrendChart({
   indicatorCode,
   indicatorName,
   points,
+  milestones = [],
+  events = [],
 }: BloodTrendChartProps) {
   const palette = useAppPalette();
   const [chartWidth, setChartWidth] = useState(320);
   const [selectedIndex, setSelectedIndex] = useState<number>(Math.max(0, points.length - 1));
+  const [selectedMilestoneId, setSelectedMilestoneId] = useState<string | null>(null);
 
   useEffect(() => {
     setSelectedIndex(Math.max(0, points.length - 1));
+    setSelectedMilestoneId(null);
   }, [indicatorCode, points.length]);
 
   const handleLayout = (e: LayoutChangeEvent) => {
@@ -54,10 +68,10 @@ export function BloodTrendChart({
     );
   }
 
-  const height = 230;
+  const height = 236;
   const padLeft = 46;
   const padRight = 22;
-  const padTop = 22;
+  const padTop = 28;
   const padBottom = 38;
   const plotW = Math.max(140, chartWidth - padLeft - padRight);
   const plotH = height - padTop - padBottom;
@@ -112,6 +126,84 @@ export function BloodTrendChart({
   const refTopY = hasRefBand ? getY(latestRefHigh!) : 0;
   const refBottomY = hasRefBand ? getY(latestRefLow!) : 0;
   const selected = points[Math.min(selectedIndex, points.length - 1)];
+  const selectedEventRelation = selected ? findNearestEventForDate(selected.reportDate, events) : null;
+
+  // Map milestone dates onto the chart X-axis using piecewise-linear interpolation between report points
+  const pointUtcs = points.map((p) => parseValidDateUtc(p.reportDate));
+  const firstUtc = pointUtcs[0];
+  const lastUtc = pointUtcs[pointUtcs.length - 1];
+
+  const rawPlotted: Array<{ milestone: TrendMilestone; x: number; isPriorEdge: boolean }> = [];
+  let closestPrior: { milestone: TrendMilestone; utc: number } | null = null;
+  const priorMilestones: TrendMilestone[] = [];
+
+  for (const m of milestones) {
+    const mUtc = parseValidDateUtc(m.date);
+    if (mUtc === null || firstUtc === null || lastUtc === null) continue;
+
+    if (mUtc < firstUtc) {
+      priorMilestones.push(m);
+      if (!closestPrior || mUtc > closestPrior.utc) {
+        closestPrior = { milestone: m, utc: mUtc };
+      }
+      continue;
+    }
+    if (mUtc > lastUtc) continue;
+
+    let mx = getX(0);
+    if (points.length >= 2) {
+      for (let i = 0; i < points.length - 1; i++) {
+        const a = pointUtcs[i];
+        const b = pointUtcs[i + 1];
+        if (a !== null && b !== null && mUtc >= a && mUtc <= b) {
+          const ratio = b > a ? (mUtc - a) / (b - a) : 0;
+          mx = getX(i) + ratio * (getX(i + 1) - getX(i));
+          break;
+        }
+      }
+    }
+    rawPlotted.push({ milestone: m, x: mx, isPriorEdge: false });
+  }
+
+  if (closestPrior && rawPlotted.every((pm) => pm.x > padLeft + 16)) {
+    const samePriorDate = priorMilestones.filter((m) => m.date === closestPrior!.milestone.date);
+    for (const pm of samePriorDate) {
+      rawPlotted.unshift({
+        milestone: pm,
+        x: padLeft + 4,
+        isPriorEdge: true,
+      });
+    }
+  }
+
+  // Group milestones sharing the same/nearby X coordinate so labels never overlap and taps show all of them
+  rawPlotted.sort((a, b) => a.x - b.x);
+  const groupedMilestones: Array<{
+    groupId: string;
+    x: number;
+    isPriorEdge: boolean;
+    items: TrendMilestone[];
+  }> = [];
+
+  for (const entry of rawPlotted) {
+    const existing = groupedMilestones.find((g) => Math.abs(g.x - entry.x) < 18);
+    if (existing) {
+      if (!existing.items.some((item) => item.id === entry.milestone.id)) {
+        existing.items.push(entry.milestone);
+        existing.groupId = existing.items.map((item) => item.id).join('|');
+      }
+    } else {
+      groupedMilestones.push({
+        groupId: entry.milestone.id,
+        x: entry.x,
+        isPriorEdge: entry.isPriorEdge,
+        items: [entry.milestone],
+      });
+    }
+  }
+
+  const activeGroup =
+    groupedMilestones.find((g) => g.groupId === selectedMilestoneId) ?? null;
 
   return (
     <View
@@ -200,6 +292,80 @@ export function BloodTrendChart({
           </G>
         )}
 
+        {/* Event & medication milestone vertical markers (grouped by X position) */}
+        {groupedMilestones.map((group, gIdx) => {
+          const hasEvent = group.items.some((m) => m.kind === 'event');
+          const allMedication = group.items.every((m) => m.kind === 'medication');
+          const mColor = hasEvent ? '#7C3AED' : palette.info;
+          const isActive = selectedMilestoneId === group.groupId;
+
+          let shortLabel = '';
+          if (group.items.length === 1) {
+            const t = group.items[0].title;
+            shortLabel = t.length > 5 ? `${t.slice(0, 5)}…` : t;
+          } else if (allMedication) {
+            shortLabel = `${group.items.length}项用药`;
+          } else if (group.items.every((m) => m.kind === 'event')) {
+            shortLabel = `${group.items.length}个事件`;
+          } else {
+            shortLabel = `${group.items.length}个节点`;
+          }
+
+          const nearLeft = group.x < padLeft + 38;
+          const nearRight = group.x > padLeft + plotW - 38;
+          const textAnchor = nearLeft ? 'start' : nearRight ? 'end' : 'middle';
+          const textX = nearLeft
+            ? Math.max(padLeft + 2, group.x - 4)
+            : nearRight
+              ? Math.min(padLeft + plotW - 2, group.x + 4)
+              : group.x;
+          const prevGroup = gIdx > 0 ? groupedMilestones[gIdx - 1] : null;
+          const labelY = prevGroup && group.x - prevGroup.x < 68 && gIdx % 2 === 1 ? padTop - 17 : padTop - 7;
+
+          return (
+            <G key={group.groupId}>
+              <Line
+                x1={group.x}
+                y1={padTop + 6}
+                x2={group.x}
+                y2={padTop + plotH}
+                stroke={mColor}
+                strokeWidth={isActive ? 2 : 1.2}
+                strokeDasharray="3,3"
+                opacity={isActive ? 0.95 : 0.7}
+              />
+              <Circle
+                cx={group.x}
+                cy={padTop + 5}
+                r={group.items.length > 1 ? 7 : isActive ? 5 : 4}
+                fill={mColor}
+                stroke={palette.card}
+                strokeWidth={1.5}
+              />
+              {group.items.length > 1 && (
+                <SvgText
+                  x={group.x}
+                  y={padTop + 8}
+                  fontSize={8}
+                  fontWeight="800"
+                  fill="#FFFFFF"
+                  textAnchor="middle">
+                  {group.items.length}
+                </SvgText>
+              )}
+              <SvgText
+                x={textX}
+                y={labelY}
+                fontSize={9}
+                fontWeight={isActive ? '700' : '600'}
+                fill={mColor}
+                textAnchor={textAnchor}>
+                {group.isPriorEdge ? `←${shortLabel}` : shortLabel}
+              </SvgText>
+            </G>
+          );
+        })}
+
         {/* Area & line */}
         {areaPath ? <Path d={areaPath} fill="url(#trendAreaGrad)" /> : null}
         {points.length > 1 && (
@@ -271,6 +437,23 @@ export function BloodTrendChart({
             }}
           />
         ))}
+        {groupedMilestones.map((group) => (
+          <Pressable
+            key={`mhit_${group.groupId}`}
+            onPress={() =>
+              setSelectedMilestoneId((prev) => (prev === group.groupId ? null : group.groupId))
+            }
+            accessibilityLabel={`查看节点 ${group.items.map((m) => m.title).join('、')}`}
+            style={{
+              position: 'absolute',
+              left: group.x - 18,
+              top: 0,
+              width: 36,
+              height: 36,
+              borderRadius: 18,
+            }}
+          />
+        ))}
       </View>
 
       {/* Selected point details bar */}
@@ -284,6 +467,11 @@ export function BloodTrendChart({
             <Text style={[styles.selectedDate, { color: palette.textSecondary }]}>
               {selected.reportDate} · {selected.hospitalName}
             </Text>
+            {selectedEventRelation ? (
+              <Text style={[styles.selectedRelation, { color: '#7C3AED' }]}>
+                {selectedEventRelation.label}
+              </Text>
+            ) : null}
             <Text style={[styles.selectedValue, { color: palette.text }]}>
               {formatIndicatorValue(selected.value, indicatorCode)}{' '}
               <Text style={[styles.selectedUnit, { color: palette.textSecondary }]}>
@@ -292,6 +480,35 @@ export function BloodTrendChart({
             </Text>
           </View>
           <FlagBadge flag={selected.flag} />
+        </View>
+      )}
+
+      {/* Selected milestone details bar (renders all items at this date) */}
+      {activeGroup && (
+        <View
+          style={[
+            styles.milestoneBar,
+            {
+              backgroundColor: activeGroup.items.some((m) => m.kind === 'event')
+                ? 'rgba(124, 58, 237, 0.08)'
+                : palette.infoSoft,
+              borderColor: activeGroup.items.some((m) => m.kind === 'event')
+                ? '#7C3AED'
+                : palette.info,
+              gap: 4,
+            },
+          ]}>
+          {activeGroup.items.map((item) => (
+            <Text
+              key={item.id}
+              style={{
+                fontSize: 12,
+                fontWeight: '700',
+                color: item.kind === 'event' ? '#7C3AED' : palette.info,
+              }}>
+              {item.kind === 'event' ? '事件节点' : '开始用药'} · {item.date} · {item.title}
+            </Text>
+          ))}
         </View>
       )}
     </View>
@@ -371,6 +588,10 @@ const styles = StyleSheet.create({
   selectedDate: {
     fontSize: 12,
   },
+  selectedRelation: {
+    fontSize: 11,
+    fontWeight: '600',
+  },
   selectedValue: {
     fontSize: 18,
     fontWeight: '700',
@@ -378,5 +599,13 @@ const styles = StyleSheet.create({
   selectedUnit: {
     fontSize: 13,
     fontWeight: '400',
+  },
+  milestoneBar: {
+    marginHorizontal: 14,
+    marginTop: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 10,
+    borderWidth: 1,
   },
 });

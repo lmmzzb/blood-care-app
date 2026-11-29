@@ -20,8 +20,19 @@ import {
   getIndicatorDef,
 } from '@/constants/cbcIndicators';
 import { useAppPalette } from '@/constants/palette';
-import { deleteReport, getReportById } from '@/db/database';
-import type { IndicatorCategory, ReportValue, ReportWithValues } from '@/types/domain';
+import {
+  computeEventDayStats,
+  deleteReport,
+  findNearestEventForDate,
+  getReportById,
+  listEvents,
+} from '@/db/database';
+import type {
+  HealthEvent,
+  IndicatorCategory,
+  ReportValue,
+  ReportWithValues,
+} from '@/types/domain';
 
 const CATEGORY_ORDER: IndicatorCategory[] = ['wbc', 'rbc', 'plt', 'inflammation'];
 
@@ -30,13 +41,24 @@ export default function ReportDetailScreen() {
   const router = useRouter();
   const { id } = useLocalSearchParams<{ id: string }>();
   const [report, setReport] = useState<ReportWithValues | null>(null);
+  const [events, setEvents] = useState<HealthEvent[]>([]);
+  const [selectedEventId, setSelectedEventId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
   const loadReport = useCallback(async () => {
     if (!id) return;
     setLoading(true);
-    const data = await getReportById(id);
+    const [data, eventList] = await Promise.all([getReportById(id), listEvents()]);
     setReport(data);
+    setEvents(eventList);
+    if (data && eventList.length > 0) {
+      const nearest = findNearestEventForDate(data.reportDate, eventList);
+      setSelectedEventId((prev) =>
+        prev && eventList.some((e) => e.id === prev) ? prev : nearest?.event.id ?? eventList[0].id
+      );
+    } else {
+      setSelectedEventId(null);
+    }
     setLoading(false);
   }, [id]);
 
@@ -95,6 +117,18 @@ export default function ReportDetailScreen() {
   }
 
   const abnormalCount = report.values.filter((v) => v.flag !== 'normal').length;
+  const activeEvent = events.find((e) => e.id === selectedEventId) ?? events[0] ?? null;
+  const activeEventStats = activeEvent
+    ? computeEventDayStats(activeEvent.eventDate, report.reportDate)
+    : null;
+  const activeEventLabel =
+    activeEvent && activeEventStats
+      ? activeEventStats.isToday
+        ? `「${activeEvent.title}」当天`
+        : activeEventStats.isFuture
+          ? `距「${activeEvent.title}」还有 ${activeEventStats.days} 天`
+          : `距「${activeEvent.title}」第 ${activeEventStats.days} 天`
+      : null;
 
   return (
     <ScrollView
@@ -158,7 +192,49 @@ export default function ReportDetailScreen() {
               {abnormalCount > 0 ? `异常 ${abnormalCount} 项` : '全部正常'}
             </Text>
           </View>
+          {activeEventLabel ? (
+            <View style={[styles.summaryPill, { backgroundColor: 'rgba(124, 58, 237, 0.1)' }]}>
+              <Text style={{ color: '#7C3AED', fontSize: 12, fontWeight: '700' }}>
+                {activeEventLabel}
+              </Text>
+            </View>
+          ) : null}
         </View>
+
+        {events.length > 1 && (
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.eventSwitchRow}>
+            <Text style={{ fontSize: 11, color: palette.textMuted, alignSelf: 'center' }}>
+              关联事件：
+            </Text>
+            {events.map((ev) => {
+              const selected = ev.id === activeEvent?.id;
+              return (
+                <Pressable
+                  key={ev.id}
+                  onPress={() => setSelectedEventId(ev.id)}
+                  style={[
+                    styles.eventSwitchChip,
+                    {
+                      backgroundColor: selected ? 'rgba(124, 58, 237, 0.12)' : palette.cardAlt,
+                      borderColor: selected ? '#7C3AED' : palette.border,
+                    },
+                  ]}>
+                  <Text
+                    style={{
+                      fontSize: 11,
+                      fontWeight: '600',
+                      color: selected ? '#7C3AED' : palette.textSecondary,
+                    }}>
+                    {ev.title}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+        )}
       </View>
 
       {/* Categorized Indicators */}
@@ -237,8 +313,15 @@ const styles = StyleSheet.create({
   },
   metaInfo: { fontSize: 12 },
   metaNote: { fontSize: 13 },
-  summaryRow: { flexDirection: 'row', gap: 8, marginTop: 4 },
+  summaryRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 4 },
   summaryPill: { paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999 },
+  eventSwitchRow: { flexDirection: 'row', gap: 6, marginTop: 4 },
+  eventSwitchChip: {
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
   groupCard: { borderRadius: 16, borderWidth: 1, padding: 14, gap: 4 },
   groupTitle: { fontSize: 15, fontWeight: '800', marginBottom: 6 },
   row: {

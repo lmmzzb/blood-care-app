@@ -9,7 +9,7 @@ import {
   View,
 } from 'react-native';
 
-import { BloodTrendChart } from '@/components/BloodTrendChart';
+import { BloodTrendChart, type TrendMilestone } from '@/components/BloodTrendChart';
 import { FlagBadge } from '@/components/FlagBadge';
 import {
   CBC_INDICATORS,
@@ -18,8 +18,14 @@ import {
   getIndicatorDef,
 } from '@/constants/cbcIndicators';
 import { useAppPalette } from '@/constants/palette';
-import { getIndicatorTrend, listReports } from '@/db/database';
-import type { TrendPoint } from '@/types/domain';
+import {
+  findNearestEventForDate,
+  getIndicatorTrend,
+  listEvents,
+  listMedications,
+  listReports,
+} from '@/db/database';
+import type { HealthEvent, MedicationPlan, TrendPoint } from '@/types/domain';
 
 export default function TrendsScreen() {
   const palette = useAppPalette();
@@ -28,6 +34,9 @@ export default function TrendsScreen() {
   const [selectedCode, setSelectedCode] = useState<string>(routeCode || 'WBC');
   const [points, setPoints] = useState<TrendPoint[]>([]);
   const [recordedCodes, setRecordedCodes] = useState<string[]>(KEY_TREND_CODES);
+  const [events, setEvents] = useState<HealthEvent[]>([]);
+  const [medications, setMedications] = useState<MedicationPlan[]>([]);
+  const [showMilestones, setShowMilestones] = useState(true);
 
   useEffect(() => {
     if (routeCode && getIndicatorDef(routeCode)) {
@@ -36,9 +45,11 @@ export default function TrendsScreen() {
   }, [routeCode]);
 
   const loadData = useCallback(async () => {
-    const [reports, trendPoints] = await Promise.all([
+    const [reports, trendPoints, eventList, medList] = await Promise.all([
       listReports(),
       getIndicatorTrend(selectedCode),
+      listEvents(),
+      listMedications(),
     ]);
     const present = new Set<string>(KEY_TREND_CODES);
     for (const rep of reports) {
@@ -49,6 +60,8 @@ export default function TrendsScreen() {
     const ordered = CBC_INDICATORS.map((d) => d.code).filter((c) => present.has(c));
     setRecordedCodes(ordered.length > 0 ? ordered : KEY_TREND_CODES);
     setPoints(trendPoints);
+    setEvents(eventList);
+    setMedications(medList);
   }, [selectedCode]);
 
   useFocusEffect(
@@ -69,6 +82,22 @@ export default function TrendsScreen() {
     const diff = prev ? latest.value - prev.value : null;
     return { latest, min, max, diff };
   }, [points]);
+
+  const milestones = useMemo<TrendMilestone[]>(() => {
+    const items: TrendMilestone[] = [];
+    for (const ev of events) {
+      items.push({ id: `evt_${ev.id}`, date: ev.eventDate, title: ev.title, kind: 'event' });
+    }
+    for (const med of medications) {
+      items.push({
+        id: `med_${med.id}`,
+        date: med.startDate,
+        title: med.name.replace(/（示例）$/, ''),
+        kind: 'medication',
+      });
+    }
+    return items;
+  }, [events, medications]);
 
   return (
     <ScrollView
@@ -113,11 +142,41 @@ export default function TrendsScreen() {
         })}
       </ScrollView>
 
+      {milestones.length > 0 && (
+        <View style={styles.milestoneToggleRow}>
+          <Pressable
+            onPress={() => setShowMilestones((prev) => !prev)}
+            style={[
+              styles.milestoneToggleChip,
+              {
+                backgroundColor: showMilestones ? 'rgba(124, 58, 237, 0.1)' : palette.card,
+                borderColor: showMilestones ? '#7C3AED' : palette.border,
+              },
+            ]}>
+            <Ionicons
+              name={showMilestones ? 'flag' : 'flag-outline'}
+              size={14}
+              color={showMilestones ? '#7C3AED' : palette.textSecondary}
+            />
+            <Text
+              style={{
+                fontSize: 12,
+                fontWeight: '600',
+                color: showMilestones ? '#7C3AED' : palette.textSecondary,
+              }}>
+              {showMilestones ? '已叠加事件/用药节点（点击节点查看详情）' : '显示事件/用药节点'}
+            </Text>
+          </Pressable>
+        </View>
+      )}
+
       {/* Main Chart */}
       <BloodTrendChart
         indicatorCode={selectedCode}
         indicatorName={indicatorDef.nameCn}
         points={points}
+        milestones={showMilestones ? milestones : []}
+        events={events}
       />
 
       {/* Summary Stats */}
@@ -194,26 +253,32 @@ export default function TrendsScreen() {
       {points.length > 0 && (
         <View style={[styles.historyCard, { backgroundColor: palette.card, borderColor: palette.border }]}>
           <Text style={[styles.historyTitle, { color: palette.text }]}>历史检测记录</Text>
-          {[...points].reverse().map((pt, idx) => (
-            <Pressable
-              key={`${pt.reportId}_${idx}`}
-              onPress={() => router.push(`/report/${pt.reportId}`)}
-              style={[
-                styles.historyRow,
-                idx > 0 && { borderTopWidth: 1, borderTopColor: palette.border },
-              ]}>
-              <View style={{ flex: 1 }}>
-                <Text style={[styles.historyDate, { color: palette.text }]}>{pt.reportDate}</Text>
-                <Text style={[styles.historyHosp, { color: palette.textMuted }]}>
-                  {pt.hospitalName}
+          {[...points].reverse().map((pt, idx) => {
+            const relation = findNearestEventForDate(pt.reportDate, events);
+            return (
+              <Pressable
+                key={`${pt.reportId}_${idx}`}
+                onPress={() => router.push(`/report/${pt.reportId}`)}
+                style={[
+                  styles.historyRow,
+                  idx > 0 && { borderTopWidth: 1, borderTopColor: palette.border },
+                ]}>
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.historyDate, { color: palette.text }]}>{pt.reportDate}</Text>
+                  <Text style={[styles.historyHosp, { color: palette.textMuted }]}>
+                    {pt.hospitalName}
+                  </Text>
+                  {relation ? (
+                    <Text style={styles.historyRel}>{relation.label}</Text>
+                  ) : null}
+                </View>
+                <Text style={[styles.historyVal, { color: palette.text }]}>
+                  {formatIndicatorValue(pt.value, selectedCode)} {pt.unit}
                 </Text>
-              </View>
-              <Text style={[styles.historyVal, { color: palette.text }]}>
-                {formatIndicatorValue(pt.value, selectedCode)} {pt.unit}
-              </Text>
-              <FlagBadge flag={pt.flag} compact />
-            </Pressable>
-          ))}
+                <FlagBadge flag={pt.flag} compact />
+              </Pressable>
+            );
+          })}
         </View>
       )}
     </ScrollView>
@@ -270,5 +335,16 @@ const styles = StyleSheet.create({
   },
   historyDate: { fontSize: 13, fontWeight: '700' },
   historyHosp: { fontSize: 12, marginTop: 2 },
+  historyRel: { fontSize: 11, fontWeight: '600', color: '#7C3AED', marginTop: 2 },
   historyVal: { fontSize: 14, fontWeight: '700' },
+  milestoneToggleRow: { flexDirection: 'row' },
+  milestoneToggleChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
 });

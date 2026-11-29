@@ -48,6 +48,12 @@ export default function RootLayout() {
           }}
         />
         <Stack.Screen
+          name="compare-reports"
+          options={{
+            title: '多期报告横向对比',
+          }}
+        />
+        <Stack.Screen
           name="settings"
           options={{
             title: '设置与数据备份',

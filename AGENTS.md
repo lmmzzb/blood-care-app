@@ -39,12 +39,14 @@ src/
 │   │   ├── trends.tsx            # 趋势分析：指标切换条、SVG 趋势图、统计卡片（最新/最高/最低/变化）、临床说明、历史列表
 │   │   └── medications.tsx       # 用药与打卡：今日打卡 vs 用药计划管理（增删改、启停开关、多时段本地提醒）
 │   ├── import-report.tsx         # 导入/编辑报告（modal）：支持 mode=pdf|image|text|manual 及 editId 编辑已有报告
+│   ├── compare-reports.tsx       # 多期报告横向对比矩阵：固定左侧指标列，横向滚动多期数值与较前次差值
 │   ├── report/[id].tsx           # 报告详情：按白细胞/红细胞/血小板/炎性指标分组展示，点击指标跳对应趋势页，支持编辑与删除
 │   └── settings.tsx              # 设置与备份：OpenAI 兼容接口配置（含预设）、JSON 导出/恢复、重装示例数据、清空数据
 ├── components/
-│   ├── BloodTrendChart.tsx       # 纯 SVG 趋势折线图：含参考范围绿色背景带、异常点着色、点击交互选中数据点
+│   ├── BloodTrendChart.tsx       # 纯 SVG 趋势折线图：含参考范围绿色背景带、事件/用药节点叠加、点击交互选中数据点
 │   ├── FlagBadge.tsx             # 指标异常徽标（normal / high ↑ / low ↓）
-│   └── MedicalDisclaimer.tsx     # 医疗免责声明卡片
+│   ├── MedicalDisclaimer.tsx     # 医疗免责声明卡片
+│   └── VisitSummaryModal.tsx     # 一键复诊摘要预览、编辑、复制（expo-clipboard）与系统分享弹窗
 ├── constants/
 │   ├── cbcIndicators.ts          # 26 项内置血常规与炎性指标定义、别名索引、computeFlag、matchIndicatorByName
 │   └── palette.ts                # 浅色/深色主题色板（AppPalette / useAppPalette）
@@ -59,7 +61,8 @@ src/
 │   ├── pdfWebRenderer.web.ts     # Web 端兜底（pdfjs-dist）：提取加密/特殊字体文本，或将扫描/转曲页面渲染为 JPEG 供视觉 AI 识别
 │   ├── pdfParser.ts              # 化验单本地规则解析、OpenAI 兼容文本/视觉解析与多级降级链路
 │   ├── notifications.ts          # expo-notifications 每日定时提醒封装（Android channel: medication-reminders）
-│   └── backup.ts                 # JSON 备份导出（原生写入缓存后调用系统分享；Web 触发 Blob 下载）
+│   ├── backup.ts                 # JSON 备份导出（原生写入缓存后调用系统分享；Web 触发 Blob 下载）
+│   └── visitSummary.ts           # 多期报告横向对比矩阵计算与一键复诊摘要纯文本生成
 └── types/
     └── domain.ts                 # 全部核心 TS 类型定义
 ```

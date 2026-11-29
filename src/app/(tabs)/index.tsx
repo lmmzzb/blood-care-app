@@ -17,6 +17,7 @@ import {
 
 import { FlagBadge } from '@/components/FlagBadge';
 import { MedicalDisclaimer } from '@/components/MedicalDisclaimer';
+import { VisitSummaryModal } from '@/components/VisitSummaryModal';
 import { formatIndicatorValue } from '@/constants/cbcIndicators';
 import { useAppPalette } from '@/constants/palette';
 import {
@@ -52,8 +53,10 @@ export default function HomeOverviewScreen() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [reports, setReports] = useState<ReportWithValues[]>([]);
+  const [medications, setMedications] = useState<MedicationPlan[]>([]);
   const [doseSlots, setDoseSlots] = useState<DoseSlot[]>([]);
   const [events, setEvents] = useState<HealthEvent[]>([]);
+  const [summaryOpen, setSummaryOpen] = useState(false);
 
   // Add / Edit Event modal state
   const [eventModalVisible, setEventModalVisible] = useState(false);
@@ -74,6 +77,7 @@ export default function HomeOverviewScreen() {
         listEvents(),
       ]);
       setReports(repList);
+      setMedications(medList);
       setEvents(eventList);
 
       const logSet = new Set(logs.map((l: MedicationLog) => `${l.planId}_${l.scheduledTime}`));
@@ -445,6 +449,24 @@ export default function HomeOverviewScreen() {
         </Pressable>
       </View>
 
+      <View style={styles.visitToolsRow}>
+        <Pressable
+          onPress={() => router.push('/compare-reports')}
+          style={[styles.visitToolBtn, { backgroundColor: palette.card, borderColor: palette.border }]}>
+          <Ionicons name="git-compare-outline" size={16} color={palette.primary} />
+          <Text style={[styles.visitToolText, { color: palette.text }]}>多期报告对比</Text>
+        </Pressable>
+        <Pressable
+          onPress={() => setSummaryOpen(true)}
+          style={[
+            styles.visitToolBtn,
+            { backgroundColor: palette.primarySurface, borderColor: palette.primary },
+          ]}>
+          <Ionicons name="document-text-outline" size={16} color={palette.primaryDark} />
+          <Text style={[styles.visitToolText, { color: palette.primaryDark }]}>一键问诊摘要</Text>
+        </Pressable>
+      </View>
+
       {latestReport ? (
         <Pressable
           onPress={() => router.push(`/report/${latestReport.id}`)}
@@ -506,6 +528,14 @@ export default function HomeOverviewScreen() {
       )}
 
       <MedicalDisclaimer />
+
+      <VisitSummaryModal
+        visible={summaryOpen}
+        onClose={() => setSummaryOpen(false)}
+        reports={reports}
+        medications={medications}
+        events={events}
+      />
 
       {/* Add / Edit Event Modal */}
       <Modal visible={eventModalVisible} animationType="slide" transparent>
@@ -831,4 +861,19 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     alignItems: 'center',
   },
+  visitToolsRow: {
+    flexDirection: 'row',
+    gap: 10,
+  },
+  visitToolBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 10,
+    borderRadius: 12,
+    borderWidth: 1,
+  },
+  visitToolText: { fontSize: 13, fontWeight: '700' },
 });

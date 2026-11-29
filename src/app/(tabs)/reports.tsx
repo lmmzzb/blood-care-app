@@ -11,10 +11,16 @@ import {
 } from 'react-native';
 
 import { FlagBadge } from '@/components/FlagBadge';
+import { VisitSummaryModal } from '@/components/VisitSummaryModal';
 import { formatIndicatorValue } from '@/constants/cbcIndicators';
 import { useAppPalette } from '@/constants/palette';
-import { listReports } from '@/db/database';
-import type { ReportSourceType, ReportWithValues } from '@/types/domain';
+import { findNearestEventForDate, listEvents, listMedications, listReports } from '@/db/database';
+import type {
+  HealthEvent,
+  MedicationPlan,
+  ReportSourceType,
+  ReportWithValues,
+} from '@/types/domain';
 
 const SOURCE_LABELS: Record<ReportSourceType, string> = {
   pdf: 'PDF 导入',
@@ -28,12 +34,21 @@ export default function ReportsScreen() {
   const palette = useAppPalette();
   const router = useRouter();
   const [reports, setReports] = useState<ReportWithValues[]>([]);
+  const [medications, setMedications] = useState<MedicationPlan[]>([]);
+  const [events, setEvents] = useState<HealthEvent[]>([]);
   const [query, setQuery] = useState('');
   const [onlyAbnormal, setOnlyAbnormal] = useState(false);
+  const [summaryOpen, setSummaryOpen] = useState(false);
 
   const loadReports = useCallback(async () => {
-    const data = await listReports();
+    const [data, medList, eventList] = await Promise.all([
+      listReports(),
+      listMedications(),
+      listEvents(),
+    ]);
     setReports(data);
+    setMedications(medList);
+    setEvents(eventList);
   }, []);
 
   useFocusEffect(
@@ -96,16 +111,32 @@ export default function ReportsScreen() {
                 fontWeight: '600',
                 color: onlyAbnormal ? palette.high : palette.textSecondary,
               }}>
-              仅看含异常指标
+              仅看异常
             </Text>
           </Pressable>
 
-          <Pressable
-            onPress={() => router.push({ pathname: '/import-report', params: { mode: 'pdf' } })}
-            style={[styles.addBtn, { backgroundColor: palette.primary }]}>
-            <Ionicons name="add" size={18} color="#FFFFFF" />
-            <Text style={styles.addBtnText}>导入/新建报告</Text>
-          </Pressable>
+          <View style={styles.toolbarActions}>
+            <Pressable
+              onPress={() => router.push('/compare-reports')}
+              style={[styles.secondaryBtn, { backgroundColor: palette.card, borderColor: palette.border }]}>
+              <Ionicons name="git-compare-outline" size={15} color={palette.primary} />
+              <Text style={{ fontSize: 12, fontWeight: '700', color: palette.text }}>多期对比</Text>
+            </Pressable>
+
+            <Pressable
+              onPress={() => setSummaryOpen(true)}
+              style={[styles.secondaryBtn, { backgroundColor: palette.primarySurface, borderColor: palette.primary }]}>
+              <Ionicons name="clipboard-outline" size={15} color={palette.primaryDark} />
+              <Text style={{ fontSize: 12, fontWeight: '700', color: palette.primaryDark }}>问诊摘要</Text>
+            </Pressable>
+
+            <Pressable
+              onPress={() => router.push({ pathname: '/import-report', params: { mode: 'pdf' } })}
+              style={[styles.addBtn, { backgroundColor: palette.primary }]}>
+              <Ionicons name="add" size={16} color="#FFFFFF" />
+              <Text style={styles.addBtnText}>导入</Text>
+            </Pressable>
+          </View>
         </View>
       </View>
 
@@ -124,6 +155,7 @@ export default function ReportsScreen() {
         }
         renderItem={({ item }) => {
           const abnormals = item.values.filter((v) => v.flag !== 'normal');
+          const eventRel = findNearestEventForDate(item.reportDate, events);
           return (
             <Pressable
               onPress={() => router.push(`/report/${item.id}`)}
@@ -150,6 +182,13 @@ export default function ReportsScreen() {
                   </Text>
                 </View>
               </View>
+
+              {eventRel ? (
+                <View style={styles.eventRelRow}>
+                  <Ionicons name="calendar-outline" size={13} color="#7C3AED" />
+                  <Text style={styles.eventRelText}>{eventRel.label}</Text>
+                </View>
+              ) : null}
 
               {item.patientNote ? (
                 <Text style={[styles.noteText, { color: palette.textSecondary }]} numberOfLines={2}>
@@ -198,6 +237,14 @@ export default function ReportsScreen() {
           );
         }}
       />
+
+      <VisitSummaryModal
+        visible={summaryOpen}
+        onClose={() => setSummaryOpen(false)}
+        reports={reports}
+        medications={medications}
+        events={events}
+      />
     </View>
   );
 }
@@ -230,12 +277,22 @@ const styles = StyleSheet.create({
   addBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 14,
-    paddingVertical: 8,
+    gap: 3,
+    paddingHorizontal: 11,
+    paddingVertical: 7,
     borderRadius: 999,
   },
-  addBtnText: { color: '#FFFFFF', fontSize: 13, fontWeight: '700' },
+  toolbarActions: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  secondaryBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  addBtnText: { color: '#FFFFFF', fontSize: 12, fontWeight: '700' },
   listContent: { padding: 16, paddingTop: 6, gap: 12, paddingBottom: 32 },
   emptyBox: {
     padding: 32,
@@ -258,6 +315,8 @@ const styles = StyleSheet.create({
   hospText: { fontSize: 16, fontWeight: '700', marginTop: 2 },
   sourceTag: { paddingHorizontal: 8, paddingVertical: 4, borderRadius: 8 },
   sourceTagText: { fontSize: 11, fontWeight: '600' },
+  eventRelRow: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  eventRelText: { fontSize: 12, fontWeight: '600', color: '#7C3AED' },
   noteText: { fontSize: 13 },
   cardFooter: {
     flexDirection: 'row',

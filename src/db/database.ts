@@ -5,9 +5,11 @@ export {
   DEFAULT_AI_SETTINGS,
   computeEventDayStats,
   createId,
+  findNearestEventForDate,
   formatDateStr,
   parseValidDateUtc,
 } from '@/db/shared';
+export type { EventRelationSummary } from '@/db/shared';
 
 export const initDatabase = storageDriver.initDatabase;
 export const seedDemoData = storageDriver.seedDemoData;

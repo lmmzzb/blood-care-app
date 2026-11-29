@@ -79,6 +79,67 @@ export function computeEventDayStats(
   return { days: absDays, isFuture, isToday, summaryText, approxText };
 }
 
+export interface EventRelationSummary {
+  event: HealthEvent;
+  days: number;
+  isFuture: boolean;
+  isToday: boolean;
+  label: string;
+}
+
+/**
+ * Pick the most relevant HealthEvent for a given report date:
+ * prefers the closest event on or before `targetDateStr`; if none exist prior, falls back to the closest future event.
+ */
+export function findNearestEventForDate(
+  targetDateStr: string,
+  events: HealthEvent[]
+): EventRelationSummary | null {
+  const targetUtc = parseValidDateUtc(targetDateStr);
+  if (targetUtc === null || events.length === 0) return null;
+
+  let bestPrior: { ev: HealthEvent; diff: number } | null = null;
+  let bestFuture: { ev: HealthEvent; diff: number } | null = null;
+
+  for (const ev of events) {
+    const evUtc = parseValidDateUtc(ev.eventDate);
+    if (evUtc === null) continue;
+    const diff = Math.round((targetUtc - evUtc) / 86400000);
+    if (diff >= 0) {
+      if (!bestPrior || diff < bestPrior.diff) {
+        bestPrior = { ev, diff };
+      }
+    } else {
+      const absDiff = Math.abs(diff);
+      if (!bestFuture || absDiff < bestFuture.diff) {
+        bestFuture = { ev, diff: absDiff };
+      }
+    }
+  }
+
+  const chosen = bestPrior
+    ? { ev: bestPrior.ev, days: bestPrior.diff, isFuture: false }
+    : bestFuture
+      ? { ev: bestFuture.ev, days: bestFuture.diff, isFuture: true }
+      : null;
+  if (!chosen) return null;
+
+  const isToday = chosen.days === 0;
+  const label = isToday
+    ? `「${chosen.ev.title}」当天`
+    : chosen.isFuture
+      ? `距「${chosen.ev.title}」还有 ${chosen.days} 天`
+      : `距「${chosen.ev.title}」第 ${chosen.days} 天`;
+
+  return {
+    event: chosen.ev,
+    days: chosen.days,
+    isFuture: chosen.isFuture,
+    isToday,
+    label,
+  };
+}
+
 export function normalizeReportForSave(
   input: Omit<ReportRecord, 'id' | 'createdAt'> & { id?: string; createdAt?: string },
   values: ReportValueInput[]

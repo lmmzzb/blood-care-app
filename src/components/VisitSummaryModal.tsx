@@ -1,0 +1,211 @@
+import { Ionicons } from '@expo/vector-icons';
+import * as Clipboard from 'expo-clipboard';
+import React, { useEffect, useState } from 'react';
+import {
+  KeyboardAvoidingView,
+  Modal,
+  Platform,
+  Pressable,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+  Share,
+} from 'react-native';
+
+import { useAppPalette } from '@/constants/palette';
+import { buildVisitSummaryText } from '@/services/visitSummary';
+import type { HealthEvent, MedicationPlan, ReportWithValues } from '@/types/domain';
+
+interface VisitSummaryModalProps {
+  visible: boolean;
+  onClose: () => void;
+  reports: ReportWithValues[];
+  medications: MedicationPlan[];
+  events: HealthEvent[];
+}
+
+export function VisitSummaryModal({
+  visible,
+  onClose,
+  reports,
+  medications,
+  events,
+}: VisitSummaryModalProps) {
+  const palette = useAppPalette();
+  const [summaryText, setSummaryText] = useState('');
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    if (visible) {
+      setSummaryText(buildVisitSummaryText({ reports, medications, events }));
+      setCopied(false);
+    }
+  }, [visible, reports, medications, events]);
+
+  const handleCopy = async () => {
+    await Clipboard.setStringAsync(summaryText);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2200);
+  };
+
+  const handleShare = async () => {
+    await Share.share({
+      message: summaryText,
+      title: '血常规复诊摘要',
+    }).catch(() => undefined);
+  };
+
+  return (
+    <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
+      <KeyboardAvoidingView
+        style={styles.overlay}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+        <Pressable style={styles.backdrop} onPress={onClose} />
+        <View style={[styles.card, { backgroundColor: palette.card }]}>
+          <View style={styles.header}>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.title, { color: palette.text }]}>一键复诊摘要</Text>
+              <Text style={[styles.sub, { color: palette.textSecondary }]}>
+                已汇总近 3 次血常规变化、在服药物与重要事件天数，可编辑后直接发送给医生
+              </Text>
+            </View>
+            <Pressable
+              onPress={onClose}
+              hitSlop={10}
+              accessibilityLabel="关闭问诊摘要"
+              style={[styles.closeBtn, { backgroundColor: palette.cardAlt }]}>
+              <Ionicons name="close" size={20} color={palette.text} />
+            </Pressable>
+          </View>
+
+          <TextInput
+            value={summaryText}
+            onChangeText={setSummaryText}
+            multiline
+            style={[
+              styles.editor,
+              {
+                color: palette.text,
+                borderColor: palette.border,
+                backgroundColor: palette.cardAlt,
+              },
+            ]}
+          />
+
+          <View style={styles.btnRow}>
+            <Pressable
+              onPress={handleCopy}
+              style={[
+                styles.actionBtn,
+                {
+                  backgroundColor: copied ? palette.normalSoft : palette.primarySoft,
+                  borderColor: copied ? palette.normal : palette.primary,
+                },
+              ]}>
+              <Ionicons
+                name={copied ? 'checkmark-circle-outline' : 'copy-outline'}
+                size={18}
+                color={copied ? palette.normal : palette.primaryDark}
+              />
+              <Text
+                style={{
+                  fontSize: 14,
+                  fontWeight: '700',
+                  color: copied ? palette.normal : palette.primaryDark,
+                }}>
+                {copied ? '已复制到剪贴板' : '复制摘要'}
+              </Text>
+            </Pressable>
+
+            <Pressable
+              onPress={handleShare}
+              style={[styles.shareBtn, { backgroundColor: palette.primary }]}>
+              <Ionicons name="share-outline" size={18} color="#FFFFFF" />
+              <Text style={{ fontSize: 14, fontWeight: '800', color: '#FFFFFF' }}>系统分享</Text>
+            </Pressable>
+          </View>
+
+          <Pressable
+            onPress={onClose}
+            style={[styles.closeFooterBtn, { backgroundColor: palette.cardAlt }]}>
+            <Text style={{ fontSize: 14, fontWeight: '700', color: palette.textSecondary }}>
+              关闭
+            </Text>
+          </Pressable>
+        </View>
+      </KeyboardAvoidingView>
+    </Modal>
+  );
+}
+
+const styles = StyleSheet.create({
+  overlay: {
+    flex: 1,
+    backgroundColor: 'rgba(15, 23, 42, 0.5)',
+    justifyContent: 'flex-end',
+  },
+  backdrop: {
+    flex: 1,
+  },
+  card: {
+    borderTopLeftRadius: 22,
+    borderTopRightRadius: 22,
+    padding: 18,
+    gap: 12,
+    maxHeight: '88%',
+  },
+  header: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'flex-start',
+    gap: 10,
+  },
+  closeBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  title: { fontSize: 18, fontWeight: '800' },
+  sub: { fontSize: 12, marginTop: 3, lineHeight: 17 },
+  editor: {
+    borderWidth: 1,
+    borderRadius: 12,
+    padding: 12,
+    minHeight: 210,
+    maxHeight: 320,
+    fontSize: 13,
+    lineHeight: 20,
+    textAlignVertical: 'top',
+  },
+  btnRow: {
+    flexDirection: 'row',
+    gap: 10,
+  },
+  actionBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    borderRadius: 12,
+    borderWidth: 1,
+    paddingVertical: 12,
+  },
+  shareBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    borderRadius: 12,
+    paddingVertical: 12,
+  },
+  closeFooterBtn: {
+    borderRadius: 12,
+    paddingVertical: 11,
+    alignItems: 'center',
+  },
+});
