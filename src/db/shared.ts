@@ -757,6 +757,32 @@ export function computeEventDayStats(
   return { days: absDays, isFuture, isToday, summaryText, approxText };
 }
 
+export const DEFAULT_EVENT_ICON = 'sparkles';
+export const DEFAULT_EVENT_COLOR = '#7C3AED';
+
+export function getMilestoneHighlightBadge(
+  days: number,
+  isFuture: boolean,
+  isToday: boolean
+): string | null {
+  if (isToday) return '就是今天';
+  if (isFuture) {
+    if (days === 1) return '就在明天';
+    if (days <= 7) return `倒计时 ${days} 天`;
+    return null;
+  }
+  if (days >= 365 && days % 365 === 0) {
+    return `满 ${Math.floor(days / 365)} 周年`;
+  }
+  if (days === 100) return '百天纪念';
+  if (days === 1000) return '千天里程碑';
+  if (days > 0 && days % 100 === 0) return `第 ${days} 天纪念`;
+  if (days >= 30 && days < 365 && days % 30 === 0) {
+    return `满 ${Math.floor(days / 30)} 个月`;
+  }
+  return null;
+}
+
 export interface EventRelationSummary {
   event: HealthEvent;
   days: number;

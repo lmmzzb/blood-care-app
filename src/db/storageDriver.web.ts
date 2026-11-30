@@ -1,5 +1,7 @@
 import {
   DEFAULT_AI_SETTINGS,
+  DEFAULT_EVENT_COLOR,
+  DEFAULT_EVENT_ICON,
   DEFAULT_INDICATOR_ALERT_RULES,
   DEFAULT_PROFILE_ID,
   PROFILE_AVATAR_COLORS,
@@ -526,9 +528,15 @@ export const storageDriver: StorageDriver = {
     const events = (readWebStore().events ?? []).map((e) => ({
       ...e,
       profileId: normalizeProfileId(e.profileId),
+      icon: e.icon || DEFAULT_EVENT_ICON,
+      color: e.color || DEFAULT_EVENT_COLOR,
+      pinned: Boolean(e.pinned),
     }));
     return filterByProfile(events, profileId).sort(
-      (a, b) => b.eventDate.localeCompare(a.eventDate) || b.createdAt.localeCompare(a.createdAt)
+      (a, b) =>
+        Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) ||
+        b.eventDate.localeCompare(a.eventDate) ||
+        b.createdAt.localeCompare(a.createdAt)
     );
   },
 
@@ -542,6 +550,9 @@ export const storageDriver: StorageDriver = {
       title: input.title.trim(),
       eventDate: input.eventDate.trim(),
       note: input.note.trim(),
+      icon: input.icon?.trim() || DEFAULT_EVENT_ICON,
+      color: input.color?.trim() || DEFAULT_EVENT_COLOR,
+      pinned: Boolean(input.pinned),
       createdAt: input.createdAt ?? new Date().toISOString(),
     };
     const store = readWebStore();
@@ -585,7 +596,13 @@ export const storageDriver: StorageDriver = {
     }));
     store.medicationLogs = Array.isArray(payload.medicationLogs) ? payload.medicationLogs : [];
     store.events = Array.isArray(payload.events)
-      ? payload.events.map((e) => ({ ...e, profileId: normalizeProfileId(e.profileId) }))
+      ? payload.events.map((e) => ({
+          ...e,
+          profileId: normalizeProfileId(e.profileId),
+          icon: e.icon || DEFAULT_EVENT_ICON,
+          color: e.color || DEFAULT_EVENT_COLOR,
+          pinned: Boolean(e.pinned),
+        }))
       : [];
     if (Array.isArray(payload.customIndicators)) {
       store.settings.custom_indicators = JSON.stringify(

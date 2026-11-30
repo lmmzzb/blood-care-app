@@ -10,6 +10,7 @@ import {
   RefreshControl,
   ScrollView,
   StyleSheet,
+  Switch,
   Text,
   TextInput,
   View,
@@ -29,6 +30,8 @@ import {
 } from '@/constants/cbcIndicators';
 import { useAppPalette } from '@/constants/palette';
 import {
+  DEFAULT_EVENT_COLOR,
+  DEFAULT_EVENT_ICON,
   DEFAULT_PROFILE_ID,
   type MedicationStockForecast,
   RECHECK_CATEGORY_LABELS,
@@ -43,6 +46,7 @@ import {
   getActiveProfileId,
   getAlertRules,
   getLogsForDate,
+  getMilestoneHighlightBadge,
   getRecheckPlans,
   isMedicationScheduledOnDate,
   listEvents,
@@ -67,7 +71,41 @@ import type {
   ReportWithValues,
 } from '@/types/domain';
 
-const EVENT_PRESETS = ['手术日期', '宝宝出生', '开始治疗', '上次复查'];
+type EventIconName = React.ComponentProps<typeof Ionicons>['name'];
+
+const EVENT_ICON_OPTIONS: Array<{ name: EventIconName; label: string }> = [
+  { name: 'heart', label: '感恩康复' },
+  { name: 'sunny', label: '希望新生' },
+  { name: 'trophy', label: '结疗通关' },
+  { name: 'sparkles', label: '高光时刻' },
+  { name: 'leaf', label: '休养恢复' },
+  { name: 'ribbon', label: '勇敢纪念' },
+  { name: 'medkit', label: '手术治疗' },
+  { name: 'pulse', label: '移植出仓' },
+  { name: 'happy', label: '宝宝喜事' },
+  { name: 'fitness', label: '停药健身' },
+  { name: 'star', label: '重要复查' },
+  { name: 'calendar', label: '日程节点' },
+];
+
+const EVENT_THEME_COLORS: Array<{ hex: string; label: string }> = [
+  { hex: '#D97706', label: '暖阳金' },
+  { hex: '#059669', label: '希望绿' },
+  { hex: '#DB2777', label: '温柔粉' },
+  { hex: '#7C3AED', label: '守护紫' },
+  { hex: '#0284C7', label: '晴空蓝' },
+  { hex: '#EA580C', label: '活力橙' },
+];
+
+const EVENT_PRESETS: Array<{ title: string; icon: EventIconName; color: string }> = [
+  { title: '结疗纪念', icon: 'trophy', color: '#D97706' },
+  { title: '移植出仓', icon: 'pulse', color: '#7C3AED' },
+  { title: '彻底停药', icon: 'leaf', color: '#059669' },
+  { title: '手术日期', icon: 'medkit', color: '#0284C7' },
+  { title: '开始治疗', icon: 'ribbon', color: '#EA580C' },
+  { title: '宝宝出生', icon: 'happy', color: '#DB2777' },
+  { title: '下次大复查', icon: 'star', color: '#0284C7' },
+];
 
 interface DoseSlot {
   plan: MedicationPlan;
@@ -98,6 +136,9 @@ export default function HomeOverviewScreen() {
   const [eventTitle, setEventTitle] = useState('');
   const [eventDate, setEventDate] = useState(formatDateStr());
   const [eventNote, setEventNote] = useState('');
+  const [eventIcon, setEventIcon] = useState<EventIconName>(DEFAULT_EVENT_ICON as EventIconName);
+  const [eventColor, setEventColor] = useState<string>(DEFAULT_EVENT_COLOR);
+  const [eventPinned, setEventPinned] = useState(false);
   const [eventFormErrors, setEventFormErrors] = useState<{ title?: string; eventDate?: string }>({});
 
   const todayStr = formatDateStr();
@@ -166,6 +207,9 @@ export default function HomeOverviewScreen() {
     setEventTitle('');
     setEventDate(todayStr);
     setEventNote('');
+    setEventIcon('heart');
+    setEventColor('#D97706');
+    setEventPinned(events.length === 0);
     setEventFormErrors({});
     setEventModalVisible(true);
   };
@@ -176,6 +220,9 @@ export default function HomeOverviewScreen() {
     setEventTitle(ev.title);
     setEventDate(ev.eventDate);
     setEventNote(ev.note);
+    setEventIcon((ev.icon as EventIconName) || (DEFAULT_EVENT_ICON as EventIconName));
+    setEventColor(ev.color || DEFAULT_EVENT_COLOR);
+    setEventPinned(Boolean(ev.pinned));
     setEventFormErrors({});
     setEventModalVisible(true);
   };
@@ -183,7 +230,7 @@ export default function HomeOverviewScreen() {
   const handleSaveEvent = async () => {
     const errs: { title?: string; eventDate?: string } = {};
     if (!eventTitle.trim()) {
-      errs.title = '请填写事件名称，例如「手术」或「出生」';
+      errs.title = '请填写事件名称，例如「结疗纪念」或「宝宝出生」';
     }
     if (parseValidDateUtc(eventDate) === null) {
       errs.eventDate = '请按 YYYY-MM-DD 格式填写有效日期，例如 2026-08-11';
@@ -200,6 +247,9 @@ export default function HomeOverviewScreen() {
       title: eventTitle.trim(),
       eventDate: eventDate.trim(),
       note: eventNote.trim(),
+      icon: eventIcon,
+      color: eventColor,
+      pinned: eventPinned,
     });
     setEventModalVisible(false);
     await loadOverview();
@@ -360,6 +410,133 @@ export default function HomeOverviewScreen() {
         </Text>
       </View>
 
+      {/* Milestone / Event Spotlight Showcase (Prominent Hero Position) */}
+      <View style={styles.sectionHeaderRow}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+          <Ionicons name="sparkles" size={18} color="#D97706" />
+          <Text style={[styles.sectionTitle, { color: palette.text }]}>里程碑与重要事件</Text>
+        </View>
+        <Pressable
+          onPress={openAddEventModal}
+          style={[styles.smallAddBtn, { backgroundColor: '#FEF3C7', borderWidth: 1, borderColor: '#F59E0B' }]}>
+          <Ionicons name="add" size={15} color="#B45309" />
+          <Text style={[styles.smallBtnText, { color: '#B45309' }]}>记录里程碑</Text>
+        </Pressable>
+      </View>
+
+      {events.length === 0 ? (
+        <Pressable
+          onPress={openAddEventModal}
+          style={[
+            styles.milestoneEmptyCard,
+            { backgroundColor: '#FFFBEB', borderColor: '#FCD34D' },
+          ]}>
+          <View style={[styles.milestoneEmptyIcon, { backgroundColor: '#FDE68A' }]}>
+            <Ionicons name="heart" size={24} color="#D97706" />
+          </View>
+          <View style={{ flex: 1, gap: 3 }}>
+            <Text style={{ fontSize: 14, fontWeight: '800', color: '#92400E' }}>
+              点亮你的第一个康复 / 生活里程碑
+            </Text>
+            <Text style={{ fontSize: 12, color: '#B45309', lineHeight: 17 }}>
+              记下结疗日、出仓日、停药日、宝宝出生或重要纪念日，每次打开都能看见走过的每一步。
+            </Text>
+          </View>
+          <Ionicons name="chevron-forward" size={18} color="#D97706" />
+        </Pressable>
+      ) : (
+        <View style={{ gap: 10 }}>
+          {events.map((ev) => {
+            const stats = computeEventDayStats(ev.eventDate, todayStr);
+            const accent = ev.color || DEFAULT_EVENT_COLOR;
+            const iconName = (ev.icon as EventIconName) || (DEFAULT_EVENT_ICON as EventIconName);
+            const milestoneBadge = stats
+              ? getMilestoneHighlightBadge(stats.days, stats.isFuture, stats.isToday)
+              : null;
+
+            return (
+              <Pressable
+                key={ev.id}
+                onPress={() => openEditEventModal(ev)}
+                style={({ pressed }) => [
+                  styles.milestoneSpotlightCard,
+                  {
+                    backgroundColor: palette.card,
+                    borderColor: `${accent}55`,
+                    borderLeftColor: accent,
+                    opacity: pressed ? 0.9 : 1,
+                  },
+                ]}>
+                <View style={[styles.milestoneGlowBg, { backgroundColor: `${accent}12` }]} />
+                <View style={[styles.milestoneIconWrap, { backgroundColor: accent }]}>
+                  <Ionicons name={iconName} size={23} color="#FFFFFF" />
+                </View>
+
+                <View style={{ flex: 1, gap: 4 }}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                    <Text style={[styles.milestoneTitle, { color: palette.text }]} numberOfLines={1}>
+                      {ev.title}
+                    </Text>
+                    {ev.pinned ? (
+                      <View style={[styles.milestoneTag, { backgroundColor: `${accent}20` }]}>
+                        <Ionicons name="pin" size={10} color={accent} />
+                        <Text style={{ fontSize: 10, fontWeight: '800', color: accent }}>置顶</Text>
+                      </View>
+                    ) : null}
+                    {milestoneBadge ? (
+                      <View style={[styles.milestoneTag, { backgroundColor: '#FEF3C7' }]}>
+                        <Ionicons name="sparkles" size={10} color="#B45309" />
+                        <Text style={{ fontSize: 10, fontWeight: '800', color: '#B45309' }}>
+                          {milestoneBadge}
+                        </Text>
+                      </View>
+                    ) : null}
+                  </View>
+
+                  <Text style={[styles.milestoneMeta, { color: palette.textSecondary }]}>
+                    {ev.eventDate}
+                    {stats?.approxText ? ` · ${stats.approxText}` : ''}
+                  </Text>
+                  {ev.note ? (
+                    <Text style={[styles.milestoneNote, { color: palette.textMuted }]} numberOfLines={2}>
+                      {ev.note}
+                    </Text>
+                  ) : null}
+                </View>
+
+                <View
+                  style={[
+                    styles.milestoneDayCounterBox,
+                    { backgroundColor: `${accent}16`, borderColor: `${accent}40` },
+                  ]}>
+                  {stats ? (
+                    stats.isToday ? (
+                      <Text style={[styles.milestoneDayNum, { color: accent, fontSize: 14 }]}>
+                        就是今天
+                      </Text>
+                    ) : (
+                      <>
+                        <Text style={[styles.milestoneDayPrefix, { color: accent }]}>
+                          {stats.isFuture ? '距离还有' : '已经走过'}
+                        </Text>
+                        <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 2 }}>
+                          <Text style={[styles.milestoneDayNum, { color: accent }]}>
+                            {stats.days}
+                          </Text>
+                          <Text style={{ fontSize: 11, fontWeight: '700', color: accent }}>天</Text>
+                        </View>
+                      </>
+                    )
+                  ) : (
+                    <Text style={{ fontSize: 12, color: palette.textMuted }}>--</Text>
+                  )}
+                </View>
+              </Pressable>
+            );
+          })}
+        </View>
+      )}
+
       {/* Multi-item Recheck Schedule */}
       <View style={styles.sectionHeaderRow}>
         <Text style={[styles.sectionTitle, { color: palette.text }]}>定期复查计划</Text>
@@ -478,94 +655,6 @@ export default function HomeOverviewScreen() {
             <Text style={[styles.actionSub, { color: palette.textMuted }]}>{act.sub}</Text>
           </Pressable>
         ))}
-      </View>
-
-      {/* Milestone / Event Days Counter */}
-      <View style={styles.sectionHeaderRow}>
-        <Text style={[styles.sectionTitle, { color: palette.text }]}>事件记录</Text>
-        <Pressable
-          onPress={openAddEventModal}
-          style={[styles.smallAddBtn, { backgroundColor: palette.primarySoft }]}>
-          <Ionicons name="add" size={15} color={palette.primaryDark} />
-          <Text style={[styles.smallBtnText, { color: palette.primaryDark }]}>添加事件</Text>
-        </Pressable>
-      </View>
-
-      <View style={[styles.card, { backgroundColor: palette.card, borderColor: palette.border }]}>
-        {events.length === 0 ? (
-          <View style={styles.emptyInline}>
-            <Text style={[styles.emptyInlineText, { color: palette.textSecondary, flex: 1 }]}>
-              添加重要日子（如出生、手术、开始治疗），自动记录距离今天的天数
-            </Text>
-            <Pressable
-              onPress={openAddEventModal}
-              style={[styles.smallBtn, { backgroundColor: palette.primarySoft }]}>
-              <Text style={[styles.smallBtnText, { color: palette.primaryDark }]}>去添加</Text>
-            </Pressable>
-          </View>
-        ) : (
-          <View style={styles.slotList}>
-            {events.map((ev) => {
-              const stats = computeEventDayStats(ev.eventDate, todayStr);
-              const badgeBg = stats?.isToday
-                ? palette.normalSoft
-                : stats?.isFuture
-                  ? palette.infoSoft
-                  : palette.primarySurface;
-              const badgeColor = stats?.isToday
-                ? palette.normal
-                : stats?.isFuture
-                  ? palette.info
-                  : palette.primaryDark;
-
-              return (
-                <Pressable
-                  key={ev.id}
-                  onPress={() => openEditEventModal(ev)}
-                  style={[
-                    styles.eventRow,
-                    { backgroundColor: palette.cardAlt, borderColor: palette.border },
-                  ]}>
-                  <View style={[styles.eventIconWrap, { backgroundColor: palette.primarySoft }]}>
-                    <Ionicons name="calendar-outline" size={18} color={palette.primaryDark} />
-                  </View>
-                  <View style={{ flex: 1 }}>
-                    <Text style={[styles.slotMedName, { color: palette.text }]}>{ev.title}</Text>
-                    <Text style={[styles.slotMeta, { color: palette.textSecondary }]}>
-                      {ev.eventDate}
-                      {stats?.approxText ? ` · ${stats.approxText}` : ''}
-                    </Text>
-                    {ev.note ? (
-                      <Text style={[styles.eventNote, { color: palette.textMuted }]} numberOfLines={1}>
-                        {ev.note}
-                      </Text>
-                    ) : null}
-                  </View>
-                  <View style={[styles.eventDaysPill, { backgroundColor: badgeBg }]}>
-                    {stats ? (
-                      stats.isToday ? (
-                        <Text style={[styles.eventDaysNum, { color: badgeColor, fontSize: 13 }]}>
-                          就是今天
-                        </Text>
-                      ) : (
-                        <>
-                          <Text style={[styles.eventDaysPrefix, { color: badgeColor }]}>
-                            {stats.isFuture ? '还有' : '已过去'}
-                          </Text>
-                          <Text style={[styles.eventDaysNum, { color: badgeColor }]}>
-                            {stats.days} 天
-                          </Text>
-                        </>
-                      )
-                    ) : (
-                      <Text style={[styles.eventDaysPrefix, { color: palette.textMuted }]}>--</Text>
-                    )}
-                  </View>
-                </Pressable>
-              );
-            })}
-          </View>
-        )}
       </View>
 
       {/* Today's Medication Summary */}
@@ -866,36 +955,70 @@ export default function HomeOverviewScreen() {
             />
 
             <ScrollView contentContainerStyle={styles.modalBody}>
+              {/* Live Milestone Preview */}
+              <View
+                style={[
+                  styles.milestoneSpotlightCard,
+                  {
+                    backgroundColor: palette.cardAlt,
+                    borderColor: `${eventColor}55`,
+                    borderLeftColor: eventColor,
+                  },
+                ]}>
+                <View style={[styles.milestoneIconWrap, { backgroundColor: eventColor }]}>
+                  <Ionicons name={eventIcon} size={22} color="#FFFFFF" />
+                </View>
+                <View style={{ flex: 1, gap: 2 }}>
+                  <Text style={[styles.milestoneTitle, { color: palette.text }]} numberOfLines={1}>
+                    {eventTitle.trim() || '里程碑预览'}
+                  </Text>
+                  <Text style={{ fontSize: 12, color: palette.textSecondary }}>
+                    {previewStats
+                      ? `${eventDate} · ${previewStats.summaryText}${previewStats.approxText ? ` (${previewStats.approxText})` : ''}`
+                      : '请输入有效的 YYYY-MM-DD 日期'}
+                  </Text>
+                </View>
+              </View>
+
               {!editingEventId && (
                 <>
-                  <Text style={[styles.fieldLabel, { color: palette.textSecondary }]}>快捷填充</Text>
+                  <Text style={[styles.fieldLabel, { color: palette.textSecondary }]}>
+                    常用节点一键填充（自动匹配图标与配色）
+                  </Text>
                   <View style={styles.presetRow}>
-                    {EVENT_PRESETS.map((preset) => (
-                      <Pressable
-                        key={preset}
-                        onPress={() => {
-                          setEventTitle(preset);
-                          setEventFormErrors((p) => ({ ...p, title: undefined }));
-                        }}
-                        style={[
-                          styles.presetChip,
-                          {
-                            backgroundColor:
-                              eventTitle === preset ? palette.primarySoft : palette.cardAlt,
-                            borderColor:
-                              eventTitle === preset ? palette.primary : palette.border,
-                          },
-                        ]}>
-                        <Text
-                          style={{
-                            fontSize: 12,
-                            fontWeight: '600',
-                            color: eventTitle === preset ? palette.primaryDark : palette.text,
-                          }}>
-                          {preset}
-                        </Text>
-                      </Pressable>
-                    ))}
+                    {EVENT_PRESETS.map((preset) => {
+                      const active = eventTitle === preset.title;
+                      return (
+                        <Pressable
+                          key={preset.title}
+                          onPress={() => {
+                            setEventTitle(preset.title);
+                            setEventIcon(preset.icon);
+                            setEventColor(preset.color);
+                            setEventFormErrors((p) => ({ ...p, title: undefined }));
+                          }}
+                          style={[
+                            styles.presetChip,
+                            {
+                              flexDirection: 'row',
+                              alignItems: 'center',
+                              gap: 5,
+                              backgroundColor: active ? `${preset.color}18` : palette.cardAlt,
+                              borderColor: active ? preset.color : palette.border,
+                            },
+                          ]}>
+                          <Ionicons name={preset.icon} size={13} color={preset.color} />
+                          <Text
+                            style={{
+                              fontSize: 12,
+                              fontWeight: '700',
+                              color: active ? preset.color : palette.text,
+                            }}>
+                            {preset.title}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
                   </View>
                 </>
               )}
@@ -907,7 +1030,7 @@ export default function HomeOverviewScreen() {
                   setEventTitle(t);
                   setEventFormErrors((p) => ({ ...p, title: undefined }));
                 }}
-                placeholder="例如：距离手术、宝宝出生、首次化疗"
+                placeholder="例如：结疗纪念、彻底停药、宝宝出生"
                 placeholderTextColor={palette.textMuted}
                 style={[
                   styles.input,
@@ -919,6 +1042,68 @@ export default function HomeOverviewScreen() {
                 ]}
               />
               <FieldErrorText error={eventFormErrors.title} />
+
+              <FormLabel label="选择事件图标" />
+              <View style={styles.iconPickerGrid}>
+                {EVENT_ICON_OPTIONS.map((opt) => {
+                  const selected = eventIcon === opt.name;
+                  return (
+                    <Pressable
+                      key={opt.name}
+                      onPress={() => setEventIcon(opt.name)}
+                      style={[
+                        styles.iconChoiceItem,
+                        {
+                          backgroundColor: selected ? `${eventColor}18` : palette.cardAlt,
+                          borderColor: selected ? eventColor : palette.border,
+                        },
+                      ]}>
+                      <Ionicons
+                        name={opt.name}
+                        size={20}
+                        color={selected ? eventColor : palette.textSecondary}
+                      />
+                      <Text
+                        style={{
+                          fontSize: 10,
+                          fontWeight: selected ? '800' : '600',
+                          color: selected ? eventColor : palette.textSecondary,
+                        }}>
+                        {opt.label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+
+              <FormLabel label="卡片主题颜色" />
+              <View style={styles.colorSwatchesRow}>
+                {EVENT_THEME_COLORS.map((c) => {
+                  const selected = eventColor === c.hex;
+                  return (
+                    <Pressable
+                      key={c.hex}
+                      onPress={() => setEventColor(c.hex)}
+                      style={[
+                        styles.colorSwatchPill,
+                        {
+                          backgroundColor: selected ? `${c.hex}18` : palette.cardAlt,
+                          borderColor: selected ? c.hex : palette.border,
+                        },
+                      ]}>
+                      <View style={[styles.colorSwatchDot, { backgroundColor: c.hex }]} />
+                      <Text
+                        style={{
+                          fontSize: 11,
+                          fontWeight: selected ? '800' : '600',
+                          color: selected ? c.hex : palette.textSecondary,
+                        }}>
+                        {c.label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
 
               <FormLabel label="事件日期" required hint="(YYYY-MM-DD)" />
               <View style={styles.dateInputRow}>
@@ -953,33 +1138,41 @@ export default function HomeOverviewScreen() {
               </View>
               <FieldErrorText error={eventFormErrors.eventDate} />
 
-              <View
-                style={[
-                  styles.previewBanner,
-                  { backgroundColor: palette.cardAlt, borderColor: palette.border },
-                ]}>
-                <Ionicons name="time-outline" size={16} color={palette.primary} />
-                <Text style={{ fontSize: 13, fontWeight: '600', color: palette.text }}>
-                  {previewStats
-                    ? `距离今天：${previewStats.summaryText}${previewStats.approxText ? `（${previewStats.approxText}）` : ''}`
-                    : '请输入有效的 YYYY-MM-DD 日期'}
-                </Text>
-              </View>
-
-              <Text style={[styles.fieldLabel, { color: palette.textSecondary }]}>备注（可选）</Text>
+              <Text style={[styles.fieldLabel, { color: palette.textSecondary }]}>感想 / 备注（可选）</Text>
               <TextInput
                 value={eventNote}
                 onChangeText={setEventNote}
-                placeholder="例如：深圳大学总医院门诊"
+                placeholder="写一句鼓励自己的话，或记录医院/治疗阶段"
                 placeholderTextColor={palette.textMuted}
                 style={[styles.input, { color: palette.text, borderColor: palette.border }]}
               />
 
+              <View
+                style={[
+                  styles.pinToggleRow,
+                  { backgroundColor: palette.cardAlt, borderColor: palette.border },
+                ]}>
+                <View style={{ flex: 1 }}>
+                  <Text style={{ fontSize: 13, fontWeight: '700', color: palette.text }}>
+                    置顶显示在最上方
+                  </Text>
+                  <Text style={{ fontSize: 11, color: palette.textMuted }}>
+                    打开应用第一眼即可看到这个纪念日
+                  </Text>
+                </View>
+                <Switch
+                  value={eventPinned}
+                  onValueChange={setEventPinned}
+                  trackColor={{ false: palette.border, true: `${eventColor}66` }}
+                  thumbColor={eventPinned ? eventColor : '#F8FAFC'}
+                />
+              </View>
+
               <Pressable
                 onPress={handleSaveEvent}
-                style={[styles.modalSaveBtn, { backgroundColor: palette.primary }]}>
+                style={[styles.modalSaveBtn, { backgroundColor: eventColor }]}>
                 <Text style={styles.modalSaveBtnText}>
-                  {editingEventId ? '保存修改' : '添加事件'}
+                  {editingEventId ? '保存修改' : '添加里程碑'}
                 </Text>
               </Pressable>
 
@@ -1191,6 +1384,110 @@ const styles = StyleSheet.create({
   },
   eventDaysPrefix: { fontSize: 10, fontWeight: '600' },
   eventDaysNum: { fontSize: 15, fontWeight: '800' },
+  milestoneEmptyCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    borderRadius: 16,
+    borderWidth: 1,
+    padding: 14,
+  },
+  milestoneEmptyIcon: {
+    width: 46,
+    height: 46,
+    borderRadius: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  milestoneSpotlightCard: {
+    position: 'relative',
+    overflow: 'hidden',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    borderRadius: 16,
+    borderWidth: 1.2,
+    borderLeftWidth: 5,
+    padding: 14,
+  },
+  milestoneGlowBg: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+  },
+  milestoneIconWrap: {
+    width: 46,
+    height: 46,
+    borderRadius: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  milestoneTitle: { fontSize: 16, fontWeight: '800' },
+  milestoneTag: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 999,
+  },
+  milestoneMeta: { fontSize: 12, fontWeight: '600' },
+  milestoneNote: { fontSize: 12, lineHeight: 16 },
+  milestoneDayCounterBox: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 11,
+    paddingVertical: 8,
+    borderRadius: 12,
+    borderWidth: 1,
+    minWidth: 78,
+  },
+  milestoneDayPrefix: { fontSize: 10, fontWeight: '700' },
+  milestoneDayNum: { fontSize: 22, fontWeight: '900' },
+  iconPickerGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  iconChoiceItem: {
+    width: '23%',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+    paddingVertical: 10,
+    borderRadius: 12,
+    borderWidth: 1.2,
+  },
+  colorSwatchesRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  colorSwatchPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  colorSwatchDot: {
+    width: 12,
+    height: 12,
+    borderRadius: 6,
+  },
+  pinToggleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    padding: 12,
+    borderRadius: 12,
+    borderWidth: 1,
+    marginTop: 2,
+  },
   modalOverlay: {
     flex: 1,
     backgroundColor: 'rgba(15, 23, 42, 0.5)',

@@ -4,6 +4,8 @@ import type { BackupPayload, ReportWithValues, TrendPoint } from '@/types/domain
 export {
   ALERT_RULE_PRESETS_BY_TYPE,
   DEFAULT_AI_SETTINGS,
+  DEFAULT_EVENT_COLOR,
+  DEFAULT_EVENT_ICON,
   DEFAULT_INDICATOR_ALERT_RULES,
   DEFAULT_PROFILE_ID,
   DEFAULT_RECHECK_REMINDER_CONFIG,
@@ -26,6 +28,7 @@ export {
   formatSlotDosageText,
   getDailyTotalDose,
   getDoseAmountForTime,
+  getMilestoneHighlightBadge,
   isMedicationScheduledOnDate,
   normalizeProfileId,
   parseValidDateUtc,

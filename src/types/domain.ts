@@ -138,6 +138,9 @@ export interface HealthEvent {
   title: string;
   eventDate: string; // YYYY-MM-DD
   note: string;
+  icon?: string;
+  color?: string;
+  pinned?: boolean;
   createdAt: string;
 }
 

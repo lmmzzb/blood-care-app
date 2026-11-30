@@ -81,7 +81,7 @@ src/
 - **`ReportRecord` / `ReportWithValues` / `ReportValue`**：检验报告主表及其指标明细（含 `profileId` 与 `reportType?: 'blood_routine' | 'biochemistry' | 'coagulation' | 'other'`）；`sourceType` 为 `'pdf' | 'image' | 'text' | 'manual' | 'sample'`；`flag` 为 `'normal' | 'high' | 'low'`。支持按指标自动推断或手动切换报告类型，并在列表、对比、趋势、复查顺延与警戒阈值全链路分类联动。
 - **`MedicationPlan`**：用药计划（含 `profileId`），含 `timesOfDay: string[]`（如 `["08:00", "22:00"]`）、`dosePerTime?: Record<string, number>`（支持早晚不同剂量）、`scheduleType?: 'daily' | 'interval_days' | 'weekdays'`、`intervalDays`、`weekdays`、`startDate`、`endDate`、`reminderEnabled`、`notificationIds`、`active`、`note`，以及按每日动态总用量计算的药量余量监测字段（`stockTrackingEnabled`、`stockQuantity`、`stockUnit`、`doseAmountPerIntake`、`stockLowThresholdDays` 支持 0–15 天下拉、`stockUpdatedAt`、`stockNotificationId`）。
 - **`MedicationLog`**：按天和计划时间点的服药打卡记录（`dateStr: YYYY-MM-DD`，`scheduledTime: HH:mm`，`status: 'taken' | 'skipped'`）。
-- **`HealthEvent`**：首页事件天数记录（含 `profileId`、`title`、`eventDate: YYYY-MM-DD`、`note`），通过 `computeEventDayStats` 按 UTC 日历天计算已过去/还有多少天。
+- **`HealthEvent`**：首页高光里程碑/事件记录（含 `profileId`、`title`、`eventDate: YYYY-MM-DD`、`note`、`icon`、`color`、`pinned`），按置顶与日期排序并在首页最上方高亮展示，支持百天/周年自动庆祝徽章及图标与主题色选择。
 - **`IndicatorAlertRule`**：个人重点指标警戒线规则（`code`、`minCritical`、`maxCritical`、`enabled`），通过 `evaluateIndicatorAlert` 计算 `isCritical` 并在首页/列表/详情标红提示。
 - **`RecheckPlan`**：多项目复查日程（含 `profileId`、`title`、`category`、`mode: 'recurring' | 'once'`、`intervalDays`、`nextDateStr`、`remindTime`、`advanceDays`、`note`、`lastCompletedDateStr`、`enabled`、`notificationId`），支持不同检查项目分别管理与完成顺延。
 - **`AISettings`**：`providerName`、`apiBaseUrl`、`apiKey`、`modelName`（默认 `https://api.openai.com/v1` / `gpt-4o-mini`）。

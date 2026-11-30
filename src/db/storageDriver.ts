@@ -3,6 +3,8 @@ import * as SQLite from 'expo-sqlite';
 import { computeFlag } from '@/constants/cbcIndicators';
 import {
   DEFAULT_AI_SETTINGS,
+  DEFAULT_EVENT_COLOR,
+  DEFAULT_EVENT_ICON,
   DEFAULT_INDICATOR_ALERT_RULES,
   DEFAULT_PROFILE_ID,
   PROFILE_AVATAR_COLORS,
@@ -214,6 +216,9 @@ async function initDatabase(): Promise<void> {
         title TEXT NOT NULL,
         event_date TEXT NOT NULL,
         note TEXT NOT NULL DEFAULT '',
+        icon TEXT NOT NULL DEFAULT 'sparkles',
+        color TEXT NOT NULL DEFAULT '#7C3AED',
+        pinned INTEGER NOT NULL DEFAULT 0,
         created_at TEXT NOT NULL
       );
 
@@ -237,9 +242,25 @@ async function initDatabase(): Promise<void> {
     }
 
     const evtColumns = await db.getAllAsync<{ name: string }>(`PRAGMA table_info(health_events)`);
-    if (!new Set(evtColumns.map((c) => c.name)).has('profile_id')) {
+    const evtColSet = new Set(evtColumns.map((c) => c.name));
+    if (!evtColSet.has('profile_id')) {
       await db.execAsync(
         `ALTER TABLE health_events ADD COLUMN profile_id TEXT NOT NULL DEFAULT 'profile_self';`
+      );
+    }
+    if (!evtColSet.has('icon')) {
+      await db.execAsync(
+        `ALTER TABLE health_events ADD COLUMN icon TEXT NOT NULL DEFAULT 'sparkles';`
+      );
+    }
+    if (!evtColSet.has('color')) {
+      await db.execAsync(
+        `ALTER TABLE health_events ADD COLUMN color TEXT NOT NULL DEFAULT '#7C3AED';`
+      );
+    }
+    if (!evtColSet.has('pinned')) {
+      await db.execAsync(
+        `ALTER TABLE health_events ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;`
       );
     }
 
@@ -1133,9 +1154,12 @@ export const storageDriver: StorageDriver = {
           title: string;
           event_date: string;
           note: string;
+          icon: string | null;
+          color: string | null;
+          pinned: number | null;
           created_at: string;
         }>(
-          `SELECT * FROM health_events WHERE profile_id = ? ORDER BY event_date DESC, created_at DESC`,
+          `SELECT * FROM health_events WHERE profile_id = ? ORDER BY pinned DESC, event_date DESC, created_at DESC`,
           targetProfile
         )
       : await db.getAllAsync<{
@@ -1144,14 +1168,20 @@ export const storageDriver: StorageDriver = {
           title: string;
           event_date: string;
           note: string;
+          icon: string | null;
+          color: string | null;
+          pinned: number | null;
           created_at: string;
-        }>(`SELECT * FROM health_events ORDER BY event_date DESC, created_at DESC`);
+        }>(`SELECT * FROM health_events ORDER BY pinned DESC, event_date DESC, created_at DESC`);
     return rows.map((r) => ({
       id: r.id,
       profileId: normalizeProfileId(r.profile_id),
       title: r.title,
       eventDate: r.event_date,
       note: r.note,
+      icon: r.icon || DEFAULT_EVENT_ICON,
+      color: r.color || DEFAULT_EVENT_COLOR,
+      pinned: Boolean(r.pinned),
       createdAt: r.created_at,
     }));
   },
@@ -1166,17 +1196,23 @@ export const storageDriver: StorageDriver = {
       title: input.title.trim(),
       eventDate: input.eventDate.trim(),
       note: input.note.trim(),
+      icon: input.icon?.trim() || DEFAULT_EVENT_ICON,
+      color: input.color?.trim() || DEFAULT_EVENT_COLOR,
+      pinned: Boolean(input.pinned),
       createdAt: input.createdAt ?? new Date().toISOString(),
     };
     const db = await getDb();
     await db.runAsync(
-      `INSERT OR REPLACE INTO health_events (id, profile_id, title, event_date, note, created_at)
-       VALUES (?, ?, ?, ?, ?, ?)`,
+      `INSERT OR REPLACE INTO health_events (id, profile_id, title, event_date, note, icon, color, pinned, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ev.id,
       normalizeProfileId(ev.profileId),
       ev.title,
       ev.eventDate,
       ev.note,
+      ev.icon ?? DEFAULT_EVENT_ICON,
+      ev.color ?? DEFAULT_EVENT_COLOR,
+      ev.pinned ? 1 : 0,
       ev.createdAt
     );
     return ev;
@@ -1297,13 +1333,16 @@ export const storageDriver: StorageDriver = {
 
       for (const ev of payload.events ?? []) {
         await db.runAsync(
-          `INSERT INTO health_events (id, profile_id, title, event_date, note, created_at)
-           VALUES (?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO health_events (id, profile_id, title, event_date, note, icon, color, pinned, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           ev.id || createId('evt'),
           normalizeProfileId(ev.profileId),
           ev.title,
           ev.eventDate,
           ev.note ?? '',
+          ev.icon?.trim() || DEFAULT_EVENT_ICON,
+          ev.color?.trim() || DEFAULT_EVENT_COLOR,
+          ev.pinned ? 1 : 0,
           ev.createdAt ?? new Date().toISOString()
         );
       }
