@@ -1,6 +1,8 @@
 import { Ionicons } from '@expo/vector-icons';
+import Constants, { ExecutionEnvironment } from 'expo-constants';
 import * as DocumentPicker from 'expo-document-picker';
 import { File } from 'expo-file-system';
+import * as LocalAuthentication from 'expo-local-authentication';
 import { useFocusEffect, useRouter } from 'expo-router';
 import React, { useCallback, useState } from 'react';
 import {
@@ -16,22 +18,39 @@ import {
 } from 'react-native';
 
 import { MedicalDisclaimer } from '@/components/MedicalDisclaimer';
-import { CBC_INDICATORS, getIndicatorDef } from '@/constants/cbcIndicators';
+import {
+  CBC_INDICATORS,
+  REPORT_TYPE_BADGE_COLORS,
+  REPORT_TYPE_LABELS,
+  customIndicatorToDefinition,
+  getIndicatorDef,
+  mapIndicatorCategoryToReportType,
+} from '@/constants/cbcIndicators';
 import { useAppPalette } from '@/constants/palette';
 import {
+  ALERT_RULE_PRESETS_BY_TYPE,
   DEFAULT_AI_SETTINGS,
   DEFAULT_INDICATOR_ALERT_RULES,
   clearAllData,
   getAISettings,
   getAlertRules,
+  getBiometricLockEnabled,
+  getCustomIndicators,
   getRecheckPlans,
   importAllDataJson,
   saveAISettings,
   saveAlertRules,
   seedDemoData,
+  setBiometricLockEnabled,
 } from '@/db/database';
 import { shareDataBackup } from '@/services/backup';
-import type { AISettings, IndicatorAlertRule, RecheckPlan } from '@/types/domain';
+import type {
+  AISettings,
+  CustomIndicatorDef,
+  IndicatorAlertRule,
+  RecheckPlan,
+  ReportType,
+} from '@/types/domain';
 
 interface AlertRuleDraft {
   code: string;
@@ -76,18 +95,36 @@ export default function SettingsScreen() {
   const [settings, setSettings] = useState<AISettings>(DEFAULT_AI_SETTINGS);
   const [showKey, setShowKey] = useState(false);
   const [ruleDrafts, setRuleDrafts] = useState<AlertRuleDraft[]>([]);
+  const [customIndicators, setCustomIndicators] = useState<CustomIndicatorDef[]>([]);
   const [showIndicatorPicker, setShowIndicatorPicker] = useState(false);
+  const [rulePickerType, setRulePickerType] = useState<'all' | ReportType>('all');
   const [recheckPlans, setRecheckPlans] = useState<RecheckPlan[]>([]);
+  const [biometricEnabled, setBiometricEnabled] = useState(false);
+  const [biometricAvailable, setBiometricAvailable] = useState(true);
   const [message, setMessage] = useState<string | null>(null);
 
   const loadSettingsData = useCallback(() => {
-    Promise.all([getAISettings(), getAlertRules(), getRecheckPlans()]).then(
-      ([ai, rules, plans]) => {
-        setSettings(ai);
-        setRuleDrafts(toAlertRuleDrafts(rules));
-        setRecheckPlans(plans);
-      }
-    );
+    Promise.all([
+      getAISettings(),
+      getAlertRules(),
+      getRecheckPlans(),
+      getCustomIndicators(),
+      getBiometricLockEnabled(),
+    ]).then(([ai, rules, plans, customs, bioEnabled]) => {
+      setSettings(ai);
+      setRuleDrafts(toAlertRuleDrafts(rules));
+      setRecheckPlans(plans);
+      setCustomIndicators(customs);
+      setBiometricEnabled(bioEnabled);
+    });
+    if (Platform.OS !== 'web') {
+      Promise.all([
+        LocalAuthentication.hasHardwareAsync(),
+        LocalAuthentication.isEnrolledAsync(),
+      ])
+        .then(([hasHw, enrolled]) => setBiometricAvailable(hasHw && enrolled))
+        .catch(() => setBiometricAvailable(false));
+    }
   }, []);
 
   useFocusEffect(
@@ -95,6 +132,43 @@ export default function SettingsScreen() {
       loadSettingsData();
     }, [loadSettingsData])
   );
+
+  const handleToggleBiometric = async (nextVal: boolean) => {
+    if (Platform.OS === 'web') return;
+    if (!nextVal) {
+      await setBiometricLockEnabled(false);
+      setBiometricEnabled(false);
+      setMessage('已关闭应用面容 / 指纹安全锁。');
+      return;
+    }
+
+    const [hasHw, enrolled] = await Promise.all([
+      LocalAuthentication.hasHardwareAsync(),
+      LocalAuthentication.isEnrolledAsync(),
+    ]);
+    if (!hasHw || !enrolled) {
+      setBiometricAvailable(false);
+      Alert.alert(
+        '暂不可用',
+        '当前设备尚未录入面容 ID 或指纹信息，请先在手机「系统设置」中完成录入后再开启。'
+      );
+      return;
+    }
+
+    const auth = await LocalAuthentication.authenticateAsync({
+      promptMessage: '验证面容 / 指纹以启用应用安全锁',
+      cancelLabel: '取消',
+      fallbackLabel: '使用设备密码',
+    });
+    if (!auth.success) {
+      setMessage('身份验证未通过，安全锁未开启。');
+      return;
+    }
+
+    await setBiometricLockEnabled(true);
+    setBiometricEnabled(true);
+    setMessage('已开启应用安全锁，每次打开或从后台返回时将需要身份验证。');
+  };
 
   const handleSaveAI = async () => {
     await saveAISettings(settings);
@@ -136,7 +210,7 @@ export default function SettingsScreen() {
       setShowIndicatorPicker(false);
       return;
     }
-    const def = getIndicatorDef(code);
+    const def = getIndicatorDef(code, customIndicators);
     setRuleDrafts((prev) => [
       ...prev,
       {
@@ -147,6 +221,16 @@ export default function SettingsScreen() {
       },
     ]);
     setShowIndicatorPicker(false);
+  };
+
+  const handleAppendRulePreset = (typeKey: 'blood_routine' | 'biochemistry' | 'coagulation') => {
+    const presetList = ALERT_RULE_PRESETS_BY_TYPE[typeKey];
+    setRuleDrafts((prev) => {
+      const existing = new Set(prev.map((d) => d.code));
+      const added = toAlertRuleDrafts(presetList.filter((r) => !existing.has(r.code)));
+      return [...prev, ...added];
+    });
+    setMessage(`已追加「${REPORT_TYPE_LABELS[typeKey]}」常见警戒阈值，请按需微调后点击保存。`);
   };
 
   const handleExportBackup = async () => {
@@ -306,7 +390,9 @@ export default function SettingsScreen() {
         </View>
 
         {ruleDrafts.map((draft, idx) => {
-          const def = getIndicatorDef(draft.code);
+          const def = getIndicatorDef(draft.code, customIndicators);
+          const rType = mapIndicatorCategoryToReportType(def?.category);
+          const badgeColors = REPORT_TYPE_BADGE_COLORS[rType];
           return (
             <View
               key={draft.code}
@@ -319,9 +405,22 @@ export default function SettingsScreen() {
               ]}>
               <View style={styles.ruleTop}>
                 <View style={{ flex: 1 }}>
-                  <Text style={[styles.ruleName, { color: palette.text }]}>
-                    {def?.nameCn ?? draft.code}
-                  </Text>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                    <Text style={[styles.ruleName, { color: palette.text }]}>
+                      {def?.nameCn ?? draft.code}
+                    </Text>
+                    <View
+                      style={{
+                        backgroundColor: badgeColors.bg,
+                        paddingHorizontal: 6,
+                        paddingVertical: 1,
+                        borderRadius: 999,
+                      }}>
+                      <Text style={{ fontSize: 10, fontWeight: '700', color: badgeColors.text }}>
+                        {REPORT_TYPE_LABELS[rType]}
+                      </Text>
+                    </View>
+                  </View>
                   <Text style={{ fontSize: 11, color: palette.textMuted }}>
                     {draft.code}
                     {def?.unit ? ` · ${def.unit}` : ''}
@@ -393,41 +492,98 @@ export default function SettingsScreen() {
           );
         })}
 
+        <View style={styles.presetRow}>
+          <Pressable
+            onPress={() => setRuleDrafts(toAlertRuleDrafts(DEFAULT_INDICATOR_ALERT_RULES))}
+            style={[styles.presetChip, { borderColor: palette.border, backgroundColor: palette.cardAlt }]}>
+            <Text style={{ fontSize: 11, fontWeight: '600', color: palette.textSecondary }}>
+              恢复默认规则
+            </Text>
+          </Pressable>
+          <Pressable
+            onPress={() => handleAppendRulePreset('biochemistry')}
+            style={[styles.presetChip, { borderColor: '#0284C7', backgroundColor: '#E0F2FE' }]}>
+            <Text style={{ fontSize: 11, fontWeight: '700', color: '#0369A1' }}>
+              + 追加肝肾功预设
+            </Text>
+          </Pressable>
+          <Pressable
+            onPress={() => handleAppendRulePreset('coagulation')}
+            style={[styles.presetChip, { borderColor: '#7C3AED', backgroundColor: '#EDE9FE' }]}>
+            <Text style={{ fontSize: 11, fontWeight: '700', color: '#6D28D9' }}>
+              + 追加凝血预设
+            </Text>
+          </Pressable>
+        </View>
+
         <View style={styles.inlineActionRow}>
           <Pressable
             onPress={() => setShowIndicatorPicker((p) => !p)}
             style={[styles.outlineBtn, { borderColor: palette.primary, backgroundColor: palette.primarySurface }]}>
             <Ionicons name="add" size={16} color={palette.primaryDark} />
             <Text style={{ fontSize: 12, fontWeight: '700', color: palette.primaryDark }}>
-              {showIndicatorPicker ? '收起指标列表' : '添加指标规则'}
-            </Text>
-          </Pressable>
-          <Pressable
-            onPress={() => setRuleDrafts(toAlertRuleDrafts(DEFAULT_INDICATOR_ALERT_RULES))}
-            style={[styles.outlineBtn, { borderColor: palette.border, backgroundColor: palette.cardAlt }]}>
-            <Text style={{ fontSize: 12, fontWeight: '600', color: palette.textSecondary }}>
-              恢复预设规则
+              {showIndicatorPicker ? '收起指标列表' : '按分类添加单项指标'}
             </Text>
           </Pressable>
         </View>
 
         {showIndicatorPicker ? (
-          <View style={styles.presetRow}>
-            {CBC_INDICATORS.filter((ind) => !ruleDrafts.some((d) => d.code === ind.code)).map(
-              (ind) => (
-                <Pressable
-                  key={ind.code}
-                  onPress={() => handleAddRuleCode(ind.code)}
-                  style={[
-                    styles.presetChip,
-                    { backgroundColor: palette.cardAlt, borderColor: palette.border },
-                  ]}>
-                  <Text style={{ fontSize: 12, fontWeight: '600', color: palette.text }}>
-                    + {ind.nameCn} ({ind.code})
-                  </Text>
-                </Pressable>
-              )
-            )}
+          <View style={{ gap: 8 }}>
+            <View style={styles.presetRow}>
+              {(
+                [
+                  { key: 'all', label: '全部' },
+                  { key: 'blood_routine', label: '血常规' },
+                  { key: 'biochemistry', label: '肝肾功/生化' },
+                  { key: 'coagulation', label: '凝血功能' },
+                  { key: 'other', label: '自定义' },
+                ] as const
+              ).map((tab) => {
+                const active = rulePickerType === tab.key;
+                return (
+                  <Pressable
+                    key={tab.key}
+                    onPress={() => setRulePickerType(tab.key)}
+                    style={[
+                      styles.presetChip,
+                      {
+                        backgroundColor: active ? palette.primary : palette.card,
+                        borderColor: active ? palette.primary : palette.border,
+                      },
+                    ]}>
+                    <Text
+                      style={{
+                        fontSize: 11,
+                        fontWeight: '700',
+                        color: active ? '#FFFFFF' : palette.textSecondary,
+                      }}>
+                      {tab.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+            <View style={styles.presetRow}>
+              {[...CBC_INDICATORS, ...customIndicators.map(customIndicatorToDefinition)]
+                .filter((ind) => {
+                  if (ruleDrafts.some((d) => d.code === ind.code)) return false;
+                  if (rulePickerType === 'all') return true;
+                  return mapIndicatorCategoryToReportType(ind.category) === rulePickerType;
+                })
+                .map((ind) => (
+                  <Pressable
+                    key={ind.code}
+                    onPress={() => handleAddRuleCode(ind.code)}
+                    style={[
+                      styles.presetChip,
+                      { backgroundColor: palette.cardAlt, borderColor: palette.border },
+                    ]}>
+                    <Text style={{ fontSize: 12, fontWeight: '600', color: palette.text }}>
+                      + {ind.nameCn} ({ind.code})
+                    </Text>
+                  </Pressable>
+                ))}
+            </View>
           </View>
         ) : null}
 
@@ -470,6 +626,38 @@ export default function SettingsScreen() {
           <Ionicons name="chevron-forward" size={16} color={palette.primaryDark} />
         </Pressable>
       </View>
+
+      {Platform.OS !== 'web' && (
+        <View style={[styles.card, { backgroundColor: palette.card, borderColor: palette.border }]}>
+          <View style={styles.ruleTop}>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.cardTitle, { color: palette.text }]}>
+                隐私安全锁（面容 ID / 指纹）
+              </Text>
+              <Text style={[styles.cardSub, { color: palette.textSecondary, marginTop: 2 }]}>
+                开启后，启动应用或从后台返回时需要通过生物识别或设备锁屏密码验证才可查看检验与用药档案。
+              </Text>
+              {Platform.OS === 'ios' &&
+                Constants.executionEnvironment === ExecutionEnvironment.StoreClient && (
+                  <Text style={{ fontSize: 11, color: palette.info, marginTop: 4 }}>
+                    提示：当前运行在 iOS Expo Go 中，受容器系统权限限制会回退为锁屏密码；使用 Development Build 或正式安装包即可直接启用 Face ID。
+                  </Text>
+                )}
+              {!biometricAvailable && (
+                <Text style={{ fontSize: 11, color: palette.high, marginTop: 4 }}>
+                  检测到本机尚未开启或录入面容 / 指纹，请先前往系统设置启用。
+                </Text>
+              )}
+            </View>
+            <Switch
+              value={biometricEnabled}
+              onValueChange={(val) => void handleToggleBiometric(val)}
+              trackColor={{ false: palette.border, true: palette.primarySoft }}
+              thumbColor={biometricEnabled ? palette.primary : '#F8FAFC'}
+            />
+          </View>
+        </View>
+      )}
 
       {/* Local Data & Backup */}
       <View style={[styles.card, { backgroundColor: palette.card, borderColor: palette.border }]}>

@@ -21,8 +21,10 @@ import {
   FormLabel,
   SelectDropdown,
 } from '@/components/FormFeedback';
+import { ProfileSwitcher } from '@/components/ProfileSwitcher';
 import { useAppPalette } from '@/constants/palette';
 import {
+  DEFAULT_PROFILE_ID,
   WEEKDAY_SHORT_LABELS,
   computeMedicationStockForecast,
   deleteMedication,
@@ -30,12 +32,15 @@ import {
   formatMedicationDosageSummary,
   formatMedicationScheduleSummary,
   formatSlotDosageText,
+  getActiveProfileId,
   getDailyTotalDose,
   getDoseAmountForTime,
   getLogsForDate,
   getLogsForDateRange,
   isMedicationScheduledOnDate,
   listMedications,
+  listProfiles,
+  normalizeProfileId,
   parseValidDateUtc,
   roundStockQty,
   saveMedication,
@@ -51,6 +56,7 @@ import type {
   MedicationLog,
   MedicationPlan,
   MedicationScheduleType,
+  MemberProfile,
 } from '@/types/domain';
 
 const PRESET_TIMES = ['07:30', '08:00', '08:30', '12:00', '18:00', '20:00', '22:00'];
@@ -138,6 +144,8 @@ export default function MedicationsScreen() {
   const [plans, setPlans] = useState<MedicationPlan[]>([]);
   const [todayLogs, setTodayLogs] = useState<MedicationLog[]>([]);
   const [monthLogs, setMonthLogs] = useState<MedicationLog[]>([]);
+  const [profiles, setProfiles] = useState<MemberProfile[]>([]);
+  const [activeProfileId, setActiveProfileIdState] = useState<string>(DEFAULT_PROFILE_ID);
 
   const todayStr = formatDateStr();
   const nowDate = new Date();
@@ -212,16 +220,27 @@ export default function MedicationsScreen() {
     [calYear, calMonth]
   );
 
-  const loadAll = useCallback(async () => {
-    const [medList, tLogs, mLogs] = await Promise.all([
-      listMedications(),
-      getLogsForDate(todayStr),
-      getLogsForDateRange(monthStart, monthEnd),
-    ]);
-    setPlans(medList);
-    setTodayLogs(tLogs);
-    setMonthLogs(mLogs);
-  }, [todayStr, monthStart, monthEnd]);
+  const loadAll = useCallback(
+    async (overrideProfileId?: string) => {
+      const [profileList, storedActiveId] = await Promise.all([
+        listProfiles(),
+        getActiveProfileId(),
+      ]);
+      const profId = normalizeProfileId(overrideProfileId ?? storedActiveId);
+      setProfiles(profileList);
+      setActiveProfileIdState(profId);
+
+      const [medList, tLogs, mLogs] = await Promise.all([
+        listMedications(profId),
+        getLogsForDate(todayStr),
+        getLogsForDateRange(monthStart, monthEnd),
+      ]);
+      setPlans(medList);
+      setTodayLogs(tLogs);
+      setMonthLogs(mLogs);
+    },
+    [todayStr, monthStart, monthEnd]
+  );
 
   useFocusEffect(
     useCallback(() => {
@@ -542,6 +561,7 @@ export default function MedicationsScreen() {
 
     await saveMedication({
       id: editingId ?? undefined,
+      profileId: activeProfileId,
       createdAt: existingCreatedAt,
       name: name.trim(),
       dosage: autoDosageLabel,
@@ -778,8 +798,13 @@ export default function MedicationsScreen() {
     return `周${WEEKDAY_SHORT_LABELS[new Date(utc).getUTCDay()]}`;
   }, [selectedDateStr]);
 
-  const monthTakenCount = monthLogs.filter((l) => l.status === 'taken').length;
-  const monthSkippedCount = monthLogs.filter((l) => l.status === 'skipped').length;
+  const profilePlanIdSet = useMemo(() => new Set(plans.map((p) => p.id)), [plans]);
+  const monthTakenCount = monthLogs.filter(
+    (l) => l.status === 'taken' && profilePlanIdSet.has(l.planId)
+  ).length;
+  const monthSkippedCount = monthLogs.filter(
+    (l) => l.status === 'skipped' && profilePlanIdSet.has(l.planId)
+  ).length;
 
   const modalStockForecast = useMemo(() => {
     if (!stockTrackingEnabled || !parsedDosePerTimePreview.allValid) return null;
@@ -849,6 +874,17 @@ export default function MedicationsScreen() {
 
   return (
     <View style={[styles.container, { backgroundColor: palette.background }]}>
+      {profiles.length > 0 && (
+        <View style={{ paddingHorizontal: 16, paddingTop: 10 }}>
+          <ProfileSwitcher
+            profiles={profiles}
+            activeProfileId={activeProfileId}
+            onProfileChange={(nextId) => {
+              void loadAll(nextId);
+            }}
+          />
+        </View>
+      )}
       {/* Top 3-Segment Switch + Add Button */}
       <View style={styles.topBar}>
         <View style={[styles.segmentWrap, { backgroundColor: palette.cardAlt }]}>

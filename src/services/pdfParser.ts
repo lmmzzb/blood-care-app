@@ -12,7 +12,7 @@ import {
   uint8ToBase64,
 } from '@/services/pdfInspector';
 import { inspectPdfOnWeb } from '@/services/pdfWebRenderer';
-import type { AISettings, ReportValueInput } from '@/types/domain';
+import type { AISettings, CustomIndicatorDef, ReportValueInput } from '@/types/domain';
 
 export { inspectPdfBytes, uint8ToBase64 };
 export type { EmbeddedImageAsset, PdfInspectionResult };
@@ -196,7 +196,7 @@ const AI_JSON_SCHEMA_INSTRUCTION = `严格返回纯 JSON（不要输出 Markdown
   "hospitalName": "医院名称，若无则填空字符串",
   "indicators": [
     {
-      "code": "标准英文缩写代码，如 WBC, NEUT_PCT, LYMPH_PCT, MONO_PCT, EOS_PCT, BASO_PCT, NEUT_ABS, LYMPH_ABS, MONO_ABS, EOS_ABS, BASO_ABS, RBC, HGB, HCT, MCV, MCH, MCHC, RDW_CV, RDW_SD, PLT, MPV, PDW, PCT, P_LCR, CRP, HS_CRP",
+      "code": "标准英文缩写代码，如 WBC, NEUT_PCT, LYMPH_PCT, MONO_PCT, EOS_PCT, BASO_PCT, NEUT_ABS, LYMPH_ABS, MONO_ABS, EOS_ABS, BASO_ABS, RBC, HGB, HCT, MCV, MCH, MCHC, RDW_CV, RDW_SD, RET_PCT, RET_ABS, FERR, PLT, MPV, PDW, PCT, P_LCR, CRP, HS_CRP, ESR, SAA, ALT, AST, TBIL, ALB, LDH, CREA, UREA, UA, PT, INR, APTT, FIB, D_DIMER，其它项目请保留化验单上的英文缩写",
       "name": "中文指标名称",
       "value": 数值(number),
       "unit": "单位",
@@ -207,8 +207,8 @@ const AI_JSON_SCHEMA_INSTRUCTION = `严格返回纯 JSON（不要输出 Markdown
 }
 注意：只提取化验单上真实存在且带有明确数值的指标（如遇到 ----- 或未测项请跳过），不要臆造数据。`;
 
-const AI_SYSTEM_PROMPT = `你是专业的医院血常规化验单结构化提取助手。
-请从用户提供的化验单文本或图片中提取血常规信息，${AI_JSON_SCHEMA_INSTRUCTION}`;
+const AI_SYSTEM_PROMPT = `你是专业的医院血液及伴随生化/凝血检验报告结构化提取助手。
+请从用户提供的化验单文本或图片中提取检验信息，${AI_JSON_SCHEMA_INSTRUCTION}`;
 
 interface RawAIResponse {
   reportDate?: string;
@@ -432,8 +432,9 @@ export async function parsePdfDocument(
   let aiFallbackWarning = initialTextAttempt.warning;
   let partialMeta = initialTextAttempt.meta ?? null;
 
-  // Case 1.5 (Web only): Fallback to browser PDF.js for encrypted/CMap/vector-outlined PDFs
+  // Case 1.5 (Web & Native WebView): Fallback to PDF.js for encrypted/CMap/vector-outlined/multi-page PDFs
   let usedWebRender = false;
+  let renderedPageCount = 1;
   const webInspection = await inspectPdfOnWeb(bytes).catch(() => null);
   if (webInspection) {
     if (webInspection.extractedText.length >= 20) {
@@ -443,13 +444,15 @@ export async function parsePdfDocument(
       aiFallbackWarning = webTextAttempt.warning ?? aiFallbackWarning;
       partialMeta = webTextAttempt.meta ?? partialMeta;
     }
-    if (!embeddedImage && webInspection.renderedImageBase64) {
+    const webPageCount = webInspection.renderedPageCount ?? 1;
+    if (webInspection.renderedImageBase64 && (!embeddedImage || webPageCount > 1)) {
       embeddedImage = {
         base64: webInspection.renderedImageBase64,
         mimeType: webInspection.renderedMimeType,
         pixelArea: 1,
       };
       usedWebRender = true;
+      renderedPageCount = webPageCount;
     }
   }
 
@@ -463,7 +466,9 @@ export async function parsePdfDocument(
         extractedText,
         parseMethod: 'ai_vision',
         warning: usedWebRender
-          ? '检测到该 PDF 无可直接提取的文本层（可能是扫描件或文字转曲防篡改报告），已在本地渲染为图像。请前往「设置」配置支持视觉的多模态 AI API Key 后重新导入，或先手动录入。'
+          ? renderedPageCount > 1
+            ? `检测到该多页 PDF 无可直接提取的文本层，已在本地将前 ${renderedPageCount} 页拼接为图像。请前往「设置」配置支持视觉的多模态 AI API Key 后重新导入，或先手动录入。`
+            : '检测到该 PDF 无可直接提取的文本层（可能是扫描件或文字转曲防篡改报告），已在本地渲染为图像。请前往「设置」配置支持视觉的多模态 AI API Key 后重新导入，或先手动录入。'
           : '检测到该 PDF 为扫描件或图片型报告，需要前往「设置」配置支持视觉的多模态 AI API Key 才能自动识别，或先在下方手动录入。',
       };
     }
@@ -479,7 +484,9 @@ export async function parsePdfDocument(
       extractedText:
         extractedText ||
         (usedWebRender
-          ? '（已本地渲染 PDF 页面并调用 AI 视觉模型识别）'
+          ? renderedPageCount > 1
+            ? `（已本地将 PDF 前 ${renderedPageCount} 页垂直拼接并调用 AI 视觉模型识别）`
+            : '（已本地渲染 PDF 页面并调用 AI 视觉模型识别）'
           : '（通过 AI 视觉模型从扫描件 PDF 图像中提取）'),
       parseMethod: 'ai_vision',
     };
@@ -510,8 +517,11 @@ export async function parsePdfDocument(
   };
 }
 
-export function createEmptyIndicatorRow(code: string): ReportValueInput {
-  const def = getIndicatorDef(code) ?? CBC_INDICATORS[0];
+export function createEmptyIndicatorRow(
+  code: string,
+  customDefs?: CustomIndicatorDef[]
+): ReportValueInput {
+  const def = getIndicatorDef(code, customDefs) ?? CBC_INDICATORS[0];
   return {
     indicatorCode: def.code,
     indicatorName: def.nameCn,

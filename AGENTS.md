@@ -31,35 +31,38 @@
 ```text
 src/
 ├── app/                          # Expo Router 页面路由
-│   ├── _layout.tsx               # 根 Stack 布局：初始化通知与数据库、控制 SplashScreen、注册 modal/详情/设置页
+│   ├── _layout.tsx               # 根 Stack 布局：初始化通知与数据库、控制 SplashScreen、注册页面路由与原生端面容/指纹锁遮罩
 │   ├── (tabs)/
 │   │   ├── _layout.tsx           # 底部 4 Tab（总览/报告/趋势/用药），右上角统一跳转 /settings
-│   │   ├── index.tsx             # 首页总览：档案计数、4 种快速导入入口、今日用药打卡进度、最近一次报告异常摘要
-│   │   ├── reports.tsx           # 报告列表：按医院/日期/备注/文件名搜索、仅看异常筛选、跳转详情或导入页
-│   │   ├── trends.tsx            # 趋势分析：指标切换条、SVG 趋势图、统计卡片（最新/最高/最低/变化）、临床说明、历史列表
-│   │   └── medications.tsx       # 用药与打卡：今日打卡、月度服药日历（补卡/跳过）与复杂频次用药计划（每日/隔N天/每周固定日）
-│   ├── import-report.tsx         # 导入/编辑报告（modal）：支持 mode=pdf|image|text|manual 及 editId 编辑已有报告
+│   │   ├── index.tsx             # 首页总览：家庭成员切换、档案计数、4 种快速导入入口、复查日程、今日用药打卡与异常摘要
+│   │   ├── reports.tsx           # 报告列表：按成员隔离、医院/日期/备注/文件名搜索、仅看异常筛选、跳转详情或导入页
+│   │   ├── trends.tsx            # 趋势分析：按成员隔离、指标切换条、SVG 趋势图、统计卡片、临床说明、历史列表
+│   │   └── medications.tsx       # 用药与打卡：按成员隔离、今日打卡、月度服药日历、分时段差异剂量与动态余量监测（0-15天提前提醒下拉）
+│   ├── import-report.tsx         # 导入/编辑报告（modal）：支持成员归属、内置+自定义指标检索新建、pdf|image|text|manual
 │   ├── compare-reports.tsx       # 多期报告横向对比矩阵：固定左侧指标列，横向滚动多期数值与较前次差值
-│   ├── recheck-plans.tsx         # 多项目复查计划管理：按检查分类独立设置周期/单次复查、提前提醒天数、注意事项与完成顺延
-│   ├── report/[id].tsx           # 报告详情：按白细胞/红细胞/血小板/炎性指标分组展示，点击指标跳对应趋势页，支持编辑与删除
-│   └── settings.tsx              # 设置与备份：OpenAI 兼容接口配置、指标警戒阈值、多项目复查入口、JSON 导出/恢复与清空数据
+│   ├── recheck-plans.tsx         # 多项目复查计划管理：按成员隔离、按检查分类独立设置周期/单次复查、提前提醒天数、注意事项与完成顺延
+│   ├── report/[id].tsx           # 报告详情：按白细胞/红细胞/血小板/炎性/生化/凝血/自定义分组展示，点击指标跳对应趋势页
+│   └── settings.tsx              # 设置与备份：OpenAI 兼容接口配置、指标警戒阈值、多项目复查入口、原生生物识别锁、JSON 导出/恢复与清空数据
 ├── components/
 │   ├── BloodTrendChart.tsx       # 纯 SVG 趋势折线图：含参考范围绿色背景带、事件/用药节点叠加、点击交互选中数据点
-│   ├── FlagBadge.tsx             # 指标异常徽标（normal / high ↑ / low ↓）
+│   ├── FlagBadge.tsx             # 指标异常徽标（normal / high ↑ / low ↓ + critical 重点警戒）
+│   ├── FormFeedback.tsx          # 表单校验与内嵌选择器：FormLabel (* 必填)、FieldErrorText、FormErrorSummary、SelectDropdown
 │   ├── MedicalDisclaimer.tsx     # 医疗免责声明卡片
+│   ├── PdfNativeBridge.tsx       # 原生端隐藏 WebView PDF.js 桥接：多页文本提取与前 3 页垂直画布拼接渲染
+│   ├── ProfileSwitcher.tsx         # 家庭成员档案横向切换栏与新建/编辑/删除成员弹窗
 │   └── VisitSummaryModal.tsx     # 一键复诊摘要预览、编辑、复制（expo-clipboard）与系统分享弹窗
 ├── constants/
-│   ├── cbcIndicators.ts          # 26 项内置血常规与炎性指标定义、别名索引、computeFlag、matchIndicatorByName
+│   ├── cbcIndicators.ts          # 44 项内置检验指标（血常规/炎性/肝肾功生化/凝血）与自定义指标映射、别名索引、computeFlag
 │   └── palette.ts                # 浅色/深色主题色板（AppPalette / useAppPalette）
 ├── db/
 │   ├── database.ts               # 对外统一数据访问入口（转发 storageDriver 并提供 getReportById/getIndicatorTrend/JSON 导入导出）
-│   ├── shared.ts                 # 跨端共享逻辑：ID 生成、normalizeReportForSave、演示种子数据 buildSeedData、StorageDriver 接口
+│   ├── shared.ts                 # 跨端共享逻辑：ID 生成、多成员过滤、normalizeReportForSave、演示种子数据、StorageDriver 接口
 │   ├── storageDriver.ts          # 原生端实现（expo-sqlite，数据库 blood_care.db）
 │   └── storageDriver.web.ts      # Web 端实现（localStorage，键 blood_care_local_store_v1，通过平台后缀自动解析）
 ├── services/
 │   ├── pdfInspector.ts           # 纯 JS PDF 对象/ObjStm/ToUnicode CMap 文本提取与最大内嵌图像（JPEG / FlateDecode->PNG）提取
-│   ├── pdfWebRenderer.ts         # 原生端占位（返回 null），与 Web 端平台后缀自动解析
-│   ├── pdfWebRenderer.web.ts     # Web 端兜底（pdfjs-dist）：提取加密/特殊字体文本，或将扫描/转曲页面渲染为 JPEG 供视觉 AI 识别
+│   ├── pdfWebRenderer.ts         # 多页画布拼接纯布局算法 computeStitchedCanvasLayout 及原生桥接注册
+│   ├── pdfWebRenderer.web.ts     # Web 端兜底（pdfjs-dist）：提取加密/特殊字体文本，或将前 3 页扫描/转曲页面拼接为 JPEG
 │   ├── pdfParser.ts              # 化验单本地规则解析、OpenAI 兼容文本/视觉解析与多级降级链路
 │   ├── notifications.ts          # expo-notifications 每日用药提醒与一次性复查提醒封装（Android channel: medication-reminders / recheck-reminders）
 │   ├── backup.ts                 # JSON 备份导出（原生写入缓存后调用系统分享；Web 触发 Blob 下载）
@@ -73,28 +76,31 @@ src/
 ## 4. 数据模型与存储设计
 
 ### 核心实体（`src/types/domain.ts`）
-- **`ReportRecord` / `ReportWithValues` / `ReportValue`**：检验报告主表及其指标明细；`sourceType` 为 `'pdf' | 'image' | 'text' | 'manual' | 'sample'`；`flag` 为 `'normal' | 'high' | 'low'`。
-- **`MedicationPlan`**：用药计划，含 `timesOfDay: string[]`（如 `["08:00", "22:00"]`）、`dosePerTime?: Record<string, number>`（支持早晚不同剂量）、`scheduleType?: 'daily' | 'interval_days' | 'weekdays'`、`intervalDays`、`weekdays`、`startDate`、`endDate`、`reminderEnabled`、`notificationIds`、`active`、`note`，以及按每日动态总用量计算的药量余量监测字段（`stockTrackingEnabled`、`stockQuantity`、`stockUnit`、`doseAmountPerIntake`、`stockLowThresholdDays`、`stockUpdatedAt`、`stockNotificationId`）。
+- **`MemberProfile`**：多家庭成员档案（`id`、`name`、`relation`、`avatarColor`、`createdAt`），默认 `'profile_self'`（本人）。
+- **`CustomIndicatorDef`**：用户自定义化验指标定义（`code`、`nameCn`、`unit`、`refLow`、`refHigh`、`category`），持久化于 `app_settings`。
+- **`ReportRecord` / `ReportWithValues` / `ReportValue`**：检验报告主表及其指标明细（含 `profileId` 与 `reportType?: 'blood_routine' | 'biochemistry' | 'coagulation' | 'other'`）；`sourceType` 为 `'pdf' | 'image' | 'text' | 'manual' | 'sample'`；`flag` 为 `'normal' | 'high' | 'low'`。支持按指标自动推断或手动切换报告类型，并在列表、对比、趋势、复查顺延与警戒阈值全链路分类联动。
+- **`MedicationPlan`**：用药计划（含 `profileId`），含 `timesOfDay: string[]`（如 `["08:00", "22:00"]`）、`dosePerTime?: Record<string, number>`（支持早晚不同剂量）、`scheduleType?: 'daily' | 'interval_days' | 'weekdays'`、`intervalDays`、`weekdays`、`startDate`、`endDate`、`reminderEnabled`、`notificationIds`、`active`、`note`，以及按每日动态总用量计算的药量余量监测字段（`stockTrackingEnabled`、`stockQuantity`、`stockUnit`、`doseAmountPerIntake`、`stockLowThresholdDays` 支持 0–15 天下拉、`stockUpdatedAt`、`stockNotificationId`）。
 - **`MedicationLog`**：按天和计划时间点的服药打卡记录（`dateStr: YYYY-MM-DD`，`scheduledTime: HH:mm`，`status: 'taken' | 'skipped'`）。
-- **`HealthEvent`**：首页事件天数记录（`title`、`eventDate: YYYY-MM-DD`、`note`），通过 `computeEventDayStats` 按 UTC 日历天计算已过去/还有多少天。
+- **`HealthEvent`**：首页事件天数记录（含 `profileId`、`title`、`eventDate: YYYY-MM-DD`、`note`），通过 `computeEventDayStats` 按 UTC 日历天计算已过去/还有多少天。
 - **`IndicatorAlertRule`**：个人重点指标警戒线规则（`code`、`minCritical`、`maxCritical`、`enabled`），通过 `evaluateIndicatorAlert` 计算 `isCritical` 并在首页/列表/详情标红提示。
-- **`RecheckPlan`**：多项目复查日程（`title`、`category`、`mode: 'recurring' | 'once'`、`intervalDays`、`nextDateStr`、`remindTime`、`advanceDays`、`note`、`lastCompletedDateStr`、`enabled`、`notificationId`），支持不同检查项目分别管理与完成顺延。
+- **`RecheckPlan`**：多项目复查日程（含 `profileId`、`title`、`category`、`mode: 'recurring' | 'once'`、`intervalDays`、`nextDateStr`、`remindTime`、`advanceDays`、`note`、`lastCompletedDateStr`、`enabled`、`notificationId`），支持不同检查项目分别管理与完成顺延。
 - **`AISettings`**：`providerName`、`apiBaseUrl`、`apiKey`、`modelName`（默认 `https://api.openai.com/v1` / `gpt-4o-mini`）。
-- **`BackupPayload`**：`version: 1` 的全量备份 JSON 结构（含 `alertRules` 与 `recheckPlans`，同时兼容旧版 `recheckReminder` 导入；导出时剥离 `apiKey` 与 `notificationId`）。
+- **`BackupPayload`**：`version: 1` 的全量备份 JSON 结构（含 `profiles`、`activeProfileId`、`customIndicators`、`alertRules` 与 `recheckPlans`，兼容旧版无成员字段与 `recheckReminder` 导入；导出时剥离 `apiKey` 与设备 `notificationId`）。
 
 ### SQLite 表结构（`src/db/storageDriver.ts`）
-- `reports`、`report_values`（`FOREIGN KEY report_id ON DELETE CASCADE`）
-- `medications`、`medication_logs`（`FOREIGN KEY plan_id ON DELETE CASCADE`）
-- `health_events`（首页事件记录）
-- `app_settings`（KV 表：存 `has_seeded`、`ai_settings`、`alert_rules`、`recheck_plans`）
-- **首次启动初始化**：`initDatabase()` 检查 `app_settings.has_seeded`，若不存在则自动写入 `buildSeedData()` 内的 **3 份示例血常规报告 + 2 个示例用药计划**。
+- `profiles`（成员档案表）
+- `reports`、`report_values`（`FOREIGN KEY report_id ON DELETE CASCADE`；`reports` 含 `profile_id`）
+- `medications`、`medication_logs`（`FOREIGN KEY plan_id ON DELETE CASCADE`；`medications` 含 `profile_id`、`dose_per_time_json` 与库存列）
+- `health_events`（首页事件记录，含 `profile_id`）
+- `app_settings`（KV 表：存 `has_seeded`、`active_profile_id`、`ai_settings`、`alert_rules`、`recheck_plans`、`custom_indicators`、`biometric_lock_enabled`）
+- **首次启动初始化**：`initDatabase()` 确保默认 `profile_self` 档案存在，并检查 `app_settings.has_seeded`，若不存在则自动写入 `buildSeedData()` 内的 **3 份示例血常规报告 + 2 个示例用药计划**。
 
 ---
 
 ## 5. 核心业务流程速记
 
 ### A. 检验报告导入与解析（`pdfParser.ts` + `import-report.tsx`）
-1. **内置标准库（`cbcIndicators.ts`）**：共 **26 项**指标（`wbc` 11 项、`rbc` 8 项、`plt` 5 项、`inflammation` 2 项），`KEY_TREND_CODES` 默认关注 8 项（`WBC, HGB, PLT, NEUT_PCT, LYMPH_PCT, RBC, NEUT_ABS, CRP`）。
+1. **内置标准库与自定义扩展（`cbcIndicators.ts`）**：内置 **44 项**指标（`wbc` 11 项、`rbc` 11 项、`plt` 5 项、`inflammation` 4 项、`biochem` 8 项、`coagulation` 5 项），支持在导入页新建自定义指标并保存复用于后续报告、详情分组与趋势图；`KEY_TREND_CODES` 默认关注 8 项（`WBC, HGB, PLT, NEUT_PCT, LYMPH_PCT, RBC, NEUT_ABS, CRP`）。
 2. **PDF 解析链路（`pdfInspector.ts` + `pdfParser.ts` `parsePdfDocument`）**：
    - `inspectPdfBytes` 解析 PDF 间接对象与 `/ObjStm` 对象流：
      - 解析字体 `/ToUnicode` CMap（`beginbfchar` / `beginbfrange`）并结合 `q/Q/cm/Tm/Td` `(x, y)` 坐标重建表格行文本。

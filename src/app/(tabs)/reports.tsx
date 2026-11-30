@@ -11,21 +11,35 @@ import {
 } from 'react-native';
 
 import { FlagBadge } from '@/components/FlagBadge';
+import { ProfileSwitcher } from '@/components/ProfileSwitcher';
 import { VisitSummaryModal } from '@/components/VisitSummaryModal';
-import { evaluateIndicatorAlert, formatIndicatorValue } from '@/constants/cbcIndicators';
+import {
+  REPORT_TYPE_BADGE_COLORS,
+  REPORT_TYPE_LABELS,
+  REPORT_TYPE_ORDER,
+  evaluateIndicatorAlert,
+  formatIndicatorValue,
+  normalizeReportType,
+} from '@/constants/cbcIndicators';
 import { useAppPalette } from '@/constants/palette';
 import {
+  DEFAULT_PROFILE_ID,
   findNearestEventForDate,
+  getActiveProfileId,
   getAlertRules,
   listEvents,
   listMedications,
+  listProfiles,
   listReports,
+  normalizeProfileId,
 } from '@/db/database';
 import type {
   HealthEvent,
   IndicatorAlertRule,
   MedicationPlan,
+  MemberProfile,
   ReportSourceType,
+  ReportType,
   ReportWithValues,
 } from '@/types/domain';
 
@@ -44,15 +58,26 @@ export default function ReportsScreen() {
   const [medications, setMedications] = useState<MedicationPlan[]>([]);
   const [events, setEvents] = useState<HealthEvent[]>([]);
   const [alertRules, setAlertRules] = useState<IndicatorAlertRule[]>([]);
+  const [profiles, setProfiles] = useState<MemberProfile[]>([]);
+  const [activeProfileId, setActiveProfileIdState] = useState<string>(DEFAULT_PROFILE_ID);
+  const [typeFilter, setTypeFilter] = useState<'all' | ReportType>('all');
   const [query, setQuery] = useState('');
   const [onlyAbnormal, setOnlyAbnormal] = useState(false);
   const [summaryOpen, setSummaryOpen] = useState(false);
 
-  const loadReports = useCallback(async () => {
+  const loadReports = useCallback(async (overrideProfileId?: string) => {
+    const [profileList, storedActiveId] = await Promise.all([
+      listProfiles(),
+      getActiveProfileId(),
+    ]);
+    const profId = normalizeProfileId(overrideProfileId ?? storedActiveId);
+    setProfiles(profileList);
+    setActiveProfileIdState(profId);
+
     const [data, medList, eventList, rules] = await Promise.all([
-      listReports(),
-      listMedications(),
-      listEvents(),
+      listReports(profId),
+      listMedications(profId),
+      listEvents(profId),
       getAlertRules(),
     ]);
     setReports(data);
@@ -72,6 +97,9 @@ export default function ReportsScreen() {
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return reports.filter((rep) => {
+      if (typeFilter !== 'all' && normalizeReportType(rep.reportType) !== typeFilter) {
+        return false;
+      }
       const hasAttention = rep.values.some((v) => {
         const ev = evaluateIndicatorAlert(v.value, v.refLow, v.refHigh, ruleMap.get(v.indicatorCode));
         return ev.isCritical || v.flag !== 'normal';
@@ -82,14 +110,27 @@ export default function ReportsScreen() {
         rep.hospitalName.toLowerCase().includes(q) ||
         rep.reportDate.includes(q) ||
         rep.patientNote.toLowerCase().includes(q) ||
-        (rep.sourceFileName?.toLowerCase().includes(q) ?? false)
+        (rep.sourceFileName?.toLowerCase().includes(q) ?? false) ||
+        rep.values.some(
+          (v) =>
+            v.indicatorName.toLowerCase().includes(q) || v.indicatorCode.toLowerCase().includes(q)
+        )
       );
     });
-  }, [reports, query, onlyAbnormal, ruleMap]);
+  }, [reports, typeFilter, query, onlyAbnormal, ruleMap]);
 
   return (
     <View style={[styles.container, { backgroundColor: palette.background }]}>
       <View style={styles.toolbar}>
+        {profiles.length > 0 && (
+          <ProfileSwitcher
+            profiles={profiles}
+            activeProfileId={activeProfileId}
+            onProfileChange={(nextId) => {
+              void loadReports(nextId);
+            }}
+          />
+        )}
         <View
           style={[
             styles.searchBox,
@@ -99,7 +140,7 @@ export default function ReportsScreen() {
           <TextInput
             value={query}
             onChangeText={setQuery}
-            placeholder="搜索医院、日期或备注..."
+            placeholder="搜索医院、日期、指标或备注..."
             placeholderTextColor={palette.textMuted}
             style={[styles.searchInput, { color: palette.text }]}
           />
@@ -109,6 +150,43 @@ export default function ReportsScreen() {
             </Pressable>
           ) : null}
         </View>
+
+        <FlatList
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          data={[
+            { key: 'all' as const, label: `全部 (${reports.length})` },
+            ...REPORT_TYPE_ORDER.map((t) => ({
+              key: t,
+              label: `${REPORT_TYPE_LABELS[t]} (${reports.filter((r) => normalizeReportType(r.reportType) === t).length})`,
+            })),
+          ]}
+          keyExtractor={(item) => item.key}
+          contentContainerStyle={{ gap: 6 }}
+          renderItem={({ item: tab }) => {
+            const active = typeFilter === tab.key;
+            return (
+              <Pressable
+                onPress={() => setTypeFilter(tab.key)}
+                style={[
+                  styles.filterChip,
+                  {
+                    backgroundColor: active ? palette.primarySurface : palette.card,
+                    borderColor: active ? palette.primary : palette.border,
+                  },
+                ]}>
+                <Text
+                  style={{
+                    fontSize: 12,
+                    fontWeight: '700',
+                    color: active ? palette.primaryDark : palette.textSecondary,
+                  }}>
+                  {tab.label}
+                </Text>
+              </Pressable>
+            );
+          }}
+        />
 
         <View style={styles.filterRow}>
           <Pressable
@@ -146,7 +224,15 @@ export default function ReportsScreen() {
             </Pressable>
 
             <Pressable
-              onPress={() => router.push({ pathname: '/import-report', params: { mode: 'pdf' } })}
+              onPress={() =>
+                router.push({
+                  pathname: '/import-report',
+                  params:
+                    typeFilter !== 'all'
+                      ? { mode: 'pdf', reportType: typeFilter }
+                      : { mode: 'pdf' },
+                })
+              }
               style={[styles.addBtn, { backgroundColor: palette.primary }]}>
               <Ionicons name="add" size={16} color="#FFFFFF" />
               <Text style={styles.addBtnText}>导入</Text>
@@ -162,7 +248,7 @@ export default function ReportsScreen() {
         ListEmptyComponent={
           <View style={[styles.emptyBox, { backgroundColor: palette.card, borderColor: palette.border }]}>
             <Ionicons name="document-text-outline" size={40} color={palette.textMuted} />
-            <Text style={[styles.emptyTitle, { color: palette.text }]}>暂无匹配的血常规报告</Text>
+            <Text style={[styles.emptyTitle, { color: palette.text }]}>暂无匹配的检验报告</Text>
             <Text style={[styles.emptySub, { color: palette.textMuted }]}>
               点击右上角「导入/新建报告」添加您的化验单。
             </Text>
@@ -204,10 +290,31 @@ export default function ReportsScreen() {
                     {item.hospitalName}
                   </Text>
                 </View>
-                <View style={[styles.sourceTag, { backgroundColor: palette.cardAlt }]}>
-                  <Text style={[styles.sourceTagText, { color: palette.textSecondary }]}>
-                    {SOURCE_LABELS[item.sourceType]}
-                  </Text>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                  <View
+                    style={[
+                      styles.sourceTag,
+                      {
+                        backgroundColor:
+                          REPORT_TYPE_BADGE_COLORS[normalizeReportType(item.reportType)].bg,
+                      },
+                    ]}>
+                    <Text
+                      style={[
+                        styles.sourceTagText,
+                        {
+                          color:
+                            REPORT_TYPE_BADGE_COLORS[normalizeReportType(item.reportType)].text,
+                        },
+                      ]}>
+                      {REPORT_TYPE_LABELS[normalizeReportType(item.reportType)]}
+                    </Text>
+                  </View>
+                  <View style={[styles.sourceTag, { backgroundColor: palette.cardAlt }]}>
+                    <Text style={[styles.sourceTagText, { color: palette.textSecondary }]}>
+                      {SOURCE_LABELS[item.sourceType]}
+                    </Text>
+                  </View>
                 </View>
               </View>
 

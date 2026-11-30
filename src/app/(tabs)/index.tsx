@@ -18,26 +18,38 @@ import {
 import { FlagBadge } from '@/components/FlagBadge';
 import { FieldErrorText, FormErrorSummary, FormLabel } from '@/components/FormFeedback';
 import { MedicalDisclaimer } from '@/components/MedicalDisclaimer';
+import { ProfileSwitcher } from '@/components/ProfileSwitcher';
 import { VisitSummaryModal } from '@/components/VisitSummaryModal';
-import { evaluateIndicatorAlert, formatIndicatorValue } from '@/constants/cbcIndicators';
+import {
+  REPORT_TYPE_BADGE_COLORS,
+  REPORT_TYPE_LABELS,
+  evaluateIndicatorAlert,
+  formatIndicatorValue,
+  normalizeReportType,
+} from '@/constants/cbcIndicators';
 import { useAppPalette } from '@/constants/palette';
 import {
+  DEFAULT_PROFILE_ID,
   type MedicationStockForecast,
   RECHECK_CATEGORY_LABELS,
   completeRecheckPlanCycle,
   computeEventDayStats,
   computeMedicationStockForecast,
   deleteEvent,
+  filterByProfile,
   formatDateStr,
   formatMedicationScheduleSummary,
   formatSlotDosageText,
+  getActiveProfileId,
   getAlertRules,
   getLogsForDate,
   getRecheckPlans,
   isMedicationScheduledOnDate,
   listEvents,
   listMedications,
+  listProfiles,
   listReports,
+  normalizeProfileId,
   parseValidDateUtc,
   saveEvent,
   saveRecheckPlans,
@@ -50,6 +62,7 @@ import type {
   MedicationDoseStatus,
   MedicationLog,
   MedicationPlan,
+  MemberProfile,
   RecheckPlan,
   ReportWithValues,
 } from '@/types/domain';
@@ -73,6 +86,9 @@ export default function HomeOverviewScreen() {
   const [events, setEvents] = useState<HealthEvent[]>([]);
   const [alertRules, setAlertRules] = useState<IndicatorAlertRule[]>([]);
   const [recheckPlans, setRecheckPlans] = useState<RecheckPlan[]>([]);
+  const [allRecheckPlans, setAllRecheckPlans] = useState<RecheckPlan[]>([]);
+  const [profiles, setProfiles] = useState<MemberProfile[]>([]);
+  const [activeProfileId, setActiveProfileIdState] = useState<string>(DEFAULT_PROFILE_ID);
   const [summaryOpen, setSummaryOpen] = useState(false);
 
   // Add / Edit Event modal state
@@ -86,13 +102,21 @@ export default function HomeOverviewScreen() {
 
   const todayStr = formatDateStr();
 
-  const loadOverview = useCallback(async () => {
+  const loadOverview = useCallback(async (overrideProfileId?: string) => {
     try {
+      const [profileList, storedActiveId] = await Promise.all([
+        listProfiles(),
+        getActiveProfileId(),
+      ]);
+      const profId = normalizeProfileId(overrideProfileId ?? storedActiveId);
+      setProfiles(profileList);
+      setActiveProfileIdState(profId);
+
       const [repList, medList, logs, eventList, rules, plans] = await Promise.all([
-        listReports(),
-        listMedications(),
+        listReports(profId),
+        listMedications(profId),
         getLogsForDate(todayStr),
-        listEvents(),
+        listEvents(profId),
         getAlertRules(),
         getRecheckPlans(),
       ]);
@@ -100,7 +124,8 @@ export default function HomeOverviewScreen() {
       setMedications(medList);
       setEvents(eventList);
       setAlertRules(rules);
-      setRecheckPlans(plans);
+      setAllRecheckPlans(plans);
+      setRecheckPlans(filterByProfile(plans, profId));
 
       const logMap = new Map(
         logs.map((l: MedicationLog) => [`${l.planId}_${l.scheduledTime}`, l.status])
@@ -170,6 +195,7 @@ export default function HomeOverviewScreen() {
     setEventFormErrors({});
     await saveEvent({
       id: editingEventId ?? undefined,
+      profileId: activeProfileId,
       createdAt: editingEventCreatedAt,
       title: eventTitle.trim(),
       eventDate: eventDate.trim(),
@@ -210,11 +236,12 @@ export default function HomeOverviewScreen() {
         note: updated.note,
       });
     }
-    const nextList = recheckPlans.map((p) =>
+    const nextAllList = allRecheckPlans.map((p) =>
       p.id === plan.id ? { ...updated, notificationId: newNotifId } : p
     );
-    await saveRecheckPlans(nextList);
-    setRecheckPlans(nextList);
+    await saveRecheckPlans(nextAllList);
+    setAllRecheckPlans(nextAllList);
+    setRecheckPlans(filterByProfile(nextAllList, activeProfileId));
   };
 
   const previewStats = computeEventDayStats(eventDate, todayStr);
@@ -304,12 +331,24 @@ export default function HomeOverviewScreen() {
           }}
         />
       }>
+      {profiles.length > 0 && (
+        <ProfileSwitcher
+          profiles={profiles}
+          activeProfileId={activeProfileId}
+          onProfileChange={(nextId) => {
+            void loadOverview(nextId);
+          }}
+        />
+      )}
+
       {/* Hero banner */}
       <View style={[styles.heroCard, { backgroundColor: palette.primary }]}>
         <View style={styles.heroTop}>
           <View>
             <Text style={styles.heroDate}>{todayStr}</Text>
-            <Text style={styles.heroTitle}>个人血常规与用药档案</Text>
+            <Text style={styles.heroTitle}>
+              {profiles.find((p) => p.id === activeProfileId)?.name ?? '本人'} · 健康检验与用药档案
+            </Text>
           </View>
           <View style={styles.heroCountBox}>
             <Text style={styles.heroCountNum}>{reports.length}</Text>
@@ -317,7 +356,7 @@ export default function HomeOverviewScreen() {
           </View>
         </View>
         <Text style={styles.heroSub}>
-          支持医院 PDF 自动解析、趋势对比追踪与每日用药打卡提醒
+          支持血常规、肝肾功、凝血报告分类解析、趋势追踪与每日用药打卡
         </Text>
       </View>
 
@@ -672,7 +711,7 @@ export default function HomeOverviewScreen() {
 
       {/* Latest Report Card */}
       <View style={styles.sectionHeaderRow}>
-        <Text style={[styles.sectionTitle, { color: palette.text }]}>最近一次血常规</Text>
+        <Text style={[styles.sectionTitle, { color: palette.text }]}>最近一次检验报告</Text>
         <Pressable onPress={() => router.push('/(tabs)/trends')}>
           <Text style={[styles.linkText, { color: palette.primary }]}>查看趋势图 →</Text>
         </Pressable>
@@ -702,9 +741,29 @@ export default function HomeOverviewScreen() {
           style={[styles.card, { backgroundColor: palette.card, borderColor: palette.border }]}>
           <View style={styles.reportTop}>
             <View style={{ flex: 1 }}>
-              <Text style={[styles.reportHosp, { color: palette.text }]}>
-                {latestReport.hospitalName}
-              </Text>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                <Text style={[styles.reportHosp, { color: palette.text }]}>
+                  {latestReport.hospitalName}
+                </Text>
+                <View
+                  style={{
+                    backgroundColor:
+                      REPORT_TYPE_BADGE_COLORS[normalizeReportType(latestReport.reportType)].bg,
+                    paddingHorizontal: 7,
+                    paddingVertical: 2,
+                    borderRadius: 999,
+                  }}>
+                  <Text
+                    style={{
+                      fontSize: 10,
+                      fontWeight: '700',
+                      color:
+                        REPORT_TYPE_BADGE_COLORS[normalizeReportType(latestReport.reportType)].text,
+                    }}>
+                    {REPORT_TYPE_LABELS[normalizeReportType(latestReport.reportType)]}
+                  </Text>
+                </View>
+              </View>
               <Text style={[styles.reportDate, { color: palette.textSecondary }]}>
                 检查日期：{latestReport.reportDate} · 共 {latestReport.values.length} 项指标
               </Text>

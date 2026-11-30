@@ -21,18 +21,32 @@ import { FlagBadge } from '@/components/FlagBadge';
 import { FieldErrorText, FormErrorSummary, FormLabel } from '@/components/FormFeedback';
 import { PdfNativeBridge } from '@/components/PdfNativeBridge';
 import {
+  CATEGORY_LABELS,
+  CATEGORY_ORDER,
   CBC_INDICATORS,
+  REPORT_TEMPLATE_CODES,
+  REPORT_TYPE_LABELS,
+  REPORT_TYPE_ORDER,
   computeFlag,
+  customIndicatorToDefinition,
+  inferReportTypeFromValues,
+  normalizeReportType,
 } from '@/constants/cbcIndicators';
 import { useAppPalette } from '@/constants/palette';
 import {
+  DEFAULT_PROFILE_ID,
   addDaysToDateStr,
   completeRecheckPlanCycle,
   formatDateStr,
   getAISettings,
+  getActiveProfileId,
+  getCustomIndicators,
   getRecheckPlans,
   getReportById,
+  listProfiles,
+  normalizeProfileId,
   parseValidDateUtc,
+  saveCustomIndicators,
   saveRecheckPlans,
   saveReportWithValues,
 } from '@/db/database';
@@ -44,7 +58,14 @@ import {
   parseCbcTextToValues,
   parsePdfDocument,
 } from '@/services/pdfParser';
-import type { ReportSourceType, ReportValueInput } from '@/types/domain';
+import type {
+  CustomIndicatorDef,
+  IndicatorCategory,
+  MemberProfile,
+  ReportSourceType,
+  ReportType,
+  ReportValueInput,
+} from '@/types/domain';
 
 interface EditableRow extends ReportValueInput {
   valueStr: string;
@@ -64,9 +85,15 @@ function toEditableRows(items: ReportValueInput[], blankZero = false): EditableR
 export default function ImportReportScreen() {
   const palette = useAppPalette();
   const router = useRouter();
-  const { mode, editId } = useLocalSearchParams<{ mode?: string; editId?: string }>();
+  const { mode, editId, reportType: paramReportType } = useLocalSearchParams<{
+    mode?: string;
+    editId?: string;
+    reportType?: string;
+  }>();
 
+  const initialReportType: ReportType = normalizeReportType(paramReportType);
   const [editingCreatedAt, setEditingCreatedAt] = useState<string | undefined>(undefined);
+  const [reportType, setReportType] = useState<ReportType>(initialReportType);
   const [sourceType, setSourceType] = useState<ReportSourceType>(
     mode === 'pdf' || mode === 'image' || mode === 'text' || mode === 'manual' ? mode : 'pdf'
   );
@@ -77,7 +104,7 @@ export default function ImportReportScreen() {
   const [rows, setRows] = useState<EditableRow[]>(() =>
     mode === 'manual'
       ? toEditableRows(
-          ['WBC', 'NEUT_PCT', 'LYMPH_PCT', 'RBC', 'HGB', 'PLT'].map(createEmptyIndicatorRow),
+          REPORT_TEMPLATE_CODES[initialReportType].map((code) => createEmptyIndicatorRow(code)),
           true
         )
       : []
@@ -92,8 +119,22 @@ export default function ImportReportScreen() {
   const [textModalOpen, setTextModalOpen] = useState(mode === 'text');
   const [pastedText, setPastedText] = useState('');
 
-  // Add indicator modal
+  // Add indicator modal & custom indicator creator
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [pickerQuery, setPickerQuery] = useState('');
+  const [pickerCategory, setPickerCategory] = useState<'all' | IndicatorCategory>('all');
+  const [customIndicators, setCustomIndicators] = useState<CustomIndicatorDef[]>([]);
+  const [customCreateOpen, setCustomCreateOpen] = useState(false);
+  const [customName, setCustomName] = useState('');
+  const [customCode, setCustomCode] = useState('');
+  const [customUnit, setCustomUnit] = useState('');
+  const [customLowStr, setCustomLowStr] = useState('');
+  const [customHighStr, setCustomHighStr] = useState('');
+  const [customErrs, setCustomErrs] = useState<{ name?: string; code?: string; range?: string }>({});
+
+  // Member profile attribution
+  const [profiles, setProfiles] = useState<MemberProfile[]>([]);
+  const [selectedProfileId, setSelectedProfileId] = useState<string>(DEFAULT_PROFILE_ID);
 
   // Form validation state
   const [saveErrors, setSaveErrors] = useState<{
@@ -107,10 +148,24 @@ export default function ImportReportScreen() {
   }, [mode, editId]);
 
   useEffect(() => {
+    Promise.all([listProfiles(), getActiveProfileId(), getCustomIndicators()]).then(
+      ([profList, activeProfId, customs]) => {
+        setProfiles(profList);
+        if (!editId) {
+          setSelectedProfileId(activeProfId);
+        }
+        setCustomIndicators(customs);
+      }
+    );
+  }, [editId]);
+
+  useEffect(() => {
     if (!editId) return;
     getReportById(editId).then((existing) => {
       if (!existing) return;
       setEditingCreatedAt(existing.createdAt);
+      setSelectedProfileId(normalizeProfileId(existing.profileId));
+      setReportType(normalizeReportType(existing.reportType));
       setSourceType(existing.sourceType);
       setSourceFileName(existing.sourceFileName);
       setReportDate(existing.reportDate);
@@ -144,11 +199,18 @@ export default function ImportReportScreen() {
     if (result.reportDate) setReportDate(result.reportDate);
     if (result.hospitalName) setHospitalName(result.hospitalName);
     if (result.extractedText !== undefined) setExtractedPreview(result.extractedText);
+    const detectedType =
+      result.values.length > 0
+        ? inferReportTypeFromValues(result.values, customIndicators)
+        : reportType;
+    if (result.values.length > 0) {
+      setReportType(detectedType);
+    }
     setRows(toEditableRows(result.values));
     setStatusMessage(
       result.warning ??
         (result.values.length > 0
-          ? `已成功识别 ${result.values.length} 项血常规指标，请核对数值后点击保存。`
+          ? `已自动归类为【${REPORT_TYPE_LABELS[detectedType]}】，识别出 ${result.values.length} 项指标，请核对数值后点击保存。`
           : '未识别到有效指标，请手动添加或调整文本。')
     );
   };
@@ -304,7 +366,81 @@ export default function ImportReportScreen() {
       setPickerOpen(false);
       return;
     }
-    setRows((prev) => [...prev, ...toEditableRows([createEmptyIndicatorRow(code)], true)]);
+    setRows((prev) => [
+      ...prev,
+      ...toEditableRows([createEmptyIndicatorRow(code, customIndicators)], true),
+    ]);
+    setPickerOpen(false);
+  };
+
+  const handleCreateCustomIndicator = async () => {
+    const cleanName = customName.trim();
+    const cleanCode = customCode.trim().toUpperCase().replace(/\s+/g, '_');
+    const errs: { name?: string; code?: string; range?: string } = {};
+    if (!cleanName) {
+      errs.name = '请填写自定义指标名称（例如：铁饱和度）';
+    }
+    if (!cleanCode || !/^[A-Z0-9_]{2,20}$/.test(cleanCode)) {
+      errs.code = '请输入 2~20 位英文/数字/下划线代码（例如 TSAT）';
+    } else if (
+      CBC_INDICATORS.some((d) => d.code === cleanCode) ||
+      customIndicators.some((c) => c.code === cleanCode) ||
+      rows.some((r) => r.indicatorCode === cleanCode)
+    ) {
+      errs.code = `代码 ${cleanCode} 已存在，请直接选择或换一个代码`;
+    }
+    const lowNum = customLowStr.trim() ? Number.parseFloat(customLowStr.trim()) : null;
+    const highNum = customHighStr.trim() ? Number.parseFloat(customHighStr.trim()) : null;
+    if (
+      (customLowStr.trim() && Number.isNaN(lowNum)) ||
+      (customHighStr.trim() && Number.isNaN(highNum))
+    ) {
+      errs.range = '参考上下限请填写有效数字或留空';
+    } else if (lowNum !== null && highNum !== null && highNum < lowNum) {
+      errs.range = '参考上限不能小于参考下限';
+    }
+
+    if (errs.name || errs.code || errs.range) {
+      setCustomErrs(errs);
+      return;
+    }
+
+    const newDef: CustomIndicatorDef = {
+      code: cleanCode,
+      nameCn: cleanName,
+      unit: customUnit.trim(),
+      refLow: lowNum,
+      refHigh: highNum,
+      category: 'custom',
+      createdAt: new Date().toISOString(),
+    };
+    const nextCustoms = [...customIndicators, newDef];
+    await saveCustomIndicators(nextCustoms);
+    setCustomIndicators(nextCustoms);
+    setRows((prev) => [
+      ...prev,
+      ...toEditableRows(
+        [
+          {
+            indicatorCode: newDef.code,
+            indicatorName: newDef.nameCn,
+            value: 0,
+            unit: newDef.unit,
+            refLow: newDef.refLow,
+            refHigh: newDef.refHigh,
+            flag: 'normal',
+          },
+        ],
+        true
+      ),
+    ]);
+    setCustomCreateOpen(false);
+    setCustomName('');
+    setCustomCode('');
+    setCustomUnit('');
+    setCustomLowStr('');
+    setCustomHighStr('');
+    setCustomErrs({});
     setPickerOpen(false);
   };
 
@@ -342,7 +478,7 @@ export default function ImportReportScreen() {
         .join('、');
       nextErrs.values = `以下指标的实测数值格式无效：${badNames}`;
     } else if (validValues.length === 0) {
-      nextErrs.values = '请至少填写一项有效的血常规指标实测值';
+      nextErrs.values = `请至少填写一项有效的${REPORT_TYPE_LABELS[reportType]}指标实测值`;
     }
 
     if (nextErrs.reportDate || nextErrs.values) {
@@ -354,6 +490,8 @@ export default function ImportReportScreen() {
     const saved = await saveReportWithValues(
       {
         id: editId,
+        profileId: selectedProfileId,
+        reportType,
         createdAt: editingCreatedAt,
         reportDate: reportDate.trim(),
         hospitalName: hospitalName.trim() || '医院门诊检验科',
@@ -364,12 +502,13 @@ export default function ImportReportScreen() {
       validValues
     );
 
-    if (!editId) {
+    if (!editId && (reportType === 'blood_routine' || reportType === 'biochemistry')) {
       const plans = await getRecheckPlans();
       const targetPlan = plans.find(
         (p) =>
+          normalizeProfileId(p.profileId) === normalizeProfileId(selectedProfileId) &&
           p.enabled &&
-          p.category === 'blood_routine' &&
+          p.category === reportType &&
           p.mode === 'recurring' &&
           p.intervalDays !== null &&
           addDaysToDateStr(saved.reportDate, p.intervalDays) !== p.nextDateStr
@@ -402,7 +541,7 @@ export default function ImportReportScreen() {
           const shouldPostpone =
             typeof window !== 'undefined' && typeof window.confirm === 'function'
               ? window.confirm(
-                  `已保存血常规报告！\n是否将复查计划「${targetPlan.title}」顺延至 ${suggestedDate}（报告日期后 ${targetPlan.intervalDays} 天）？`
+                  `已保存${REPORT_TYPE_LABELS[reportType]}报告！\n是否将复查计划「${targetPlan.title}」顺延至 ${suggestedDate}（报告日期后 ${targetPlan.intervalDays} 天）？`
                 )
               : false;
           if (shouldPostpone) {
@@ -439,7 +578,21 @@ export default function ImportReportScreen() {
   };
 
   const usedCodes = new Set(rows.map((r) => r.indicatorCode));
-  const availableIndicators = CBC_INDICATORS.filter((d) => !usedCodes.has(d.code));
+  const allDefinitions = [
+    ...CBC_INDICATORS,
+    ...customIndicators.map(customIndicatorToDefinition),
+  ];
+  const filteredIndicators = allDefinitions.filter((d) => {
+    if (usedCodes.has(d.code)) return false;
+    if (pickerCategory !== 'all' && d.category !== pickerCategory) return false;
+    const q = pickerQuery.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      d.nameCn.toLowerCase().includes(q) ||
+      d.code.toLowerCase().includes(q) ||
+      d.aliases.some((a) => a.toLowerCase().includes(q))
+    );
+  });
 
   return (
     <ScrollView
@@ -574,13 +727,80 @@ export default function ImportReportScreen() {
           placeholderTextColor={palette.textMuted}
           style={[styles.input, { color: palette.text, borderColor: palette.border }]}
         />
+        {profiles.length > 0 && (
+          <View style={{ gap: 6, marginTop: 2 }}>
+            <FormLabel label="归属成员档案" />
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={{ gap: 6 }}>
+              {profiles.map((prof) => {
+                const selected = prof.id === selectedProfileId;
+                return (
+                  <Pressable
+                    key={prof.id}
+                    onPress={() => setSelectedProfileId(prof.id)}
+                    style={[
+                      styles.memberChip,
+                      {
+                        backgroundColor: selected ? prof.avatarColor : palette.cardAlt,
+                        borderColor: selected ? prof.avatarColor : palette.border,
+                      },
+                    ]}>
+                    <Text
+                      style={{
+                        fontSize: 12,
+                        fontWeight: '700',
+                        color: selected ? '#FFFFFF' : palette.textSecondary,
+                      }}>
+                      {prof.name}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+          </View>
+        )}
+
+        <View style={{ gap: 6, marginTop: 2 }}>
+          <FormLabel label="检验报告分类" required />
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={{ gap: 6 }}>
+            {REPORT_TYPE_ORDER.map((typeKey) => {
+              const selected = reportType === typeKey;
+              return (
+                <Pressable
+                  key={typeKey}
+                  onPress={() => setReportType(typeKey)}
+                  style={[
+                    styles.memberChip,
+                    {
+                      backgroundColor: selected ? palette.primary : palette.cardAlt,
+                      borderColor: selected ? palette.primary : palette.border,
+                    },
+                  ]}>
+                  <Text
+                    style={{
+                      fontSize: 12,
+                      fontWeight: '700',
+                      color: selected ? '#FFFFFF' : palette.textSecondary,
+                    }}>
+                    {REPORT_TYPE_LABELS[typeKey]}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+        </View>
       </View>
 
       {/* Indicators Verification List */}
       <View style={[styles.card, { backgroundColor: palette.card, borderColor: palette.border }]}>
         <View style={styles.listHeader}>
           <Text style={[styles.cardTitle, { color: palette.text }]}>
-            3. 校对血常规指标 ({rows.length} 项)
+            3. 校对{REPORT_TYPE_LABELS[reportType]}指标 ({rows.length} 项)
           </Text>
           <Pressable
             onPress={() => setPickerOpen(true)}
@@ -601,8 +821,8 @@ export default function ImportReportScreen() {
               onPress={() =>
                 setRows(
                   toEditableRows(
-                    ['WBC', 'NEUT_PCT', 'LYMPH_PCT', 'RBC', 'HGB', 'PLT'].map(
-                      createEmptyIndicatorRow
+                    REPORT_TEMPLATE_CODES[reportType].map((code) =>
+                      createEmptyIndicatorRow(code, customIndicators)
                     ),
                     true
                   )
@@ -610,7 +830,8 @@ export default function ImportReportScreen() {
               }
               style={[styles.quickFillBtn, { borderColor: palette.primary }]}>
               <Text style={{ color: palette.primary, fontSize: 13, fontWeight: '700' }}>
-                生成常用 6 项空白模板
+                生成常用 {REPORT_TEMPLATE_CODES[reportType].length} 项{REPORT_TYPE_LABELS[reportType]}
+                空白模板
               </Text>
             </Pressable>
           </View>
@@ -711,7 +932,11 @@ export default function ImportReportScreen() {
       />
 
       <Pressable onPress={handleSave} style={[styles.saveBtn, { backgroundColor: palette.primary }]}>
-        <Text style={styles.saveBtnText}>{editId ? '更新血常规报告' : '保存血常规报告'}</Text>
+        <Text style={styles.saveBtnText}>
+          {editId
+            ? `更新${REPORT_TYPE_LABELS[reportType]}报告`
+            : `保存${REPORT_TYPE_LABELS[reportType]}报告`}
+        </Text>
       </Pressable>
 
       {/* Paste Text Modal */}
@@ -731,7 +956,7 @@ export default function ImportReportScreen() {
               value={pastedText}
               onChangeText={setPastedText}
               multiline
-              placeholder="粘贴血常规化验单文字..."
+              placeholder="粘贴血常规、肝肾功或凝血化验单文字..."
               placeholderTextColor={palette.textMuted}
               style={[
                 styles.pasteBox,
@@ -761,30 +986,245 @@ export default function ImportReportScreen() {
       {/* Add Indicator Picker Modal */}
       <Modal visible={pickerOpen} animationType="slide" transparent>
         <View style={styles.modalOverlay}>
-          <View style={[styles.modalCard, { backgroundColor: palette.card, maxHeight: '75%' }]}>
+          <View style={[styles.modalCard, { backgroundColor: palette.card, maxHeight: '85%' }]}>
             <View style={styles.modalHeader}>
-              <Text style={[styles.modalTitle, { color: palette.text }]}>选择血常规指标</Text>
+              <Text style={[styles.modalTitle, { color: palette.text }]}>选择或新建化验指标</Text>
               <Pressable onPress={() => setPickerOpen(false)}>
                 <Ionicons name="close" size={24} color={palette.textSecondary} />
               </Pressable>
             </View>
+
+            <View style={{ gap: 8, marginBottom: 8 }}>
+              <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center' }}>
+                <TextInput
+                  value={pickerQuery}
+                  onChangeText={setPickerQuery}
+                  placeholder="搜索名称或缩写（如 铁蛋白、ALT、PLT）"
+                  placeholderTextColor={palette.textMuted}
+                  style={[
+                    styles.input,
+                    { flex: 1, color: palette.text, borderColor: palette.border },
+                  ]}
+                />
+                <Pressable
+                  onPress={() => {
+                    setCustomCreateOpen((p) => !p);
+                    setCustomErrs({});
+                  }}
+                  style={[
+                    styles.addRowBtn,
+                    {
+                      backgroundColor: customCreateOpen ? palette.primary : palette.primarySurface,
+                      paddingVertical: 9,
+                    },
+                  ]}>
+                  <Ionicons
+                    name={customCreateOpen ? 'chevron-up' : 'add'}
+                    size={16}
+                    color={customCreateOpen ? '#FFFFFF' : palette.primaryDark}
+                  />
+                  <Text
+                    style={{
+                      fontSize: 12,
+                      fontWeight: '700',
+                      color: customCreateOpen ? '#FFFFFF' : palette.primaryDark,
+                    }}>
+                    自定义
+                  </Text>
+                </Pressable>
+              </View>
+
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={{ gap: 6 }}>
+                <Pressable
+                  onPress={() => setPickerCategory('all')}
+                  style={[
+                    styles.memberChip,
+                    {
+                      backgroundColor: pickerCategory === 'all' ? palette.primary : palette.cardAlt,
+                      borderColor: pickerCategory === 'all' ? palette.primary : palette.border,
+                    },
+                  ]}>
+                  <Text
+                    style={{
+                      fontSize: 11,
+                      fontWeight: '700',
+                      color: pickerCategory === 'all' ? '#FFFFFF' : palette.textSecondary,
+                    }}>
+                    全部
+                  </Text>
+                </Pressable>
+                {CATEGORY_ORDER.map((cat) => {
+                  const active = pickerCategory === cat;
+                  return (
+                    <Pressable
+                      key={cat}
+                      onPress={() => setPickerCategory(cat)}
+                      style={[
+                        styles.memberChip,
+                        {
+                          backgroundColor: active ? palette.primary : palette.cardAlt,
+                          borderColor: active ? palette.primary : palette.border,
+                        },
+                      ]}>
+                      <Text
+                        style={{
+                          fontSize: 11,
+                          fontWeight: '700',
+                          color: active ? '#FFFFFF' : palette.textSecondary,
+                        }}>
+                        {CATEGORY_LABELS[cat]}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </ScrollView>
+            </View>
+
+            {customCreateOpen && (
+              <View
+                style={[
+                  styles.indCard,
+                  {
+                    backgroundColor: palette.cardAlt,
+                    borderColor: palette.primary,
+                    marginBottom: 10,
+                  },
+                ]}>
+                <Text style={{ fontSize: 13, fontWeight: '800', color: palette.primaryDark }}>
+                  新建自定义化验指标
+                </Text>
+                <View style={styles.twoCol}>
+                  <View style={{ flex: 1.2 }}>
+                    <FormLabel label="指标名称" required />
+                    <TextInput
+                      value={customName}
+                      onChangeText={(t) => {
+                        setCustomName(t);
+                        setCustomErrs((p) => ({ ...p, name: undefined }));
+                      }}
+                      placeholder="例如：血清叶酸"
+                      placeholderTextColor={palette.textMuted}
+                      style={[
+                        styles.miniInput,
+                        {
+                          backgroundColor: palette.card,
+                          color: palette.text,
+                          borderColor: customErrs.name ? palette.high : palette.border,
+                        },
+                      ]}
+                    />
+                    <FieldErrorText error={customErrs.name} />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <FormLabel label="英文代码" required />
+                    <TextInput
+                      value={customCode}
+                      onChangeText={(t) => {
+                        setCustomCode(t.toUpperCase());
+                        setCustomErrs((p) => ({ ...p, code: undefined }));
+                      }}
+                      autoCapitalize="characters"
+                      placeholder="例如 FOLATE"
+                      placeholderTextColor={palette.textMuted}
+                      style={[
+                        styles.miniInput,
+                        {
+                          backgroundColor: palette.card,
+                          color: palette.text,
+                          borderColor: customErrs.code ? palette.high : palette.border,
+                        },
+                      ]}
+                    />
+                    <FieldErrorText error={customErrs.code} />
+                  </View>
+                </View>
+
+                <View style={styles.twoCol}>
+                  <View style={{ flex: 1 }}>
+                    <FormLabel label="单位" />
+                    <TextInput
+                      value={customUnit}
+                      onChangeText={setCustomUnit}
+                      placeholder="例如 ng/mL"
+                      placeholderTextColor={palette.textMuted}
+                      style={[
+                        styles.miniInput,
+                        { backgroundColor: palette.card, color: palette.text, borderColor: palette.border },
+                      ]}
+                    />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <FormLabel label="参考下限" />
+                    <TextInput
+                      value={customLowStr}
+                      onChangeText={(t) => {
+                        setCustomLowStr(t);
+                        setCustomErrs((p) => ({ ...p, range: undefined }));
+                      }}
+                      keyboardType="decimal-pad"
+                      placeholder="可选"
+                      placeholderTextColor={palette.textMuted}
+                      style={[
+                        styles.miniInput,
+                        { backgroundColor: palette.card, color: palette.text, borderColor: palette.border },
+                      ]}
+                    />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <FormLabel label="参考上限" />
+                    <TextInput
+                      value={customHighStr}
+                      onChangeText={(t) => {
+                        setCustomHighStr(t);
+                        setCustomErrs((p) => ({ ...p, range: undefined }));
+                      }}
+                      keyboardType="decimal-pad"
+                      placeholder="可选"
+                      placeholderTextColor={palette.textMuted}
+                      style={[
+                        styles.miniInput,
+                        { backgroundColor: palette.card, color: palette.text, borderColor: palette.border },
+                      ]}
+                    />
+                  </View>
+                </View>
+                <FieldErrorText error={customErrs.range} />
+                <FormErrorSummary
+                  errors={[customErrs.name, customErrs.code, customErrs.range].filter(
+                    (x): x is string => Boolean(x)
+                  )}
+                />
+                <Pressable
+                  onPress={() => void handleCreateCustomIndicator()}
+                  style={[styles.primaryModalBtn, { backgroundColor: palette.primary, flex: 0 }]}>
+                  <Text style={{ color: '#FFFFFF', fontWeight: '800', fontSize: 13 }}>
+                    保存自定义指标并添加到当前报告
+                  </Text>
+                </Pressable>
+              </View>
+            )}
+
             <ScrollView>
-              {availableIndicators.length === 0 ? (
+              {filteredIndicators.length === 0 ? (
                 <Text style={{ color: palette.textMuted, padding: 16, textAlign: 'center' }}>
-                  全部内置标准指标均已添加
+                  没有匹配的指标，可点击右上角「自定义」新建指标
                 </Text>
               ) : (
-                availableIndicators.map((ind) => (
+                filteredIndicators.map((ind) => (
                   <Pressable
                     key={ind.code}
                     onPress={() => handleAddIndicator(ind.code)}
                     style={[styles.pickerRow, { borderBottomColor: palette.border }]}>
-                    <View>
+                    <View style={{ flex: 1 }}>
                       <Text style={{ fontSize: 14, fontWeight: '700', color: palette.text }}>
                         {ind.nameCn} ({ind.code})
                       </Text>
                       <Text style={{ fontSize: 12, color: palette.textMuted }}>
-                        参考区间：{ind.refLow} ~ {ind.refHigh} {ind.unit}
+                        {CATEGORY_LABELS[ind.category]} · 参考区间：
+                        {ind.refLow} ~ {ind.refHigh} {ind.unit}
                       </Text>
                     </View>
                     <Ionicons name="add-circle-outline" size={22} color={palette.primary} />
@@ -900,6 +1340,12 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     paddingVertical: 12,
     alignItems: 'center',
+  },
+  memberChip: {
+    borderWidth: 1,
+    borderRadius: 999,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
   },
   pickerRow: {
     flexDirection: 'row',

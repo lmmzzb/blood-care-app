@@ -16,9 +16,13 @@ import { FlagBadge } from '@/components/FlagBadge';
 import { MedicalDisclaimer } from '@/components/MedicalDisclaimer';
 import {
   CATEGORY_LABELS,
+  CATEGORY_ORDER,
+  REPORT_TYPE_BADGE_COLORS,
+  REPORT_TYPE_LABELS,
   evaluateIndicatorAlert,
   formatIndicatorValue,
   getIndicatorDef,
+  normalizeReportType,
 } from '@/constants/cbcIndicators';
 import { useAppPalette } from '@/constants/palette';
 import {
@@ -26,18 +30,19 @@ import {
   deleteReport,
   findNearestEventForDate,
   getAlertRules,
+  getCustomIndicators,
   getReportById,
   listEvents,
+  normalizeProfileId,
 } from '@/db/database';
 import type {
+  CustomIndicatorDef,
   HealthEvent,
   IndicatorAlertRule,
   IndicatorCategory,
   ReportValue,
   ReportWithValues,
 } from '@/types/domain';
-
-const CATEGORY_ORDER: IndicatorCategory[] = ['wbc', 'rbc', 'plt', 'inflammation'];
 
 export default function ReportDetailScreen() {
   const palette = useAppPalette();
@@ -46,20 +51,23 @@ export default function ReportDetailScreen() {
   const [report, setReport] = useState<ReportWithValues | null>(null);
   const [events, setEvents] = useState<HealthEvent[]>([]);
   const [alertRules, setAlertRules] = useState<IndicatorAlertRule[]>([]);
+  const [customIndicators, setCustomIndicators] = useState<CustomIndicatorDef[]>([]);
   const [selectedEventId, setSelectedEventId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
   const loadReport = useCallback(async () => {
     if (!id) return;
     setLoading(true);
-    const [data, eventList, rules] = await Promise.all([
+    const [data, rules, customs] = await Promise.all([
       getReportById(id),
-      listEvents(),
       getAlertRules(),
+      getCustomIndicators(),
     ]);
+    const eventList = data ? await listEvents(normalizeProfileId(data.profileId)) : [];
     setReport(data);
     setEvents(eventList);
     setAlertRules(rules);
+    setCustomIndicators(customs);
     if (data && eventList.length > 0) {
       const nearest = findNearestEventForDate(data.reportDate, eventList);
       setSelectedEventId((prev) =>
@@ -81,7 +89,7 @@ export default function ReportDetailScreen() {
     if (!report) return [];
     const buckets = new Map<IndicatorCategory, ReportValue[]>();
     for (const val of report.values) {
-      const cat = getIndicatorDef(val.indicatorCode)?.category ?? 'wbc';
+      const cat = getIndicatorDef(val.indicatorCode, customIndicators)?.category ?? 'custom';
       const arr = buckets.get(cat) ?? [];
       arr.push(val);
       buckets.set(cat, arr);
@@ -91,7 +99,7 @@ export default function ReportDetailScreen() {
       title: CATEGORY_LABELS[c],
       items: buckets.get(c) ?? [],
     }));
-  }, [report]);
+  }, [report, customIndicators]);
 
   const handleDelete = () => {
     if (!report) return;
@@ -103,7 +111,7 @@ export default function ReportDetailScreen() {
       runDelete();
       return;
     }
-    Alert.alert('删除报告', '确定删除这份血常规记录吗？此操作无法撤销。', [
+    Alert.alert('删除报告', '确定删除这份检验记录吗？此操作无法撤销。', [
       { text: '取消', style: 'cancel' },
       { text: '删除', style: 'destructive', onPress: runDelete },
     ]);
@@ -152,7 +160,26 @@ export default function ReportDetailScreen() {
       <View style={[styles.metaCard, { backgroundColor: palette.card, borderColor: palette.border }]}>
         <View style={styles.metaTop}>
           <View style={{ flex: 1 }}>
-            <Text style={[styles.metaDate, { color: palette.primary }]}>{report.reportDate}</Text>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <Text style={[styles.metaDate, { color: palette.primary }]}>{report.reportDate}</Text>
+              <View
+                style={[
+                  styles.summaryPill,
+                  {
+                    backgroundColor:
+                      REPORT_TYPE_BADGE_COLORS[normalizeReportType(report.reportType)].bg,
+                  },
+                ]}>
+                <Text
+                  style={{
+                    fontSize: 11,
+                    fontWeight: '700',
+                    color: REPORT_TYPE_BADGE_COLORS[normalizeReportType(report.reportType)].text,
+                  }}>
+                  {REPORT_TYPE_LABELS[normalizeReportType(report.reportType)]}
+                </Text>
+              </View>
+            </View>
             <Text style={[styles.metaHosp, { color: palette.text }]}>{report.hospitalName}</Text>
           </View>
           <View style={styles.metaActions}>

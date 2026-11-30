@@ -11,18 +11,25 @@ import {
 } from 'react-native';
 
 import { VisitSummaryModal } from '@/components/VisitSummaryModal';
-import { formatIndicatorValue } from '@/constants/cbcIndicators';
+import {
+  REPORT_TYPE_LABELS,
+  REPORT_TYPE_ORDER,
+  formatIndicatorValue,
+  normalizeReportType,
+} from '@/constants/cbcIndicators';
 import { useAppPalette } from '@/constants/palette';
 import {
   findNearestEventForDate,
+  getActiveProfileId,
   listEvents,
   listMedications,
   listReports,
 } from '@/db/database';
 import { buildReportComparisonMatrix } from '@/services/visitSummary';
-import type { HealthEvent, MedicationPlan, ReportWithValues } from '@/types/domain';
+import type { HealthEvent, MedicationPlan, ReportType, ReportWithValues } from '@/types/domain';
 
 type PresetRange = '3' | '5' | 'abnormal' | 'all';
+type CompareTypeFilter = 'all' | ReportType;
 
 const HEADER_HEIGHT = 76;
 const ROW_HEIGHT = 60;
@@ -37,19 +44,27 @@ export default function CompareReportsScreen() {
   const [medications, setMedications] = useState<MedicationPlan[]>([]);
   const [events, setEvents] = useState<HealthEvent[]>([]);
   const [preset, setPreset] = useState<PresetRange>('3');
+  const [reportTypeFilter, setReportTypeFilter] = useState<CompareTypeFilter>('blood_routine');
   const [onlyAbnormalRows, setOnlyAbnormalRows] = useState(false);
   const [summaryOpen, setSummaryOpen] = useState(false);
 
   const loadAll = useCallback(async () => {
     try {
+      const profId = await getActiveProfileId();
       const [repList, medList, evtList] = await Promise.all([
-        listReports(),
-        listMedications(),
-        listEvents(),
+        listReports(profId),
+        listMedications(profId),
+        listEvents(profId),
       ]);
       setReports(repList);
       setMedications(medList);
       setEvents(evtList);
+      if (repList.length > 0) {
+        const latestType = normalizeReportType(repList[0].reportType);
+        setReportTypeFilter((prev) =>
+          repList.some((r) => normalizeReportType(r.reportType) === prev) ? prev : latestType
+        );
+      }
     } finally {
       setLoading(false);
     }
@@ -61,14 +76,19 @@ export default function CompareReportsScreen() {
     }, [loadAll])
   );
 
+  const typedReports = useMemo(() => {
+    if (reportTypeFilter === 'all') return reports;
+    return reports.filter((r) => normalizeReportType(r.reportType) === reportTypeFilter);
+  }, [reports, reportTypeFilter]);
+
   const selectedReports = useMemo(() => {
-    if (preset === '3') return reports.slice(0, 3);
-    if (preset === '5') return reports.slice(0, 5);
+    if (preset === '3') return typedReports.slice(0, 3);
+    if (preset === '5') return typedReports.slice(0, 5);
     if (preset === 'abnormal') {
-      return reports.filter((r) => r.values.some((v) => v.flag !== 'normal')).slice(0, 8);
+      return typedReports.filter((r) => r.values.some((v) => v.flag !== 'normal')).slice(0, 8);
     }
-    return reports.slice(0, 10);
-  }, [reports, preset]);
+    return typedReports.slice(0, 10);
+  }, [typedReports, preset]);
 
   const matrix = useMemo(() => {
     const built = buildReportComparisonMatrix(selectedReports);
@@ -99,6 +119,55 @@ export default function CompareReportsScreen() {
   return (
     <View style={[styles.container, { backgroundColor: palette.background }]}>
       <View style={[styles.toolbar, { borderBottomColor: palette.border }]}>
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.chipsRow}>
+          {REPORT_TYPE_ORDER.map((typeKey) => {
+            const active = reportTypeFilter === typeKey;
+            const count = reports.filter((r) => normalizeReportType(r.reportType) === typeKey).length;
+            return (
+              <Pressable
+                key={typeKey}
+                onPress={() => setReportTypeFilter(typeKey)}
+                style={[
+                  styles.chip,
+                  {
+                    backgroundColor: active ? palette.primarySurface : palette.card,
+                    borderColor: active ? palette.primary : palette.border,
+                  },
+                ]}>
+                <Text
+                  style={{
+                    fontSize: 12,
+                    fontWeight: '700',
+                    color: active ? palette.primaryDark : palette.textSecondary,
+                  }}>
+                  {REPORT_TYPE_LABELS[typeKey]} ({count})
+                </Text>
+              </Pressable>
+            );
+          })}
+          <Pressable
+            onPress={() => setReportTypeFilter('all')}
+            style={[
+              styles.chip,
+              {
+                backgroundColor: reportTypeFilter === 'all' ? palette.primarySurface : palette.card,
+                borderColor: reportTypeFilter === 'all' ? palette.primary : palette.border,
+              },
+            ]}>
+            <Text
+              style={{
+                fontSize: 12,
+                fontWeight: '700',
+                color: reportTypeFilter === 'all' ? palette.primaryDark : palette.textSecondary,
+              }}>
+              全部混合 ({reports.length})
+            </Text>
+          </Pressable>
+        </ScrollView>
+
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
@@ -165,7 +234,7 @@ export default function CompareReportsScreen() {
           <Ionicons name="git-compare-outline" size={40} color={palette.textMuted} />
           <Text style={[styles.emptyTitle, { color: palette.text }]}>暂无足够对比的检验指标</Text>
           <Text style={[styles.emptySub, { color: palette.textMuted }]}>
-            至少导入 1 份血常规报告或调整上方筛选条件后，即可在此横向对比各期变化。
+            当前分类下暂无报告，至少导入 1 份该分类报告或切换上方报告类型后即可横向对比。
           </Text>
         </View>
       ) : (

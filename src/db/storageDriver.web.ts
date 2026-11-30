@@ -1,26 +1,36 @@
 import {
   DEFAULT_AI_SETTINGS,
   DEFAULT_INDICATOR_ALERT_RULES,
+  DEFAULT_PROFILE_ID,
+  PROFILE_AVATAR_COLORS,
   type StorageDriver,
+  buildDefaultSelfProfile,
   buildSeedData,
   createId,
+  filterByProfile,
   getDoseAmountForTime,
   migrateLegacyRecheckReminder,
   normalizeAlertRules,
+  normalizeCustomIndicators,
+  normalizeProfileId,
+  normalizeProfiles,
   normalizeRecheckPlans,
   normalizeRecheckReminder,
   normalizeReportForSave,
+  resolveSavedReportType,
   roundStockQty,
 } from '@/db/shared';
 import type {
   AISettings,
   BackupPayload,
+  CustomIndicatorDef,
   HealthEvent,
   IndicatorAlertRule,
   MedicationDoseStatus,
   MedicationLog,
   MedicationPlan,
   MedicationScheduleType,
+  MemberProfile,
   RecheckPlan,
   RecheckReminderConfig,
   ReportRecord,
@@ -31,6 +41,7 @@ import type {
 const WEB_STORAGE_KEY = 'blood_care_local_store_v1';
 
 interface WebStore {
+  profiles?: MemberProfile[];
   reports: ReportWithValues[];
   medications: MedicationPlan[];
   medicationLogs: MedicationLog[];
@@ -61,18 +72,114 @@ function writeWebStore(store: WebStore): void {
 
 async function initDatabase(): Promise<void> {
   const store = readWebStore();
+  let changed = false;
+  const profiles = normalizeProfiles(store.profiles);
+  if (!Array.isArray(store.profiles) || store.profiles.length === 0) {
+    store.profiles = profiles;
+    changed = true;
+  }
+  if (!store.settings.active_profile_id) {
+    store.settings.active_profile_id = profiles[0]?.id ?? DEFAULT_PROFILE_ID;
+    changed = true;
+  }
   if (!store.settings.has_seeded) {
     const seed = buildSeedData();
     store.reports = seed.reports;
     store.medications = seed.medications;
     store.medicationLogs = seed.logs;
     store.settings.has_seeded = '1';
+    changed = true;
+  }
+  if (changed) {
     writeWebStore(store);
   }
 }
 
 export const storageDriver: StorageDriver = {
   initDatabase,
+
+  listProfiles: async (): Promise<MemberProfile[]> => {
+    await initDatabase();
+    const store = readWebStore();
+    return normalizeProfiles(store.profiles);
+  },
+
+  saveProfile: async (
+    input: Omit<MemberProfile, 'id' | 'createdAt'> & { id?: string; createdAt?: string }
+  ): Promise<MemberProfile> => {
+    await initDatabase();
+    const store = readWebStore();
+    const list = normalizeProfiles(store.profiles);
+    const id = input.id?.trim() || createId('prof');
+    const existingIdx = list.findIndex((p) => p.id === id);
+    const saved: MemberProfile = {
+      id,
+      name: input.name.trim() || '新成员',
+      relation: input.relation?.trim() || '',
+      avatarColor:
+        input.avatarColor?.trim() || PROFILE_AVATAR_COLORS[list.length % PROFILE_AVATAR_COLORS.length],
+      createdAt:
+        input.createdAt ?? (existingIdx >= 0 ? list[existingIdx].createdAt : new Date().toISOString()),
+    };
+    if (existingIdx >= 0) {
+      list[existingIdx] = saved;
+    } else {
+      list.push(saved);
+    }
+    store.profiles = list;
+    writeWebStore(store);
+    return saved;
+  },
+
+  deleteProfile: async (id: string): Promise<void> => {
+    await initDatabase();
+    if (id === DEFAULT_PROFILE_ID) {
+      throw new Error('默认「本人」档案不可删除');
+    }
+    const store = readWebStore();
+    const profiles = normalizeProfiles(store.profiles).filter((p) => p.id !== id);
+    store.profiles = profiles.length > 0 ? profiles : [buildDefaultSelfProfile()];
+    const deletedPlanIds = new Set(
+      store.medications
+        .filter((m) => normalizeProfileId(m.profileId) === id)
+        .map((m) => m.id)
+    );
+    store.reports = store.reports.filter((r) => normalizeProfileId(r.profileId) !== id);
+    store.medications = store.medications.filter((m) => normalizeProfileId(m.profileId) !== id);
+    store.medicationLogs = store.medicationLogs.filter((l) => !deletedPlanIds.has(l.planId));
+    store.events = (store.events ?? []).filter((e) => normalizeProfileId(e.profileId) !== id);
+    if (store.settings.recheck_plans) {
+      try {
+        const plans = normalizeRecheckPlans(JSON.parse(store.settings.recheck_plans)).filter(
+          (p) => normalizeProfileId(p.profileId) !== id
+        );
+        store.settings.recheck_plans = JSON.stringify(plans);
+      } catch {
+        // ignore invalid json
+      }
+    }
+    if (store.settings.active_profile_id === id) {
+      store.settings.active_profile_id = DEFAULT_PROFILE_ID;
+    }
+    writeWebStore(store);
+  },
+
+  getActiveProfileId: async (): Promise<string> => {
+    await initDatabase();
+    const store = readWebStore();
+    const profiles = normalizeProfiles(store.profiles);
+    const activeId = store.settings.active_profile_id || DEFAULT_PROFILE_ID;
+    return profiles.some((p) => p.id === activeId) ? activeId : DEFAULT_PROFILE_ID;
+  },
+
+  setActiveProfileId: async (id: string): Promise<void> => {
+    await initDatabase();
+    const store = readWebStore();
+    const profiles = normalizeProfiles(store.profiles);
+    const nextId = profiles.some((p) => p.id === id) ? id : DEFAULT_PROFILE_ID;
+    store.settings.active_profile_id = nextId;
+    writeWebStore(store);
+  },
 
   seedDemoData: async () => {
     const seed = buildSeedData();
@@ -89,10 +196,15 @@ export const storageDriver: StorageDriver = {
     writeWebStore(store);
   },
 
-  listReports: async (): Promise<ReportWithValues[]> => {
+  listReports: async (profileId?: string): Promise<ReportWithValues[]> => {
     await initDatabase();
     const store = readWebStore();
-    return [...store.reports].sort(
+    const normalized = store.reports.map((r) => ({
+      ...r,
+      profileId: normalizeProfileId(r.profileId),
+      reportType: resolveSavedReportType(r.reportType, r.values ?? []),
+    }));
+    return filterByProfile(normalized, profileId).sort(
       (a, b) => b.reportDate.localeCompare(a.reportDate) || b.createdAt.localeCompare(a.createdAt)
     );
   },
@@ -121,18 +233,18 @@ export const storageDriver: StorageDriver = {
     writeWebStore(store);
   },
 
-  listMedications: async (): Promise<MedicationPlan[]> => {
+  listMedications: async (profileId?: string): Promise<MedicationPlan[]> => {
     await initDatabase();
     const store = readWebStore();
-    return [...store.medications]
-      .map((m) => ({
-        ...m,
-        scheduleType: (m.scheduleType ?? 'daily') as MedicationScheduleType,
-        weekdays: Array.isArray(m.weekdays) ? m.weekdays : [],
-      }))
-      .sort(
-        (a, b) => Number(b.active) - Number(a.active) || b.createdAt.localeCompare(a.createdAt)
-      );
+    const normalized = store.medications.map((m) => ({
+      ...m,
+      profileId: normalizeProfileId(m.profileId),
+      scheduleType: (m.scheduleType ?? 'daily') as MedicationScheduleType,
+      weekdays: Array.isArray(m.weekdays) ? m.weekdays : [],
+    }));
+    return filterByProfile(normalized, profileId).sort(
+      (a, b) => Number(b.active) - Number(a.active) || b.createdAt.localeCompare(a.createdAt)
+    );
   },
 
   saveMedication: async (
@@ -159,6 +271,7 @@ export const storageDriver: StorageDriver = {
     }
     const plan: MedicationPlan = {
       ...input,
+      profileId: normalizeProfileId(input.profileId),
       dosePerTime: Object.keys(dosePerTimeClean).length > 0 ? dosePerTimeClean : undefined,
       scheduleType,
       intervalDays,
@@ -378,10 +491,43 @@ export const storageDriver: StorageDriver = {
     writeWebStore(store);
   },
 
-  listEvents: async (): Promise<HealthEvent[]> => {
+  getCustomIndicators: async (): Promise<CustomIndicatorDef[]> => {
     await initDatabase();
-    const events = readWebStore().events ?? [];
-    return [...events].sort(
+    const raw = readWebStore().settings.custom_indicators;
+    if (!raw) return [];
+    try {
+      return normalizeCustomIndicators(JSON.parse(raw));
+    } catch {
+      return [];
+    }
+  },
+
+  saveCustomIndicators: async (items: CustomIndicatorDef[]): Promise<void> => {
+    await initDatabase();
+    const store = readWebStore();
+    store.settings.custom_indicators = JSON.stringify(normalizeCustomIndicators(items));
+    writeWebStore(store);
+  },
+
+  getBiometricLockEnabled: async (): Promise<boolean> => {
+    await initDatabase();
+    return readWebStore().settings.biometric_lock_enabled === '1';
+  },
+
+  setBiometricLockEnabled: async (enabled: boolean): Promise<void> => {
+    await initDatabase();
+    const store = readWebStore();
+    store.settings.biometric_lock_enabled = enabled ? '1' : '0';
+    writeWebStore(store);
+  },
+
+  listEvents: async (profileId?: string): Promise<HealthEvent[]> => {
+    await initDatabase();
+    const events = (readWebStore().events ?? []).map((e) => ({
+      ...e,
+      profileId: normalizeProfileId(e.profileId),
+    }));
+    return filterByProfile(events, profileId).sort(
       (a, b) => b.eventDate.localeCompare(a.eventDate) || b.createdAt.localeCompare(a.createdAt)
     );
   },
@@ -392,6 +538,7 @@ export const storageDriver: StorageDriver = {
     await initDatabase();
     const ev: HealthEvent = {
       id: input.id ?? createId('evt'),
+      profileId: normalizeProfileId(input.profileId),
       title: input.title.trim(),
       eventDate: input.eventDate.trim(),
       note: input.note.trim(),
@@ -420,10 +567,31 @@ export const storageDriver: StorageDriver = {
   replaceAllFromBackup: async (payload: BackupPayload): Promise<void> => {
     await initDatabase();
     const store = readWebStore();
-    store.reports = payload.reports;
-    store.medications = payload.medications;
+    const profiles = normalizeProfiles(payload.profiles);
+    store.profiles = profiles;
+    const restoredActive =
+      payload.activeProfileId && profiles.some((p) => p.id === payload.activeProfileId)
+        ? payload.activeProfileId
+        : DEFAULT_PROFILE_ID;
+    store.settings.active_profile_id = restoredActive;
+    store.reports = payload.reports.map((r) => ({
+      ...r,
+      profileId: normalizeProfileId(r.profileId),
+      reportType: resolveSavedReportType(r.reportType, r.values ?? []),
+    }));
+    store.medications = payload.medications.map((m) => ({
+      ...m,
+      profileId: normalizeProfileId(m.profileId),
+    }));
     store.medicationLogs = Array.isArray(payload.medicationLogs) ? payload.medicationLogs : [];
-    store.events = Array.isArray(payload.events) ? payload.events : [];
+    store.events = Array.isArray(payload.events)
+      ? payload.events.map((e) => ({ ...e, profileId: normalizeProfileId(e.profileId) }))
+      : [];
+    if (Array.isArray(payload.customIndicators)) {
+      store.settings.custom_indicators = JSON.stringify(
+        normalizeCustomIndicators(payload.customIndicators)
+      );
+    }
     if (Array.isArray(payload.alertRules)) {
       store.settings.alert_rules = JSON.stringify(normalizeAlertRules(payload.alertRules));
     }
@@ -447,6 +615,10 @@ export const storageDriver: StorageDriver = {
   clearAllData: async (): Promise<void> => {
     await initDatabase();
     const store = readWebStore();
+    store.profiles = [buildDefaultSelfProfile()];
+    store.settings.active_profile_id = DEFAULT_PROFILE_ID;
+    store.settings.recheck_plans = JSON.stringify([]);
+    store.settings.custom_indicators = JSON.stringify([]);
     store.reports = [];
     store.medications = [];
     store.medicationLogs = [];

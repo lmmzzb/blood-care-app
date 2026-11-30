@@ -2,18 +2,23 @@ import { storageDriver } from '@/db/storageDriver';
 import type { BackupPayload, ReportWithValues, TrendPoint } from '@/types/domain';
 
 export {
+  ALERT_RULE_PRESETS_BY_TYPE,
   DEFAULT_AI_SETTINGS,
   DEFAULT_INDICATOR_ALERT_RULES,
+  DEFAULT_PROFILE_ID,
   DEFAULT_RECHECK_REMINDER_CONFIG,
+  PROFILE_AVATAR_COLORS,
   RECHECK_CATEGORY_LABELS,
   RECHECK_PRESET_TEMPLATES,
   WEEKDAY_SHORT_LABELS,
   addDaysToDateStr,
+  buildDefaultSelfProfile,
   completeRecheckPlanCycle,
   computeEventDayStats,
   computeMedicationStockForecast,
   computeRecheckTriggerDateStr,
   createId,
+  filterByProfile,
   findNearestEventForDate,
   formatDateStr,
   formatMedicationDosageSummary,
@@ -22,13 +27,20 @@ export {
   getDailyTotalDose,
   getDoseAmountForTime,
   isMedicationScheduledOnDate,
+  normalizeProfileId,
   parseValidDateUtc,
+  resolveSavedReportType,
   roundStockQty,
 } from '@/db/shared';
 export type { EventRelationSummary, MedicationStockForecast } from '@/db/shared';
 
 export const initDatabase = storageDriver.initDatabase;
 export const seedDemoData = storageDriver.seedDemoData;
+export const listProfiles = storageDriver.listProfiles;
+export const saveProfile = storageDriver.saveProfile;
+export const deleteProfile = storageDriver.deleteProfile;
+export const getActiveProfileId = storageDriver.getActiveProfileId;
+export const setActiveProfileId = storageDriver.setActiveProfileId;
 export const listReports = storageDriver.listReports;
 export const saveReportWithValues = storageDriver.saveReportWithValues;
 export const deleteReport = storageDriver.deleteReport;
@@ -45,6 +57,10 @@ export const getAlertRules = storageDriver.getAlertRules;
 export const saveAlertRules = storageDriver.saveAlertRules;
 export const getRecheckPlans = storageDriver.getRecheckPlans;
 export const saveRecheckPlans = storageDriver.saveRecheckPlans;
+export const getCustomIndicators = storageDriver.getCustomIndicators;
+export const saveCustomIndicators = storageDriver.saveCustomIndicators;
+export const getBiometricLockEnabled = storageDriver.getBiometricLockEnabled;
+export const setBiometricLockEnabled = storageDriver.setBiometricLockEnabled;
 export const listEvents = storageDriver.listEvents;
 export const saveEvent = storageDriver.saveEvent;
 export const deleteEvent = storageDriver.deleteEvent;
@@ -55,8 +71,11 @@ export async function getReportById(id: string): Promise<ReportWithValues | null
   return all.find((r) => r.id === id) ?? null;
 }
 
-export async function getIndicatorTrend(indicatorCode: string): Promise<TrendPoint[]> {
-  const reports = await listReports();
+export async function getIndicatorTrend(
+  indicatorCode: string,
+  profileId?: string
+): Promise<TrendPoint[]> {
+  const reports = await listReports(profileId);
   const points: TrendPoint[] = [];
 
   for (const rep of reports) {
@@ -79,20 +98,36 @@ export async function getIndicatorTrend(indicatorCode: string): Promise<TrendPoi
 }
 
 export async function exportAllDataJson(): Promise<string> {
-  const [reports, medications, medicationLogs, events, aiSettings, alertRules, recheckPlans] =
-    await Promise.all([
-      listReports(),
-      listMedications(),
-      storageDriver.getAllLogs(),
-      listEvents(),
-      getAISettings(),
-      getAlertRules(),
-      getRecheckPlans(),
-    ]);
+  const [
+    profiles,
+    activeProfileId,
+    reports,
+    medications,
+    medicationLogs,
+    events,
+    aiSettings,
+    alertRules,
+    recheckPlans,
+    customIndicators,
+  ] = await Promise.all([
+    listProfiles(),
+    getActiveProfileId(),
+    listReports(),
+    listMedications(),
+    storageDriver.getAllLogs(),
+    listEvents(),
+    getAISettings(),
+    getAlertRules(),
+    getRecheckPlans(),
+    getCustomIndicators(),
+  ]);
 
   const payload: BackupPayload = {
     version: 1,
     exportedAt: new Date().toISOString(),
+    profiles,
+    activeProfileId,
+    customIndicators,
     reports,
     medications: medications.map((m) => ({
       ...m,

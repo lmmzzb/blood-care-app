@@ -16,8 +16,10 @@ import {
 } from 'react-native';
 
 import { FieldErrorText, FormErrorSummary, FormLabel } from '@/components/FormFeedback';
+import { ProfileSwitcher } from '@/components/ProfileSwitcher';
 import { useAppPalette } from '@/constants/palette';
 import {
+  DEFAULT_PROFILE_ID,
   RECHECK_CATEGORY_LABELS,
   RECHECK_PRESET_TEMPLATES,
   addDaysToDateStr,
@@ -25,14 +27,18 @@ import {
   computeEventDayStats,
   computeRecheckTriggerDateStr,
   createId,
+  filterByProfile,
   formatDateStr,
+  getActiveProfileId,
   getRecheckPlans,
+  listProfiles,
   listReports,
+  normalizeProfileId,
   parseValidDateUtc,
   saveRecheckPlans,
 } from '@/db/database';
 import { cancelRecheckReminder, scheduleRecheckReminder } from '@/services/notifications';
-import type { RecheckCategory, RecheckMode, RecheckPlan } from '@/types/domain';
+import type { MemberProfile, RecheckCategory, RecheckMode, RecheckPlan } from '@/types/domain';
 
 const CATEGORY_OPTIONS: RecheckCategory[] = [
   'blood_routine',
@@ -73,7 +79,9 @@ export function sortRecheckPlansByUrgency(plans: RecheckPlan[]): RecheckPlan[] {
 
 export default function RecheckPlansScreen() {
   const palette = useAppPalette();
-  const [plans, setPlans] = useState<RecheckPlan[]>([]);
+  const [allPlans, setAllPlans] = useState<RecheckPlan[]>([]);
+  const [profiles, setProfiles] = useState<MemberProfile[]>([]);
+  const [activeProfileId, setActiveProfileIdState] = useState<string>(DEFAULT_PROFILE_ID);
   const [latestReportDate, setLatestReportDate] = useState<string | null>(null);
   const [bannerMsg, setBannerMsg] = useState<string | null>(null);
 
@@ -99,9 +107,17 @@ export default function RecheckPlansScreen() {
 
   const todayStr = formatDateStr();
 
-  const loadData = useCallback(async () => {
-    const [planList, reports] = await Promise.all([getRecheckPlans(), listReports()]);
-    setPlans(planList);
+  const loadData = useCallback(async (overrideProfileId?: string) => {
+    const [profileList, storedActiveId] = await Promise.all([
+      listProfiles(),
+      getActiveProfileId(),
+    ]);
+    const profId = normalizeProfileId(overrideProfileId ?? storedActiveId);
+    setProfiles(profileList);
+    setActiveProfileIdState(profId);
+
+    const [planList, reports] = await Promise.all([getRecheckPlans(), listReports(profId)]);
+    setAllPlans(planList);
     setLatestReportDate(reports[0]?.reportDate ?? null);
   }, []);
 
@@ -111,6 +127,10 @@ export default function RecheckPlansScreen() {
     }, [loadData])
   );
 
+  const plans = useMemo(
+    () => filterByProfile(allPlans, activeProfileId),
+    [allPlans, activeProfileId]
+  );
   const sortedPlans = useMemo(() => sortRecheckPlansByUrgency(plans), [plans]);
   const enabledCount = plans.filter((p) => p.enabled).length;
 
@@ -223,6 +243,7 @@ export default function RecheckPlansScreen() {
 
     const nextPlan: RecheckPlan = {
       id: editingId ?? createId('chk'),
+      profileId: activeProfileId,
       title: cleanTitle,
       category,
       mode,
@@ -238,10 +259,10 @@ export default function RecheckPlansScreen() {
     };
 
     const nextList = editingId
-      ? plans.map((p) => (p.id === editingId ? nextPlan : p))
-      : [nextPlan, ...plans];
+      ? allPlans.map((p) => (p.id === editingId ? nextPlan : p))
+      : [nextPlan, ...allPlans];
     await saveRecheckPlans(nextList);
-    setPlans(nextList);
+    setAllPlans(nextList);
     setModalOpen(false);
     setBannerMsg(
       enabled && validNextDate
@@ -262,11 +283,11 @@ export default function RecheckPlansScreen() {
         note: plan.note,
       });
     }
-    const nextList = plans.map((p) =>
+    const nextList = allPlans.map((p) =>
       p.id === plan.id ? { ...p, enabled: nextEnabled, notificationId: newNotifId } : p
     );
     await saveRecheckPlans(nextList);
-    setPlans(nextList);
+    setAllPlans(nextList);
   };
 
   const handleCompleteCycle = async (plan: RecheckPlan) => {
@@ -283,9 +304,9 @@ export default function RecheckPlansScreen() {
       });
     }
     const finalized: RecheckPlan = { ...updated, notificationId: newNotifId };
-    const nextList = plans.map((p) => (p.id === plan.id ? finalized : p));
+    const nextList = allPlans.map((p) => (p.id === plan.id ? finalized : p));
     await saveRecheckPlans(nextList);
-    setPlans(nextList);
+    setAllPlans(nextList);
     setBannerMsg(
       finalized.mode === 'recurring' && finalized.nextDateStr
         ? `「${finalized.title}」已完成今日打卡，下次自动顺延至 ${finalized.nextDateStr}`
@@ -296,9 +317,9 @@ export default function RecheckPlansScreen() {
   const handleDeletePlan = (plan: RecheckPlan) => {
     const runDelete = async () => {
       await cancelRecheckReminder(plan.notificationId);
-      const nextList = plans.filter((p) => p.id !== plan.id);
+      const nextList = allPlans.filter((p) => p.id !== plan.id);
       await saveRecheckPlans(nextList);
-      setPlans(nextList);
+      setAllPlans(nextList);
       setBannerMsg(`已删除复查项目「${plan.title}」`);
     };
     if (Platform.OS === 'web') {
@@ -314,6 +335,15 @@ export default function RecheckPlansScreen() {
   return (
     <View style={[styles.container, { backgroundColor: palette.background }]}>
       <ScrollView contentContainerStyle={styles.content}>
+        {profiles.length > 0 && (
+          <ProfileSwitcher
+            profiles={profiles}
+            activeProfileId={activeProfileId}
+            onProfileChange={(nextId) => {
+              void loadData(nextId);
+            }}
+          />
+        )}
         {bannerMsg ? (
           <View
             style={[

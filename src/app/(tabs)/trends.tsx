@@ -11,58 +11,110 @@ import {
 
 import { BloodTrendChart, type TrendMilestone } from '@/components/BloodTrendChart';
 import { FlagBadge } from '@/components/FlagBadge';
+import { ProfileSwitcher } from '@/components/ProfileSwitcher';
 import {
   CBC_INDICATORS,
+  KEY_CODES_BY_REPORT_TYPE,
   KEY_TREND_CODES,
+  REPORT_TYPE_LABELS,
   formatIndicatorValue,
   getIndicatorDef,
+  mapIndicatorCategoryToReportType,
 } from '@/constants/cbcIndicators';
 import { useAppPalette } from '@/constants/palette';
 import {
+  DEFAULT_PROFILE_ID,
   findNearestEventForDate,
+  getActiveProfileId,
+  getCustomIndicators,
   getIndicatorTrend,
   listEvents,
   listMedications,
+  listProfiles,
   listReports,
+  normalizeProfileId,
 } from '@/db/database';
-import type { HealthEvent, MedicationPlan, TrendPoint } from '@/types/domain';
+import type {
+  CustomIndicatorDef,
+  HealthEvent,
+  MedicationPlan,
+  MemberProfile,
+  ReportType,
+  TrendPoint,
+} from '@/types/domain';
+
+type TrendCategoryTab = 'blood_routine' | 'biochemistry' | 'coagulation' | 'custom';
+
+const TREND_CATEGORY_TABS: Array<{ key: TrendCategoryTab; label: string }> = [
+  { key: 'blood_routine', label: REPORT_TYPE_LABELS.blood_routine },
+  { key: 'biochemistry', label: REPORT_TYPE_LABELS.biochemistry },
+  { key: 'coagulation', label: REPORT_TYPE_LABELS.coagulation },
+  { key: 'custom', label: '自定义指标' },
+];
 
 export default function TrendsScreen() {
   const palette = useAppPalette();
   const router = useRouter();
   const { code: routeCode } = useLocalSearchParams<{ code?: string }>();
+  const [selectedCategory, setSelectedCategory] = useState<TrendCategoryTab>('blood_routine');
   const [selectedCode, setSelectedCode] = useState<string>(routeCode || 'WBC');
   const [points, setPoints] = useState<TrendPoint[]>([]);
   const [recordedCodes, setRecordedCodes] = useState<string[]>(KEY_TREND_CODES);
+  const [customIndicators, setCustomIndicators] = useState<CustomIndicatorDef[]>([]);
+  const [profiles, setProfiles] = useState<MemberProfile[]>([]);
+  const [activeProfileId, setActiveProfileIdState] = useState<string>(DEFAULT_PROFILE_ID);
   const [events, setEvents] = useState<HealthEvent[]>([]);
   const [medications, setMedications] = useState<MedicationPlan[]>([]);
   const [showMilestones, setShowMilestones] = useState(true);
 
   useEffect(() => {
-    if (routeCode && getIndicatorDef(routeCode)) {
+    if (routeCode) {
       setSelectedCode(routeCode);
+      const def = getIndicatorDef(routeCode, customIndicators);
+      const mapped: ReportType = mapIndicatorCategoryToReportType(def?.category);
+      setSelectedCategory(mapped === 'other' ? 'custom' : mapped);
     }
-  }, [routeCode]);
+  }, [routeCode, customIndicators]);
 
-  const loadData = useCallback(async () => {
-    const [reports, trendPoints, eventList, medList] = await Promise.all([
-      listReports(),
-      getIndicatorTrend(selectedCode),
-      listEvents(),
-      listMedications(),
-    ]);
-    const present = new Set<string>(KEY_TREND_CODES);
-    for (const rep of reports) {
-      for (const val of rep.values) {
-        present.add(val.indicatorCode);
+  const loadData = useCallback(
+    async (overrideProfileId?: string) => {
+      const [profileList, storedActiveId] = await Promise.all([
+        listProfiles(),
+        getActiveProfileId(),
+      ]);
+      const profId = normalizeProfileId(overrideProfileId ?? storedActiveId);
+      setProfiles(profileList);
+      setActiveProfileIdState(profId);
+
+      const [reports, trendPoints, eventList, medList, customs] = await Promise.all([
+        listReports(profId),
+        getIndicatorTrend(selectedCode, profId),
+        listEvents(profId),
+        listMedications(profId),
+        getCustomIndicators(),
+      ]);
+      const present = new Set<string>([
+        ...KEY_CODES_BY_REPORT_TYPE.blood_routine,
+        ...KEY_CODES_BY_REPORT_TYPE.biochemistry,
+        ...KEY_CODES_BY_REPORT_TYPE.coagulation,
+        ...customs.map((c) => c.code),
+      ]);
+      for (const rep of reports) {
+        for (const val of rep.values) {
+          present.add(val.indicatorCode);
+        }
       }
-    }
-    const ordered = CBC_INDICATORS.map((d) => d.code).filter((c) => present.has(c));
-    setRecordedCodes(ordered.length > 0 ? ordered : KEY_TREND_CODES);
-    setPoints(trendPoints);
-    setEvents(eventList);
-    setMedications(medList);
-  }, [selectedCode]);
+      const orderedBuiltin = CBC_INDICATORS.map((d) => d.code).filter((c) => present.has(c));
+      const extraCustomCodes = Array.from(present).filter((c) => !orderedBuiltin.includes(c));
+      const ordered = [...orderedBuiltin, ...extraCustomCodes];
+      setCustomIndicators(customs);
+      setRecordedCodes(ordered.length > 0 ? ordered : KEY_TREND_CODES);
+      setPoints(trendPoints);
+      setEvents(eventList);
+      setMedications(medList);
+    },
+    [selectedCode]
+  );
 
   useFocusEffect(
     useCallback(() => {
@@ -70,7 +122,28 @@ export default function TrendsScreen() {
     }, [loadData])
   );
 
-  const indicatorDef = getIndicatorDef(selectedCode) ?? CBC_INDICATORS[0];
+  const codesForCategory = useMemo(() => {
+    return recordedCodes.filter((code) => {
+      const def = getIndicatorDef(code, customIndicators);
+      const mapped: ReportType = mapIndicatorCategoryToReportType(def?.category);
+      const tabKey: TrendCategoryTab = mapped === 'other' ? 'custom' : mapped;
+      return tabKey === selectedCategory;
+    });
+  }, [recordedCodes, customIndicators, selectedCategory]);
+
+  const handleSelectCategory = (nextCat: TrendCategoryTab) => {
+    setSelectedCategory(nextCat);
+    const matching = recordedCodes.filter((code) => {
+      const def = getIndicatorDef(code, customIndicators);
+      const mapped: ReportType = mapIndicatorCategoryToReportType(def?.category);
+      return (mapped === 'other' ? 'custom' : mapped) === nextCat;
+    });
+    if (matching.length > 0 && !matching.includes(selectedCode)) {
+      setSelectedCode(matching[0]);
+    }
+  };
+
+  const indicatorDef = getIndicatorDef(selectedCode, customIndicators) ?? CBC_INDICATORS[0];
 
   const stats = useMemo(() => {
     if (points.length === 0) return null;
@@ -103,43 +176,92 @@ export default function TrendsScreen() {
     <ScrollView
       style={[styles.container, { backgroundColor: palette.background }]}
       contentContainerStyle={styles.content}>
+      {profiles.length > 0 && (
+        <ProfileSwitcher
+          profiles={profiles}
+          activeProfileId={activeProfileId}
+          onProfileChange={(nextId) => {
+            void loadData(nextId);
+          }}
+        />
+      )}
+      {/* Report Category Switch */}
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        contentContainerStyle={styles.chipsScroll}>
+        {TREND_CATEGORY_TABS.map((cat) => {
+          const active = selectedCategory === cat.key;
+          return (
+            <Pressable
+              key={cat.key}
+              onPress={() => handleSelectCategory(cat.key)}
+              style={[
+                styles.chip,
+                {
+                  backgroundColor: active ? palette.primarySurface : palette.cardAlt,
+                  borderColor: active ? palette.primary : palette.border,
+                  paddingVertical: 6,
+                },
+              ]}>
+              <Text
+                style={{
+                  fontSize: 12,
+                  fontWeight: '800',
+                  color: active ? palette.primaryDark : palette.textSecondary,
+                }}>
+                {cat.label}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </ScrollView>
+
       {/* Horizontal Indicator Chips */}
       <ScrollView
         horizontal
         showsHorizontalScrollIndicator={false}
         contentContainerStyle={styles.chipsScroll}>
-        {recordedCodes.map((code) => {
-          const def = getIndicatorDef(code);
-          const active = code === selectedCode;
-          return (
-            <Pressable
-              key={code}
-              onPress={() => setSelectedCode(code)}
-              style={[
-                styles.chip,
-                {
-                  backgroundColor: active ? palette.primary : palette.card,
-                  borderColor: active ? palette.primary : palette.border,
-                },
-              ]}>
-              <Text
-                style={{
-                  fontSize: 13,
-                  fontWeight: '700',
-                  color: active ? '#FFFFFF' : palette.text,
-                }}>
-                {def?.nameCn ?? code}
-              </Text>
-              <Text
-                style={{
-                  fontSize: 11,
-                  color: active ? 'rgba(255,255,255,0.85)' : palette.textMuted,
-                }}>
-                {code.replace('_', ' ')}
-              </Text>
-            </Pressable>
-          );
-        })}
+        {codesForCategory.length === 0 ? (
+          <View style={[styles.chip, { backgroundColor: palette.cardAlt, borderColor: palette.border }]}>
+            <Text style={{ fontSize: 12, color: palette.textMuted }}>
+              暂无自定义指标，可在导入报告时点击「+ 添加指标」新建
+            </Text>
+          </View>
+        ) : (
+          codesForCategory.map((code) => {
+            const def = getIndicatorDef(code, customIndicators);
+            const active = code === selectedCode;
+            return (
+              <Pressable
+                key={code}
+                onPress={() => setSelectedCode(code)}
+                style={[
+                  styles.chip,
+                  {
+                    backgroundColor: active ? palette.primary : palette.card,
+                    borderColor: active ? palette.primary : palette.border,
+                  },
+                ]}>
+                <Text
+                  style={{
+                    fontSize: 13,
+                    fontWeight: '700',
+                    color: active ? '#FFFFFF' : palette.text,
+                  }}>
+                  {def?.nameCn ?? code}
+                </Text>
+                <Text
+                  style={{
+                    fontSize: 11,
+                    color: active ? 'rgba(255,255,255,0.85)' : palette.textMuted,
+                  }}>
+                  {code.replace('_', ' ')}
+                </Text>
+              </Pressable>
+            );
+          })
+        )}
       </ScrollView>
 
       {milestones.length > 0 && (

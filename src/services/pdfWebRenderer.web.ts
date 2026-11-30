@@ -1,4 +1,7 @@
-import type { WebPdfInspection } from '@/services/pdfWebRenderer';
+import {
+  type WebPdfInspection,
+  computeStitchedCanvasLayout,
+} from '@/services/pdfWebRenderer';
 
 interface PdfJsTextItem {
   str?: string;
@@ -68,21 +71,52 @@ export async function inspectPdfOnWeb(bytes: Uint8Array): Promise<WebPdfInspecti
     }
 
     let renderedImageBase64: string | null = null;
+    let renderedPageCount = 0;
     try {
-      const page1 = await pdf.getPage(1);
-      const baseVp = page1.getViewport({ scale: 1.0 });
-      const scale = Math.min(2.2, Math.max(1.2, 1800 / Math.max(baseVp.width, baseVp.height)));
-      const viewport = page1.getViewport({ scale });
+      const renderPages = await Promise.all(
+        Array.from({ length: pageLimit }, (_, i) => pdf.getPage(i + 1))
+      );
+      const baseSizes = renderPages.map((p) => {
+        const vp = p.getViewport({ scale: 1.0 });
+        return { width: vp.width, height: vp.height };
+      });
+      const layout = computeStitchedCanvasLayout(baseSizes, {
+        maxWidth: renderPages.length > 1 ? 1280 : 1600,
+        maxHeight: 4096,
+        gap: 12,
+      });
 
       const canvas = document.createElement('canvas');
-      canvas.width = Math.round(viewport.width);
-      canvas.height = Math.round(viewport.height);
+      canvas.width = layout.canvasWidth;
+      canvas.height = layout.canvasHeight;
       const ctx = canvas.getContext('2d');
-      if (ctx) {
+      if (ctx && layout.placements.length > 0) {
         ctx.fillStyle = '#FFFFFF';
         ctx.fillRect(0, 0, canvas.width, canvas.height);
-        await page1.render({ canvasContext: ctx, viewport }).promise;
-        const dataUrl = canvas.toDataURL('image/jpeg', 0.92);
+
+        for (let i = 0; i < renderPages.length; i++) {
+          const placement = layout.placements[i];
+          const viewport = renderPages[i].getViewport({ scale: placement.scale });
+          const pageCanvas = document.createElement('canvas');
+          pageCanvas.width = Math.round(viewport.width);
+          pageCanvas.height = Math.round(viewport.height);
+          const pageCtx = pageCanvas.getContext('2d');
+          if (pageCtx) {
+            pageCtx.fillStyle = '#FFFFFF';
+            pageCtx.fillRect(0, 0, pageCanvas.width, pageCanvas.height);
+            await renderPages[i].render({ canvasContext: pageCtx, viewport }).promise;
+            const drawX = Math.max(0, Math.round((canvas.width - pageCanvas.width) / 2));
+            ctx.drawImage(pageCanvas, drawX, placement.offsetY);
+            if (i < renderPages.length - 1) {
+              ctx.fillStyle = '#E2E8F0';
+              ctx.fillRect(0, placement.offsetY + pageCanvas.height + 5, canvas.width, 2);
+            }
+            renderedPageCount++;
+          }
+        }
+
+        const quality = renderPages.length > 1 ? 0.86 : 0.92;
+        const dataUrl = canvas.toDataURL('image/jpeg', quality);
         const commaIdx = dataUrl.indexOf(',');
         if (commaIdx !== -1) {
           renderedImageBase64 = dataUrl.slice(commaIdx + 1);
@@ -90,12 +124,14 @@ export async function inspectPdfOnWeb(bytes: Uint8Array): Promise<WebPdfInspecti
       }
     } catch {
       renderedImageBase64 = null;
+      renderedPageCount = 0;
     }
 
     return {
       extractedText: allLines.join('\n').trim(),
       renderedImageBase64,
       renderedMimeType: 'image/jpeg',
+      renderedPageCount,
     };
   } finally {
     await pdf.destroy().catch(() => undefined);

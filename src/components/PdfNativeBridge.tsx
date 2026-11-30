@@ -129,23 +129,84 @@ ${bundleJs}
         }
 
         var renderedImageBase64 = null;
+        var renderedPageCount = 0;
         try {
-          var page1 = await pdf.getPage(1);
-          var baseVp = page1.getViewport({ scale: 1.0 });
-          var scale = Math.min(2.2, Math.max(1.2, 1800 / Math.max(baseVp.width, baseVp.height)));
-          var viewport = page1.getViewport({ scale: scale });
+          var renderPages = [];
+          var baseSizes = [];
+          for (var rp = 1; rp <= pageLimit; rp++) {
+            var rPage = await pdf.getPage(rp);
+            var rVp = rPage.getViewport({ scale: 1.0 });
+            renderPages.push(rPage);
+            baseSizes.push({ width: rVp.width, height: rVp.height });
+          }
+
+          var gap = 12;
+          var targetWidthLimit = renderPages.length > 1 ? 1280 : 1600;
+          var maxHeight = 4096;
+          var initialPlacements = [];
+          var totalPagesHeight = 0;
+          for (var bi = 0; bi < baseSizes.length; bi++) {
+            var sz = baseSizes[bi];
+            var safeW = Math.max(1, sz.width);
+            var safeH = Math.max(1, sz.height);
+            var idealScale = Math.min(2.2, Math.max(1.0, targetWidthLimit / Math.max(safeW, safeH)));
+            var pw = Math.round(safeW * idealScale);
+            var ph = Math.round(safeH * idealScale);
+            initialPlacements.push({ scale: idealScale, width: pw, height: ph });
+            totalPagesHeight += ph;
+          }
+
+          var totalGap = gap * Math.max(0, initialPlacements.length - 1);
+          var rawTotalHeight = totalPagesHeight + totalGap;
+          var heightShrinkRatio = rawTotalHeight > maxHeight
+            ? Math.max(100, maxHeight - totalGap) / Math.max(1, totalPagesHeight)
+            : 1;
+
+          var offsetY = 0;
+          var maxCanvasWidth = 1;
+          var placements = [];
+          for (var pi = 0; pi < initialPlacements.length; pi++) {
+            var fScale = initialPlacements[pi].scale * heightShrinkRatio;
+            var fw = Math.max(1, Math.round(baseSizes[pi].width * fScale));
+            var fh = Math.max(1, Math.round(baseSizes[pi].height * fScale));
+            placements.push({ scale: fScale, width: fw, height: fh, offsetY: offsetY });
+            offsetY += fh + (pi < initialPlacements.length - 1 ? gap : 0);
+            if (fw > maxCanvasWidth) maxCanvasWidth = fw;
+          }
+
           var canvas = document.getElementById('c');
-          canvas.width = Math.round(viewport.width);
-          canvas.height = Math.round(viewport.height);
+          canvas.width = maxCanvasWidth;
+          canvas.height = Math.max(1, offsetY);
           var ctx = canvas.getContext('2d');
           ctx.fillStyle = '#FFFFFF';
           ctx.fillRect(0, 0, canvas.width, canvas.height);
-          await page1.render({ canvasContext: ctx, viewport: viewport }).promise;
-          var dataUrl = canvas.toDataURL('image/jpeg', 0.92);
+
+          for (var ri = 0; ri < renderPages.length; ri++) {
+            var pl = placements[ri];
+            var vp = renderPages[ri].getViewport({ scale: pl.scale });
+            var pageCanvas = document.createElement('canvas');
+            pageCanvas.width = Math.round(vp.width);
+            pageCanvas.height = Math.round(vp.height);
+            var pCtx = pageCanvas.getContext('2d');
+            pCtx.fillStyle = '#FFFFFF';
+            pCtx.fillRect(0, 0, pageCanvas.width, pageCanvas.height);
+            await renderPages[ri].render({ canvasContext: pCtx, viewport: vp }).promise;
+            var drawX = Math.max(0, Math.round((canvas.width - pageCanvas.width) / 2));
+            ctx.drawImage(pageCanvas, drawX, pl.offsetY);
+            if (ri < renderPages.length - 1) {
+              ctx.fillStyle = '#E2E8F0';
+              ctx.fillRect(0, pl.offsetY + pageCanvas.height + 5, canvas.width, 2);
+            }
+            renderedPageCount++;
+          }
+
+          var quality = renderPages.length > 1 ? 0.86 : 0.92;
+          var dataUrl = canvas.toDataURL('image/jpeg', quality);
           var idx = dataUrl.indexOf(',');
           if (idx !== -1) renderedImageBase64 = dataUrl.slice(idx + 1);
         } catch (renderErr) {
           renderedImageBase64 = null;
+          renderedPageCount = 0;
         }
 
         window.ReactNativeWebView.postMessage(JSON.stringify({
@@ -153,7 +214,8 @@ ${bundleJs}
           id: reqId,
           extractedText: allLines.join('\\n').trim(),
           renderedImageBase64: renderedImageBase64,
-          renderedMimeType: 'image/jpeg'
+          renderedMimeType: 'image/jpeg',
+          renderedPageCount: renderedPageCount
         }));
       } finally {
         await pdf.destroy().catch(function() {});
@@ -235,6 +297,7 @@ export function PdfNativeBridge(): React.ReactElement | null {
         extractedText?: string;
         renderedImageBase64?: string | null;
         renderedMimeType?: 'image/jpeg' | 'image/png';
+        renderedPageCount?: number;
       };
       const pending = resolverRef.current;
       if (!pending || pending.id !== msg.id) return;
@@ -248,6 +311,7 @@ export function PdfNativeBridge(): React.ReactElement | null {
           extractedText: msg.extractedText ?? '',
           renderedImageBase64: msg.renderedImageBase64 ?? null,
           renderedMimeType: msg.renderedMimeType ?? 'image/jpeg',
+          renderedPageCount: msg.renderedPageCount,
         });
       } else {
         pending.resolve(null);

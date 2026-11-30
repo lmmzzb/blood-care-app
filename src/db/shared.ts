@@ -1,20 +1,160 @@
-import { computeFlag } from '@/constants/cbcIndicators';
+import {
+  computeFlag,
+  inferReportTypeFromValues,
+  normalizeReportType,
+} from '@/constants/cbcIndicators';
 import type {
   AISettings,
   BackupPayload,
+  CustomIndicatorDef,
   HealthEvent,
   IndicatorAlertRule,
+  IndicatorCategory,
   MedicationDoseStatus,
   MedicationLog,
   MedicationPlan,
+  MemberProfile,
   RecheckCategory,
   RecheckPlan,
   RecheckReminderConfig,
   ReportRecord,
+  ReportType,
   ReportValue,
   ReportValueInput,
   ReportWithValues,
 } from '@/types/domain';
+
+export const ALERT_RULE_PRESETS_BY_TYPE: Record<
+  'blood_routine' | 'biochemistry' | 'coagulation',
+  IndicatorAlertRule[]
+> = {
+  blood_routine: [
+    { code: 'WBC', minCritical: 2.0, maxCritical: 20.0, enabled: true },
+    { code: 'NEUT_ABS', minCritical: 1.0, maxCritical: null, enabled: true },
+    { code: 'HGB', minCritical: 80, maxCritical: null, enabled: true },
+    { code: 'PLT', minCritical: 50, maxCritical: 600, enabled: true },
+    { code: 'CRP', minCritical: null, maxCritical: 50, enabled: true },
+  ],
+  biochemistry: [
+    { code: 'ALT', minCritical: null, maxCritical: 120, enabled: true },
+    { code: 'AST', minCritical: null, maxCritical: 105, enabled: true },
+    { code: 'TBIL', minCritical: null, maxCritical: 51, enabled: true },
+    { code: 'ALB', minCritical: 28, maxCritical: null, enabled: true },
+    { code: 'CREA', minCritical: null, maxCritical: 177, enabled: true },
+  ],
+  coagulation: [
+    { code: 'PT', minCritical: null, maxCritical: 18, enabled: true },
+    { code: 'INR', minCritical: null, maxCritical: 2.5, enabled: true },
+    { code: 'APTT', minCritical: null, maxCritical: 50, enabled: true },
+    { code: 'FIB', minCritical: 1.5, maxCritical: null, enabled: true },
+    { code: 'D_DIMER', minCritical: null, maxCritical: 2.0, enabled: true },
+  ],
+};
+
+export const DEFAULT_PROFILE_ID = 'profile_self';
+
+export const PROFILE_AVATAR_COLORS = [
+  '#0F766E',
+  '#0284C7',
+  '#7C3AED',
+  '#D97706',
+  '#DB2777',
+  '#059669',
+];
+
+export function buildDefaultSelfProfile(): MemberProfile {
+  return {
+    id: DEFAULT_PROFILE_ID,
+    name: '本人',
+    relation: '自己',
+    avatarColor: PROFILE_AVATAR_COLORS[0],
+    createdAt: '2025-01-01T00:00:00.000Z',
+  };
+}
+
+export function normalizeProfileId(profileId?: string | null): string {
+  const clean = typeof profileId === 'string' ? profileId.trim() : '';
+  return clean || DEFAULT_PROFILE_ID;
+}
+
+export function normalizeProfiles(raw: unknown): MemberProfile[] {
+  const selfProfile = buildDefaultSelfProfile();
+  if (!Array.isArray(raw) || raw.length === 0) {
+    return [selfProfile];
+  }
+  const seen = new Set<string>();
+  const result: MemberProfile[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Partial<MemberProfile>;
+    const id = typeof obj.id === 'string' && obj.id.trim() ? obj.id.trim() : '';
+    const name = typeof obj.name === 'string' ? obj.name.trim() : '';
+    if (!id || !name || seen.has(id)) continue;
+    seen.add(id);
+    result.push({
+      id,
+      name,
+      relation: typeof obj.relation === 'string' ? obj.relation.trim() : '',
+      avatarColor:
+        typeof obj.avatarColor === 'string' && /^#[0-9A-Fa-f]{6}$/.test(obj.avatarColor.trim())
+          ? obj.avatarColor.trim()
+          : PROFILE_AVATAR_COLORS[result.length % PROFILE_AVATAR_COLORS.length],
+      createdAt:
+        typeof obj.createdAt === 'string' && obj.createdAt ? obj.createdAt : new Date().toISOString(),
+    });
+  }
+  if (!seen.has(DEFAULT_PROFILE_ID)) {
+    result.unshift(selfProfile);
+  }
+  return result;
+}
+
+const VALID_CUSTOM_CATEGORIES = new Set<IndicatorCategory>([
+  'wbc',
+  'rbc',
+  'plt',
+  'inflammation',
+  'biochem',
+  'coagulation',
+  'custom',
+]);
+
+export function normalizeCustomIndicators(raw: unknown): CustomIndicatorDef[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const result: CustomIndicatorDef[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Partial<CustomIndicatorDef>;
+    const code = typeof obj.code === 'string' ? obj.code.trim().toUpperCase() : '';
+    const nameCn = typeof obj.nameCn === 'string' ? obj.nameCn.trim() : '';
+    if (!code || !nameCn || seen.has(code)) continue;
+    seen.add(code);
+    result.push({
+      code,
+      nameCn,
+      unit: typeof obj.unit === 'string' ? obj.unit.trim() : '',
+      refLow:
+        typeof obj.refLow === 'number' && Number.isFinite(obj.refLow) ? obj.refLow : null,
+      refHigh:
+        typeof obj.refHigh === 'number' && Number.isFinite(obj.refHigh) ? obj.refHigh : null,
+      category:
+        obj.category && VALID_CUSTOM_CATEGORIES.has(obj.category) ? obj.category : 'custom',
+      createdAt:
+        typeof obj.createdAt === 'string' && obj.createdAt ? obj.createdAt : new Date().toISOString(),
+    });
+  }
+  return result;
+}
+
+export function filterByProfile<T extends { profileId?: string }>(
+  items: T[],
+  profileId?: string
+): T[] {
+  if (!profileId) return items;
+  const target = normalizeProfileId(profileId);
+  return items.filter((item) => normalizeProfileId(item.profileId) === target);
+}
 
 export const DEFAULT_AI_SETTINGS: AISettings = {
   providerName: 'OpenAI 兼容接口',
@@ -219,6 +359,7 @@ export function normalizeRecheckPlans(raw: unknown): RecheckPlan[] {
 
     result.push({
       id,
+      profileId: normalizeProfileId(obj.profileId),
       title,
       category,
       mode,
@@ -677,6 +818,21 @@ export function findNearestEventForDate(
   };
 }
 
+export function resolveSavedReportType(
+  rawType: ReportType | string | undefined,
+  values: Array<{ indicatorCode: string }>
+): ReportType {
+  if (
+    rawType === 'blood_routine' ||
+    rawType === 'biochemistry' ||
+    rawType === 'coagulation' ||
+    rawType === 'other'
+  ) {
+    return rawType;
+  }
+  return values.length > 0 ? inferReportTypeFromValues(values) : normalizeReportType(rawType);
+}
+
 export function normalizeReportForSave(
   input: Omit<ReportRecord, 'id' | 'createdAt'> & { id?: string; createdAt?: string },
   values: ReportValueInput[]
@@ -698,6 +854,8 @@ export function normalizeReportForSave(
 
   return {
     id: reportId,
+    profileId: normalizeProfileId(input.profileId),
+    reportType: resolveSavedReportType(input.reportType, normalizedValues),
     reportDate: input.reportDate,
     hospitalName: input.hospitalName.trim() || '未填写医院',
     patientNote: input.patientNote.trim(),
@@ -746,6 +904,8 @@ export function buildSeedData(): {
   const reports: ReportWithValues[] = [
     {
       id: 'rep_demo_3',
+      profileId: DEFAULT_PROFILE_ID,
+      reportType: 'blood_routine',
       reportDate: dateOffset(3),
       hospitalName: '协和医院门诊检验科（示例）',
       patientNote: '复查血常规，精神状态好转',
@@ -765,6 +925,8 @@ export function buildSeedData(): {
     },
     {
       id: 'rep_demo_2',
+      profileId: DEFAULT_PROFILE_ID,
+      reportType: 'blood_routine',
       reportDate: dateOffset(18),
       hospitalName: '市人民医院检验中心（示例）',
       patientNote: '用药两周后复查',
@@ -784,6 +946,8 @@ export function buildSeedData(): {
     },
     {
       id: 'rep_demo_1',
+      profileId: DEFAULT_PROFILE_ID,
+      reportType: 'blood_routine',
       reportDate: dateOffset(42),
       hospitalName: '市人民医院急诊检验（示例）',
       patientNote: '发热初诊血常规',
@@ -806,6 +970,7 @@ export function buildSeedData(): {
   const medications: MedicationPlan[] = [
     {
       id: 'med_demo_1',
+      profileId: DEFAULT_PROFILE_ID,
       name: '琥珀酸亚铁片（示例）',
       dosage: '1片 (0.1g)',
       frequencyLabel: '每日两次 · 饭后服用',
@@ -820,6 +985,7 @@ export function buildSeedData(): {
     },
     {
       id: 'med_demo_2',
+      profileId: DEFAULT_PROFILE_ID,
       name: '维生素C片（示例）',
       dosage: '1片 (100mg)',
       frequencyLabel: '每日一次 · 随早餐',
@@ -840,13 +1006,20 @@ export function buildSeedData(): {
 export interface StorageDriver {
   initDatabase(): Promise<void>;
   seedDemoData(): Promise<void>;
-  listReports(): Promise<ReportWithValues[]>;
+  listProfiles(): Promise<MemberProfile[]>;
+  saveProfile(
+    input: Omit<MemberProfile, 'id' | 'createdAt'> & { id?: string; createdAt?: string }
+  ): Promise<MemberProfile>;
+  deleteProfile(id: string): Promise<void>;
+  getActiveProfileId(): Promise<string>;
+  setActiveProfileId(id: string): Promise<void>;
+  listReports(profileId?: string): Promise<ReportWithValues[]>;
   saveReportWithValues(
     input: Omit<ReportRecord, 'id' | 'createdAt'> & { id?: string; createdAt?: string },
     values: ReportValueInput[]
   ): Promise<ReportWithValues>;
   deleteReport(id: string): Promise<void>;
-  listMedications(): Promise<MedicationPlan[]>;
+  listMedications(profileId?: string): Promise<MedicationPlan[]>;
   saveMedication(
     input: Omit<MedicationPlan, 'id' | 'createdAt'> & { id?: string; createdAt?: string }
   ): Promise<MedicationPlan>;
@@ -867,7 +1040,11 @@ export interface StorageDriver {
   saveAlertRules(rules: IndicatorAlertRule[]): Promise<void>;
   getRecheckPlans(): Promise<RecheckPlan[]>;
   saveRecheckPlans(plans: RecheckPlan[]): Promise<void>;
-  listEvents(): Promise<HealthEvent[]>;
+  getCustomIndicators(): Promise<CustomIndicatorDef[]>;
+  saveCustomIndicators(items: CustomIndicatorDef[]): Promise<void>;
+  getBiometricLockEnabled(): Promise<boolean>;
+  setBiometricLockEnabled(enabled: boolean): Promise<void>;
+  listEvents(profileId?: string): Promise<HealthEvent[]>;
   saveEvent(
     input: Omit<HealthEvent, 'id' | 'createdAt'> & { id?: string; createdAt?: string }
   ): Promise<HealthEvent>;

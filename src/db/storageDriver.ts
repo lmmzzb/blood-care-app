@@ -4,29 +4,39 @@ import { computeFlag } from '@/constants/cbcIndicators';
 import {
   DEFAULT_AI_SETTINGS,
   DEFAULT_INDICATOR_ALERT_RULES,
+  DEFAULT_PROFILE_ID,
+  PROFILE_AVATAR_COLORS,
   type StorageDriver,
+  buildDefaultSelfProfile,
   buildSeedData,
   createId,
   getDoseAmountForTime,
   migrateLegacyRecheckReminder,
   normalizeAlertRules,
+  normalizeCustomIndicators,
+  normalizeProfileId,
+  normalizeProfiles,
   normalizeRecheckPlans,
   normalizeRecheckReminder,
   normalizeReportForSave,
+  resolveSavedReportType,
   roundStockQty,
 } from '@/db/shared';
 import type {
   AISettings,
   BackupPayload,
+  CustomIndicatorDef,
   HealthEvent,
   IndicatorAlertRule,
   MedicationDoseStatus,
   MedicationLog,
   MedicationPlan,
   MedicationScheduleType,
+  MemberProfile,
   RecheckPlan,
   RecheckReminderConfig,
   ReportRecord,
+  ReportType,
   ReportValue,
   ReportValueInput,
   ReportWithValues,
@@ -51,9 +61,11 @@ async function seedDemoData(): Promise<void> {
   await db.withTransactionAsync(async () => {
     for (const report of seed.reports) {
       await db.runAsync(
-        `INSERT OR REPLACE INTO reports (id, report_date, hospital_name, patient_note, source_type, source_file_name, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT OR REPLACE INTO reports (id, profile_id, report_type, report_date, hospital_name, patient_note, source_type, source_file_name, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         report.id,
+        normalizeProfileId(report.profileId),
+        resolveSavedReportType(report.reportType, report.values),
         report.reportDate,
         report.hospitalName,
         report.patientNote,
@@ -81,9 +93,10 @@ async function seedDemoData(): Promise<void> {
 
     for (const med of seed.medications) {
       await db.runAsync(
-        `INSERT OR REPLACE INTO medications (id, name, dosage, frequency_label, times_json, schedule_type, interval_days, weekdays_json, reminder_enabled, notification_ids_json, start_date, end_date, note, active, created_at, stock_tracking_enabled, stock_quantity, stock_unit, dose_amount_per_intake, stock_low_threshold_days, stock_updated_at, stock_notification_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT OR REPLACE INTO medications (id, profile_id, name, dosage, frequency_label, times_json, schedule_type, interval_days, weekdays_json, reminder_enabled, notification_ids_json, start_date, end_date, note, active, created_at, stock_tracking_enabled, stock_quantity, stock_unit, dose_amount_per_intake, stock_low_threshold_days, stock_updated_at, stock_notification_id, dose_per_time_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         med.id,
+        normalizeProfileId(med.profileId),
         med.name,
         med.dosage,
         med.frequencyLabel,
@@ -104,7 +117,8 @@ async function seedDemoData(): Promise<void> {
         med.doseAmountPerIntake ?? null,
         med.stockLowThresholdDays ?? 3,
         med.stockUpdatedAt ?? null,
-        med.stockNotificationId ?? null
+        med.stockNotificationId ?? null,
+        JSON.stringify(med.dosePerTime ?? {})
       );
     }
   });
@@ -119,8 +133,18 @@ async function initDatabase(): Promise<void> {
       PRAGMA journal_mode = WAL;
       PRAGMA foreign_keys = ON;
 
+      CREATE TABLE IF NOT EXISTS profiles (
+        id TEXT PRIMARY KEY NOT NULL,
+        name TEXT NOT NULL,
+        relation TEXT NOT NULL DEFAULT '',
+        avatar_color TEXT NOT NULL DEFAULT '#0F766E',
+        created_at TEXT NOT NULL
+      );
+
       CREATE TABLE IF NOT EXISTS reports (
         id TEXT PRIMARY KEY NOT NULL,
+        profile_id TEXT NOT NULL DEFAULT 'profile_self',
+        report_type TEXT NOT NULL DEFAULT 'blood_routine',
         report_date TEXT NOT NULL,
         hospital_name TEXT NOT NULL,
         patient_note TEXT NOT NULL DEFAULT '',
@@ -147,6 +171,7 @@ async function initDatabase(): Promise<void> {
 
       CREATE TABLE IF NOT EXISTS medications (
         id TEXT PRIMARY KEY NOT NULL,
+        profile_id TEXT NOT NULL DEFAULT 'profile_self',
         name TEXT NOT NULL,
         dosage TEXT NOT NULL,
         frequency_label TEXT NOT NULL,
@@ -185,6 +210,7 @@ async function initDatabase(): Promise<void> {
 
       CREATE TABLE IF NOT EXISTS health_events (
         id TEXT PRIMARY KEY NOT NULL,
+        profile_id TEXT NOT NULL DEFAULT 'profile_self',
         title TEXT NOT NULL,
         event_date TEXT NOT NULL,
         note TEXT NOT NULL DEFAULT '',
@@ -197,8 +223,33 @@ async function initDatabase(): Promise<void> {
       );
     `);
 
+    const repColumns = await db.getAllAsync<{ name: string }>(`PRAGMA table_info(reports)`);
+    const repColSet = new Set(repColumns.map((c) => c.name));
+    if (!repColSet.has('profile_id')) {
+      await db.execAsync(
+        `ALTER TABLE reports ADD COLUMN profile_id TEXT NOT NULL DEFAULT 'profile_self';`
+      );
+    }
+    if (!repColSet.has('report_type')) {
+      await db.execAsync(
+        `ALTER TABLE reports ADD COLUMN report_type TEXT NOT NULL DEFAULT 'blood_routine';`
+      );
+    }
+
+    const evtColumns = await db.getAllAsync<{ name: string }>(`PRAGMA table_info(health_events)`);
+    if (!new Set(evtColumns.map((c) => c.name)).has('profile_id')) {
+      await db.execAsync(
+        `ALTER TABLE health_events ADD COLUMN profile_id TEXT NOT NULL DEFAULT 'profile_self';`
+      );
+    }
+
     const medColumns = await db.getAllAsync<{ name: string }>(`PRAGMA table_info(medications)`);
     const medColSet = new Set(medColumns.map((c) => c.name));
+    if (!medColSet.has('profile_id')) {
+      await db.execAsync(
+        `ALTER TABLE medications ADD COLUMN profile_id TEXT NOT NULL DEFAULT 'profile_self';`
+      );
+    }
     if (!medColSet.has('schedule_type')) {
       await db.execAsync(
         `ALTER TABLE medications ADD COLUMN schedule_type TEXT NOT NULL DEFAULT 'daily';`
@@ -245,6 +296,22 @@ async function initDatabase(): Promise<void> {
       );
     }
 
+    const existingSelf = await db.getFirstAsync<{ id: string }>(
+      `SELECT id FROM profiles WHERE id = ?`,
+      DEFAULT_PROFILE_ID
+    );
+    if (!existingSelf) {
+      const def = buildDefaultSelfProfile();
+      await db.runAsync(
+        `INSERT OR IGNORE INTO profiles (id, name, relation, avatar_color, created_at) VALUES (?, ?, ?, ?, ?)`,
+        def.id,
+        def.name,
+        def.relation,
+        def.avatarColor,
+        def.createdAt
+      );
+    }
+
     const seededRow = await db.getFirstAsync<{ value: string }>(
       `SELECT value FROM app_settings WHERE key = 'has_seeded'`
     );
@@ -266,18 +333,152 @@ export const storageDriver: StorageDriver = {
     await seedDemoData();
   },
 
-  listReports: async (): Promise<ReportWithValues[]> => {
+  listProfiles: async (): Promise<MemberProfile[]> => {
     await initDatabase();
     const db = await getDb();
-    const reportRows = await db.getAllAsync<{
+    const rows = await db.getAllAsync<{
       id: string;
-      report_date: string;
-      hospital_name: string;
-      patient_note: string;
-      source_type: ReportRecord['sourceType'];
-      source_file_name: string | null;
+      name: string;
+      relation: string;
+      avatar_color: string;
       created_at: string;
-    }>(`SELECT * FROM reports ORDER BY report_date DESC, created_at DESC`);
+    }>(`SELECT * FROM profiles ORDER BY CASE WHEN id = 'profile_self' THEN 0 ELSE 1 END, created_at ASC`);
+    return normalizeProfiles(
+      rows.map((r) => ({
+        id: r.id,
+        name: r.name,
+        relation: r.relation,
+        avatarColor: r.avatar_color,
+        createdAt: r.created_at,
+      }))
+    );
+  },
+
+  saveProfile: async (
+    input: Omit<MemberProfile, 'id' | 'createdAt'> & { id?: string; createdAt?: string }
+  ): Promise<MemberProfile> => {
+    await initDatabase();
+    const db = await getDb();
+    const id = input.id?.trim() || createId('prof');
+    const existing = await db.getFirstAsync<{ created_at: string }>(
+      `SELECT created_at FROM profiles WHERE id = ?`,
+      id
+    );
+    const saved: MemberProfile = {
+      id,
+      name: input.name.trim() || '新成员',
+      relation: input.relation?.trim() || '',
+      avatarColor: input.avatarColor?.trim() || PROFILE_AVATAR_COLORS[0],
+      createdAt: input.createdAt ?? existing?.created_at ?? new Date().toISOString(),
+    };
+    await db.runAsync(
+      `INSERT OR REPLACE INTO profiles (id, name, relation, avatar_color, created_at) VALUES (?, ?, ?, ?, ?)`,
+      saved.id,
+      saved.name,
+      saved.relation,
+      saved.avatarColor,
+      saved.createdAt
+    );
+    return saved;
+  },
+
+  deleteProfile: async (id: string): Promise<void> => {
+    await initDatabase();
+    if (id === DEFAULT_PROFILE_ID) {
+      throw new Error('默认「本人」档案不可删除');
+    }
+    const db = await getDb();
+    await db.withTransactionAsync(async () => {
+      await db.runAsync(
+        `DELETE FROM medication_logs WHERE plan_id IN (SELECT id FROM medications WHERE profile_id = ?)`,
+        id
+      );
+      await db.runAsync(`DELETE FROM medications WHERE profile_id = ?`, id);
+      await db.runAsync(`DELETE FROM reports WHERE profile_id = ?`, id);
+      await db.runAsync(`DELETE FROM health_events WHERE profile_id = ?`, id);
+      await db.runAsync(`DELETE FROM profiles WHERE id = ?`, id);
+      const recheckRow = await db.getFirstAsync<{ value: string }>(
+        `SELECT value FROM app_settings WHERE key = 'recheck_plans'`
+      );
+      if (recheckRow) {
+        try {
+          const filtered = normalizeRecheckPlans(JSON.parse(recheckRow.value)).filter(
+            (p) => normalizeProfileId(p.profileId) !== id
+          );
+          await db.runAsync(
+            `INSERT OR REPLACE INTO app_settings (key, value) VALUES ('recheck_plans', ?)`,
+            JSON.stringify(filtered)
+          );
+        } catch {
+          // ignore invalid json
+        }
+      }
+      const activeRow = await db.getFirstAsync<{ value: string }>(
+        `SELECT value FROM app_settings WHERE key = 'active_profile_id'`
+      );
+      if (activeRow?.value === id) {
+        await db.runAsync(
+          `INSERT OR REPLACE INTO app_settings (key, value) VALUES ('active_profile_id', ?)`,
+          DEFAULT_PROFILE_ID
+        );
+      }
+    });
+  },
+
+  getActiveProfileId: async (): Promise<string> => {
+    await initDatabase();
+    const db = await getDb();
+    const row = await db.getFirstAsync<{ value: string }>(
+      `SELECT value FROM app_settings WHERE key = 'active_profile_id'`
+    );
+    const candidate = row?.value || DEFAULT_PROFILE_ID;
+    const exists = await db.getFirstAsync<{ id: string }>(
+      `SELECT id FROM profiles WHERE id = ?`,
+      candidate
+    );
+    return exists ? candidate : DEFAULT_PROFILE_ID;
+  },
+
+  setActiveProfileId: async (id: string): Promise<void> => {
+    await initDatabase();
+    const db = await getDb();
+    const exists = await db.getFirstAsync<{ id: string }>(
+      `SELECT id FROM profiles WHERE id = ?`,
+      id
+    );
+    await db.runAsync(
+      `INSERT OR REPLACE INTO app_settings (key, value) VALUES ('active_profile_id', ?)`,
+      exists ? id : DEFAULT_PROFILE_ID
+    );
+  },
+
+  listReports: async (profileId?: string): Promise<ReportWithValues[]> => {
+    await initDatabase();
+    const db = await getDb();
+    const targetProfile = profileId ? normalizeProfileId(profileId) : null;
+    const reportRows = targetProfile
+      ? await db.getAllAsync<{
+          id: string;
+          profile_id: string | null;
+          report_type: string | null;
+          report_date: string;
+          hospital_name: string;
+          patient_note: string;
+          source_type: ReportRecord['sourceType'];
+          source_file_name: string | null;
+          created_at: string;
+        }>(`SELECT * FROM reports WHERE profile_id = ? ORDER BY report_date DESC, created_at DESC`, targetProfile)
+      : await db.getAllAsync<{
+          id: string;
+          profile_id: string | null;
+          report_type: string | null;
+          report_date: string;
+          hospital_name: string;
+          patient_note: string;
+          source_type: ReportRecord['sourceType'];
+          source_file_name: string | null;
+          created_at: string;
+        }>(`SELECT * FROM reports ORDER BY report_date DESC, created_at DESC`);
 
     const valueRows = await db.getAllAsync<{
       id: string;
@@ -308,16 +509,21 @@ export const storageDriver: StorageDriver = {
       valuesByReport.set(row.report_id, list);
     }
 
-    return reportRows.map((row) => ({
-      id: row.id,
-      reportDate: row.report_date,
-      hospitalName: row.hospital_name,
-      patientNote: row.patient_note,
-      sourceType: row.source_type,
-      sourceFileName: row.source_file_name,
-      createdAt: row.created_at,
-      values: valuesByReport.get(row.id) ?? [],
-    }));
+    return reportRows.map((row) => {
+      const values = valuesByReport.get(row.id) ?? [];
+      return {
+        id: row.id,
+        profileId: normalizeProfileId(row.profile_id),
+        reportType: resolveSavedReportType(row.report_type ?? undefined, values),
+        reportDate: row.report_date,
+        hospitalName: row.hospital_name,
+        patientNote: row.patient_note,
+        sourceType: row.source_type,
+        sourceFileName: row.source_file_name,
+        createdAt: row.created_at,
+        values,
+      };
+    });
   },
 
   saveReportWithValues: async (
@@ -330,9 +536,11 @@ export const storageDriver: StorageDriver = {
 
     await db.withTransactionAsync(async () => {
       await db.runAsync(
-        `INSERT OR REPLACE INTO reports (id, report_date, hospital_name, patient_note, source_type, source_file_name, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT OR REPLACE INTO reports (id, profile_id, report_type, report_date, hospital_name, patient_note, source_type, source_file_name, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         fullReport.id,
+        normalizeProfileId(fullReport.profileId),
+        resolveSavedReportType(fullReport.reportType, fullReport.values),
         fullReport.reportDate,
         fullReport.hospitalName,
         fullReport.patientNote,
@@ -368,11 +576,17 @@ export const storageDriver: StorageDriver = {
     await db.runAsync(`DELETE FROM reports WHERE id = ?`, id);
   },
 
-  listMedications: async (): Promise<MedicationPlan[]> => {
+  listMedications: async (profileId?: string): Promise<MedicationPlan[]> => {
     await initDatabase();
     const db = await getDb();
+    const targetProfile = profileId ? normalizeProfileId(profileId) : null;
+    const medSql = targetProfile
+      ? `SELECT * FROM medications WHERE profile_id = ? ORDER BY active DESC, created_at DESC`
+      : `SELECT * FROM medications ORDER BY active DESC, created_at DESC`;
+    const rowArgs = targetProfile ? [targetProfile] : [];
     const rows = await db.getAllAsync<{
       id: string;
+      profile_id: string | null;
       name: string;
       dosage: string;
       frequency_label: string;
@@ -395,7 +609,7 @@ export const storageDriver: StorageDriver = {
       stock_updated_at: string | null;
       stock_notification_id: string | null;
       dose_per_time_json: string | null;
-    }>(`SELECT * FROM medications ORDER BY active DESC, created_at DESC`);
+    }>(medSql, ...rowArgs);
 
     return rows.map((row) => {
       const scheduleType: MedicationScheduleType =
@@ -428,6 +642,7 @@ export const storageDriver: StorageDriver = {
       }
       return {
         id: row.id,
+        profileId: normalizeProfileId(row.profile_id),
         name: row.name,
         dosage: row.dosage,
         frequencyLabel: row.frequency_label,
@@ -478,6 +693,7 @@ export const storageDriver: StorageDriver = {
     }
     const plan: MedicationPlan = {
       ...input,
+      profileId: normalizeProfileId(input.profileId),
       dosePerTime: Object.keys(dosePerTimeClean).length > 0 ? dosePerTimeClean : undefined,
       scheduleType,
       intervalDays,
@@ -507,9 +723,10 @@ export const storageDriver: StorageDriver = {
     };
     const db = await getDb();
     await db.runAsync(
-      `INSERT OR REPLACE INTO medications (id, name, dosage, frequency_label, times_json, schedule_type, interval_days, weekdays_json, reminder_enabled, notification_ids_json, start_date, end_date, note, active, created_at, stock_tracking_enabled, stock_quantity, stock_unit, dose_amount_per_intake, stock_low_threshold_days, stock_updated_at, stock_notification_id, dose_per_time_json)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT OR REPLACE INTO medications (id, profile_id, name, dosage, frequency_label, times_json, schedule_type, interval_days, weekdays_json, reminder_enabled, notification_ids_json, start_date, end_date, note, active, created_at, stock_tracking_enabled, stock_quantity, stock_unit, dose_amount_per_intake, stock_low_threshold_days, stock_updated_at, stock_notification_id, dose_per_time_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       plan.id,
+      normalizeProfileId(plan.profileId),
       plan.name,
       plan.dosage,
       plan.frequencyLabel,
@@ -864,18 +1081,74 @@ export const storageDriver: StorageDriver = {
     );
   },
 
-  listEvents: async (): Promise<HealthEvent[]> => {
+  getCustomIndicators: async (): Promise<CustomIndicatorDef[]> => {
     await initDatabase();
     const db = await getDb();
-    const rows = await db.getAllAsync<{
-      id: string;
-      title: string;
-      event_date: string;
-      note: string;
-      created_at: string;
-    }>(`SELECT * FROM health_events ORDER BY event_date DESC, created_at DESC`);
+    const row = await db.getFirstAsync<{ value: string }>(
+      `SELECT value FROM app_settings WHERE key = 'custom_indicators'`
+    );
+    if (!row) return [];
+    try {
+      return normalizeCustomIndicators(JSON.parse(row.value));
+    } catch {
+      return [];
+    }
+  },
+
+  saveCustomIndicators: async (items: CustomIndicatorDef[]): Promise<void> => {
+    await initDatabase();
+    const db = await getDb();
+    await db.runAsync(
+      `INSERT OR REPLACE INTO app_settings (key, value) VALUES ('custom_indicators', ?)`,
+      JSON.stringify(normalizeCustomIndicators(items))
+    );
+  },
+
+  getBiometricLockEnabled: async (): Promise<boolean> => {
+    await initDatabase();
+    const db = await getDb();
+    const row = await db.getFirstAsync<{ value: string }>(
+      `SELECT value FROM app_settings WHERE key = 'biometric_lock_enabled'`
+    );
+    return row?.value === '1';
+  },
+
+  setBiometricLockEnabled: async (enabled: boolean): Promise<void> => {
+    await initDatabase();
+    const db = await getDb();
+    await db.runAsync(
+      `INSERT OR REPLACE INTO app_settings (key, value) VALUES ('biometric_lock_enabled', ?)`,
+      enabled ? '1' : '0'
+    );
+  },
+
+  listEvents: async (profileId?: string): Promise<HealthEvent[]> => {
+    await initDatabase();
+    const db = await getDb();
+    const targetProfile = profileId ? normalizeProfileId(profileId) : null;
+    const rows = targetProfile
+      ? await db.getAllAsync<{
+          id: string;
+          profile_id: string | null;
+          title: string;
+          event_date: string;
+          note: string;
+          created_at: string;
+        }>(
+          `SELECT * FROM health_events WHERE profile_id = ? ORDER BY event_date DESC, created_at DESC`,
+          targetProfile
+        )
+      : await db.getAllAsync<{
+          id: string;
+          profile_id: string | null;
+          title: string;
+          event_date: string;
+          note: string;
+          created_at: string;
+        }>(`SELECT * FROM health_events ORDER BY event_date DESC, created_at DESC`);
     return rows.map((r) => ({
       id: r.id,
+      profileId: normalizeProfileId(r.profile_id),
       title: r.title,
       eventDate: r.event_date,
       note: r.note,
@@ -889,6 +1162,7 @@ export const storageDriver: StorageDriver = {
     await initDatabase();
     const ev: HealthEvent = {
       id: input.id ?? createId('evt'),
+      profileId: normalizeProfileId(input.profileId),
       title: input.title.trim(),
       eventDate: input.eventDate.trim(),
       note: input.note.trim(),
@@ -896,9 +1170,10 @@ export const storageDriver: StorageDriver = {
     };
     const db = await getDb();
     await db.runAsync(
-      `INSERT OR REPLACE INTO health_events (id, title, event_date, note, created_at)
-       VALUES (?, ?, ?, ?, ?)`,
+      `INSERT OR REPLACE INTO health_events (id, profile_id, title, event_date, note, created_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
       ev.id,
+      normalizeProfileId(ev.profileId),
       ev.title,
       ev.eventDate,
       ev.note,
@@ -922,12 +1197,36 @@ export const storageDriver: StorageDriver = {
       await db.runAsync(`DELETE FROM medications`);
       await db.runAsync(`DELETE FROM report_values`);
       await db.runAsync(`DELETE FROM reports`);
+      await db.runAsync(`DELETE FROM profiles`);
+
+      const profiles = normalizeProfiles(payload.profiles);
+      for (const prof of profiles) {
+        await db.runAsync(
+          `INSERT INTO profiles (id, name, relation, avatar_color, created_at) VALUES (?, ?, ?, ?, ?)`,
+          prof.id,
+          prof.name,
+          prof.relation,
+          prof.avatarColor,
+          prof.createdAt
+        );
+      }
+      const restoredActive =
+        payload.activeProfileId && profiles.some((p) => p.id === payload.activeProfileId)
+          ? payload.activeProfileId
+          : DEFAULT_PROFILE_ID;
+      await db.runAsync(
+        `INSERT OR REPLACE INTO app_settings (key, value) VALUES ('active_profile_id', ?)`,
+        restoredActive
+      );
 
       for (const report of payload.reports) {
+        const repType: ReportType = resolveSavedReportType(report.reportType, report.values ?? []);
         await db.runAsync(
-          `INSERT INTO reports (id, report_date, hospital_name, patient_note, source_type, source_file_name, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO reports (id, profile_id, report_type, report_date, hospital_name, patient_note, source_type, source_file_name, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           report.id,
+          normalizeProfileId(report.profileId),
+          repType,
           report.reportDate,
           report.hospitalName,
           report.patientNote ?? '',
@@ -954,9 +1253,10 @@ export const storageDriver: StorageDriver = {
 
       for (const med of payload.medications) {
         await db.runAsync(
-          `INSERT INTO medications (id, name, dosage, frequency_label, times_json, schedule_type, interval_days, weekdays_json, reminder_enabled, notification_ids_json, start_date, end_date, note, active, created_at, stock_tracking_enabled, stock_quantity, stock_unit, dose_amount_per_intake, stock_low_threshold_days, stock_updated_at, stock_notification_id, dose_per_time_json)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO medications (id, profile_id, name, dosage, frequency_label, times_json, schedule_type, interval_days, weekdays_json, reminder_enabled, notification_ids_json, start_date, end_date, note, active, created_at, stock_tracking_enabled, stock_quantity, stock_unit, dose_amount_per_intake, stock_low_threshold_days, stock_updated_at, stock_notification_id, dose_per_time_json)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           med.id,
+          normalizeProfileId(med.profileId),
           med.name,
           med.dosage,
           med.frequencyLabel,
@@ -997,13 +1297,21 @@ export const storageDriver: StorageDriver = {
 
       for (const ev of payload.events ?? []) {
         await db.runAsync(
-          `INSERT INTO health_events (id, title, event_date, note, created_at)
-           VALUES (?, ?, ?, ?, ?)`,
+          `INSERT INTO health_events (id, profile_id, title, event_date, note, created_at)
+           VALUES (?, ?, ?, ?, ?, ?)`,
           ev.id || createId('evt'),
+          normalizeProfileId(ev.profileId),
           ev.title,
           ev.eventDate,
           ev.note ?? '',
           ev.createdAt ?? new Date().toISOString()
+        );
+      }
+
+      if (Array.isArray(payload.customIndicators)) {
+        await db.runAsync(
+          `INSERT OR REPLACE INTO app_settings (key, value) VALUES ('custom_indicators', ?)`,
+          JSON.stringify(normalizeCustomIndicators(payload.customIndicators))
         );
       }
 
@@ -1045,6 +1353,17 @@ export const storageDriver: StorageDriver = {
       await db.runAsync(`DELETE FROM medications`);
       await db.runAsync(`DELETE FROM report_values`);
       await db.runAsync(`DELETE FROM reports`);
+      await db.runAsync(`DELETE FROM profiles WHERE id != ?`, DEFAULT_PROFILE_ID);
+      await db.runAsync(
+        `INSERT OR REPLACE INTO app_settings (key, value) VALUES ('active_profile_id', ?)`,
+        DEFAULT_PROFILE_ID
+      );
+      await db.runAsync(
+        `INSERT OR REPLACE INTO app_settings (key, value) VALUES ('recheck_plans', '[]')`
+      );
+      await db.runAsync(
+        `INSERT OR REPLACE INTO app_settings (key, value) VALUES ('custom_indicators', '[]')`
+      );
     });
   },
 };

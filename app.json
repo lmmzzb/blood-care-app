@@ -56,6 +56,12 @@
         {
           "color": "#0D9488"
         }
+      ],
+      [
+        "expo-local-authentication",
+        {
+          "faceIDPermission": "需要使用面容 ID 解锁并保护您的个人血液检验报告与用药档案。"
+        }
       ]
     ],
     "experiments": {

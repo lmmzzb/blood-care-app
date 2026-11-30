@@ -1,8 +1,35 @@
-export type IndicatorCategory = 'wbc' | 'rbc' | 'plt' | 'inflammation';
+export type IndicatorCategory =
+  | 'wbc'
+  | 'rbc'
+  | 'plt'
+  | 'inflammation'
+  | 'biochem'
+  | 'coagulation'
+  | 'custom';
+
+export interface MemberProfile {
+  id: string;
+  name: string;
+  relation: string;
+  avatarColor: string;
+  createdAt: string;
+}
+
+export interface CustomIndicatorDef {
+  code: string;
+  nameCn: string;
+  unit: string;
+  refLow: number | null;
+  refHigh: number | null;
+  category?: IndicatorCategory;
+  createdAt: string;
+}
 
 export type AbnormalFlag = 'normal' | 'high' | 'low';
 
 export type ReportSourceType = 'pdf' | 'image' | 'text' | 'manual' | 'sample';
+
+export type ReportType = 'blood_routine' | 'biochemistry' | 'coagulation' | 'other';
 
 export interface IndicatorDefinition {
   code: string;
@@ -34,6 +61,8 @@ export interface ReportValue extends ReportValueInput {
 
 export interface ReportRecord {
   id: string;
+  profileId?: string;
+  reportType?: ReportType;
   reportDate: string; // YYYY-MM-DD
   hospitalName: string;
   patientNote: string;
@@ -62,6 +91,7 @@ export type MedicationDoseStatus = 'taken' | 'skipped' | 'none';
 
 export interface MedicationPlan {
   id: string;
+  profileId?: string;
   name: string;
   dosage: string;
   frequencyLabel: string;
@@ -104,6 +134,7 @@ export interface AISettings {
 
 export interface HealthEvent {
   id: string;
+  profileId?: string;
   title: string;
   eventDate: string; // YYYY-MM-DD
   note: string;
@@ -138,6 +169,7 @@ export type RecheckMode = 'recurring' | 'once';
 
 export interface RecheckPlan {
   id: string;
+  profileId?: string;
   title: string;
   category: RecheckCategory;
   mode: RecheckMode;
@@ -155,6 +187,9 @@ export interface RecheckPlan {
 export interface BackupPayload {
   version: number;
   exportedAt: string;
+  profiles?: MemberProfile[];
+  activeProfileId?: string;
+  customIndicators?: CustomIndicatorDef[];
   reports: ReportWithValues[];
   medications: MedicationPlan[];
   medicationLogs: MedicationLog[];
