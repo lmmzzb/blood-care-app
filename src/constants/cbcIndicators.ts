@@ -10,13 +10,19 @@ import type {
 export const REPORT_TYPE_ORDER: ReportType[] = [
   'blood_routine',
   'biochemistry',
+  'drug_level',
+  'infection',
+  'bone_marrow',
   'coagulation',
   'other',
 ];
 
 export const REPORT_TYPE_LABELS: Record<ReportType, string> = {
   blood_routine: '血常规',
-  biochemistry: '肝肾功/生化',
+  biochemistry: '肝肾功/电解质',
+  drug_level: '血药浓度',
+  infection: '病原/病毒',
+  bone_marrow: '骨穿/MRD/基因',
   coagulation: '凝血功能',
   other: '综合/其他',
 };
@@ -24,28 +30,58 @@ export const REPORT_TYPE_LABELS: Record<ReportType, string> = {
 export const REPORT_TYPE_BADGE_COLORS: Record<ReportType, { bg: string; text: string }> = {
   blood_routine: { bg: '#CCFBF1', text: '#0F766E' },
   biochemistry: { bg: '#E0F2FE', text: '#0369A1' },
-  coagulation: { bg: '#EDE9FE', text: '#6D28D9' },
+  drug_level: { bg: '#EDE9FE', text: '#6D28D9' },
+  infection: { bg: '#FEF3C7', text: '#B45309' },
+  bone_marrow: { bg: '#FEE2E2', text: '#B91C1C' },
+  coagulation: { bg: '#FCE7F3', text: '#BE185D' },
   other: { bg: '#F1F5F9', text: '#475569' },
 };
 
 export const REPORT_TEMPLATE_CODES: Record<ReportType, string[]> = {
-  blood_routine: ['WBC', 'NEUT_PCT', 'LYMPH_PCT', 'RBC', 'HGB', 'PLT'],
-  biochemistry: ['ALT', 'AST', 'TBIL', 'ALB', 'LDH', 'CREA', 'UREA', 'UA'],
+  blood_routine: ['WBC', 'NEUT_ABS', 'NEUT_PCT', 'LYMPH_PCT', 'RBC', 'HGB', 'PLT', 'RET_PCT'],
+  biochemistry: ['ALT', 'AST', 'TBIL', 'DBIL', 'GGT', 'ALB', 'CREA', 'K', 'NA', 'MG'],
+  drug_level: ['CSA_C0', 'FK506_C0', 'VORI_C0'],
+  infection: ['CRP', 'PROCAL', 'IL6', 'CMV_DNA', 'EBV_DNA', 'G_TEST', 'GM_TEST'],
+  bone_marrow: ['BM_BLAST_PCT', 'MRD_FLOW', 'WT1_PCT', 'CHIMERISM_TOTAL', 'CHIMERISM_T'],
   coagulation: ['PT', 'INR', 'APTT', 'FIB', 'D_DIMER'],
-  other: ['WBC', 'HGB', 'PLT', 'CRP', 'ALT', 'CREA'],
+  other: ['WBC', 'NEUT_ABS', 'HGB', 'PLT', 'CRP', 'ALT', 'CREA'],
 };
 
 export const KEY_CODES_BY_REPORT_TYPE: Record<ReportType, string[]> = {
-  blood_routine: ['WBC', 'HGB', 'PLT', 'NEUT_PCT', 'LYMPH_PCT', 'RBC', 'NEUT_ABS', 'CRP'],
-  biochemistry: ['ALT', 'AST', 'TBIL', 'ALB', 'LDH', 'CREA', 'UREA', 'UA'],
+  blood_routine: ['WBC', 'NEUT_ABS', 'HGB', 'PLT', 'NEUT_PCT', 'LYMPH_PCT', 'RBC', 'CRP'],
+  biochemistry: ['ALT', 'AST', 'TBIL', 'DBIL', 'GGT', 'ALB', 'LDH', 'CREA', 'K', 'MG'],
+  drug_level: ['CSA_C0', 'CSA_C2', 'FK506_C0', 'SIRO_C0', 'VORI_C0', 'POSA_C0'],
+  infection: ['CRP', 'PROCAL', 'IL6', 'CMV_DNA', 'EBV_DNA', 'BKV_DNA', 'G_TEST', 'GM_TEST'],
+  bone_marrow: [
+    'BM_BLAST_PCT',
+    'PB_BLAST_PCT',
+    'MRD_FLOW',
+    'WT1_PCT',
+    'BCR_ABL_PCT',
+    'CHIMERISM_TOTAL',
+    'CHIMERISM_T',
+  ],
   coagulation: ['PT', 'INR', 'APTT', 'FIB', 'D_DIMER'],
   other: [],
 };
+
+export const TREATMENT_STAGE_PRESETS = [
+  '初诊筛查',
+  '诱导化疗',
+  '巩固强化',
+  '移植预处理/回输',
+  '移植后早期(+100天内)',
+  '移植后随访',
+  '维持治疗/结疗',
+];
 
 export function normalizeReportType(raw?: string | null): ReportType {
   if (
     raw === 'blood_routine' ||
     raw === 'biochemistry' ||
+    raw === 'drug_level' ||
+    raw === 'infection' ||
+    raw === 'bone_marrow' ||
     raw === 'coagulation' ||
     raw === 'other'
   ) {
@@ -55,7 +91,10 @@ export function normalizeReportType(raw?: string | null): ReportType {
 }
 
 export function mapIndicatorCategoryToReportType(cat?: IndicatorCategory): ReportType {
-  if (cat === 'biochem') return 'biochemistry';
+  if (cat === 'biochem' || cat === 'electrolyte') return 'biochemistry';
+  if (cat === 'drug_level') return 'drug_level';
+  if (cat === 'infection') return 'infection';
+  if (cat === 'bone_marrow') return 'bone_marrow';
   if (cat === 'coagulation') return 'coagulation';
   if (cat === 'custom') return 'other';
   return 'blood_routine';
@@ -67,6 +106,10 @@ export const CATEGORY_ORDER: IndicatorCategory[] = [
   'plt',
   'inflammation',
   'biochem',
+  'electrolyte',
+  'drug_level',
+  'infection',
+  'bone_marrow',
   'coagulation',
   'custom',
 ];
@@ -75,8 +118,12 @@ export const CATEGORY_LABELS: Record<IndicatorCategory, string> = {
   wbc: '白细胞系',
   rbc: '红细胞与铁代谢',
   plt: '血小板系',
-  inflammation: '炎性指标',
-  biochem: '生化指标（肝肾功/LDH）',
+  inflammation: '常规炎性指标',
+  biochem: '肝肾功能与胆红素',
+  electrolyte: '电解质（钾钠氯镁钙磷）',
+  drug_level: '免疫抑制剂/抗真菌血药浓度',
+  infection: '病原学/病毒定量与感染标志物',
+  bone_marrow: '骨髓形态/流式MRD/基因/嵌合率',
   coagulation: '凝血功能',
   custom: '自定义指标',
 };
@@ -92,7 +139,7 @@ export const CBC_INDICATORS: IndicatorDefinition[] = [
     refHigh: 9.5,
     category: 'wbc',
     precision: 2,
-    description: '反映机体免疫与感染情况，升高常见于细菌感染或应激，降低需关注骨髓造血或病毒感染。',
+    description: '反映机体免疫与造血恢复情况，化疗抑制期降低需警惕感染，异常剧烈升高需结合外周血分类评估。',
   },
   {
     code: 'NEUT_PCT',
@@ -104,7 +151,7 @@ export const CBC_INDICATORS: IndicatorDefinition[] = [
     refHigh: 75.0,
     category: 'wbc',
     precision: 1,
-    description: '白细胞中最主要的吞噬细胞比例，急性细菌感染时常升高。',
+    description: '白细胞中最主要的抗细菌吞噬细胞比例，需结合中性粒细胞绝对值(ANC)共同判读。',
   },
   {
     code: 'LYMPH_PCT',
@@ -116,7 +163,7 @@ export const CBC_INDICATORS: IndicatorDefinition[] = [
     refHigh: 50.0,
     category: 'wbc',
     precision: 1,
-    description: '参与特异性免疫反应，病毒感染时常见升高。',
+    description: '参与特异性免疫反应，移植后免疫重建及病毒感染随访常关注。',
   },
   {
     code: 'MONO_PCT',
@@ -128,7 +175,7 @@ export const CBC_INDICATORS: IndicatorDefinition[] = [
     refHigh: 10.0,
     category: 'wbc',
     precision: 1,
-    description: '免疫系统清道夫细胞比例，部分感染恢复期或慢性炎症时可能升高。',
+    description: '骨髓抑制恢复早期单核细胞比例常先于粒细胞回升（俗称“单核先翘尾”）。',
   },
   {
     code: 'EOS_PCT',
@@ -140,7 +187,7 @@ export const CBC_INDICATORS: IndicatorDefinition[] = [
     refHigh: 8.0,
     category: 'wbc',
     precision: 1,
-    description: '过敏性疾病或寄生虫感染时常升高。',
+    description: '药物过敏反应或移植后慢性排异(cGVHD)时偶见升高。',
   },
   {
     code: 'BASO_PCT',
@@ -164,7 +211,7 @@ export const CBC_INDICATORS: IndicatorDefinition[] = [
     refHigh: 6.3,
     category: 'wbc',
     precision: 2,
-    description: '评估抗细菌感染能力的关键绝对值指标，化疗或用药监测重点关注项。',
+    description: '评估抗感染能力的生命线指标：< 0.5 为粒细胞缺乏（粒缺期），伴发热需立即急诊抗感染；移植后连续3天 ≥ 0.5 标志粒系植活。',
   },
   {
     code: 'LYMPH_ABS',
@@ -176,7 +223,7 @@ export const CBC_INDICATORS: IndicatorDefinition[] = [
     refHigh: 3.2,
     category: 'wbc',
     precision: 2,
-    description: '反映淋巴细胞真实数量，不受其他白细胞波动影响。',
+    description: '反映淋巴细胞真实免疫储备，过低时需注意预防病毒激活与卡氏肺孢子菌感染。',
   },
   {
     code: 'MONO_ABS',
@@ -224,7 +271,7 @@ export const CBC_INDICATORS: IndicatorDefinition[] = [
     refHigh: 5.8,
     category: 'rbc',
     precision: 2,
-    description: '携氧核心细胞数量，贫血或红细胞增多症的核心判断指标。',
+    description: '携氧核心细胞数量，与血红蛋白共同评估贫血与红系恢复。',
   },
   {
     code: 'HGB',
@@ -236,7 +283,7 @@ export const CBC_INDICATORS: IndicatorDefinition[] = [
     refHigh: 175,
     category: 'rbc',
     precision: 0,
-    description: '评估是否贫血及贫血程度的最直接指标。',
+    description: '评估贫血程度的核心指标，血液科临床常以 < 60 g/L（或伴明显缺氧症状）作为输注悬浮红细胞的重要参考线。',
   },
   {
     code: 'HCT',
@@ -306,7 +353,7 @@ export const CBC_INDICATORS: IndicatorDefinition[] = [
     refHigh: 16.0,
     category: 'rbc',
     precision: 1,
-    description: '反映红细胞大小是否均一，缺铁性贫血早期常见升高。',
+    description: '反映红细胞大小是否均一。',
   },
   {
     code: 'RDW_SD',
@@ -318,91 +365,7 @@ export const CBC_INDICATORS: IndicatorDefinition[] = [
     refHigh: 52.3,
     category: 'rbc',
     precision: 1,
-    description: '以标准差（fL）衡量红细胞体积离散程度，与 RDW-CV 联合评估贫血分型。',
-  },
-  {
-    code: 'PLT',
-    nameCn: '血小板计数',
-    nameEn: 'Platelet Count',
-    aliases: ['血小板计数', '血小板', '血小板总数', 'PLT'],
-    unit: '10^9/L',
-    refLow: 125,
-    refHigh: 350,
-    category: 'plt',
-    precision: 0,
-    description: '止血与凝血的关键指标，过低增加出血风险，过高需注意血栓风险。',
-  },
-  {
-    code: 'MPV',
-    nameCn: '平均血小板体积',
-    nameEn: 'Mean Platelet Volume',
-    aliases: ['平均血小板体积', '血小板平均体积', 'MPV'],
-    unit: 'fL',
-    refLow: 7.4,
-    refHigh: 12.5,
-    category: 'plt',
-    precision: 1,
-    description: '反映骨髓巨核细胞生成血小板的状态。',
-  },
-  {
-    code: 'PDW',
-    nameCn: '血小板分布宽度',
-    nameEn: 'Platelet Distribution Width',
-    aliases: ['血小板分布宽度', '血小板体积分布宽度', 'PDW'],
-    unit: 'fL',
-    refLow: 9.0,
-    refHigh: 17.0,
-    category: 'plt',
-    precision: 1,
-    description: '反映血液中血小板大小的离散程度。',
-  },
-  {
-    code: 'PCT',
-    nameCn: '血小板压积',
-    nameEn: 'Plateletcrit',
-    aliases: ['血小板压积', '血小板比积', '血小板比容', 'PCT'],
-    unit: '%',
-    refLow: 0.11,
-    refHigh: 0.28,
-    category: 'plt',
-    precision: 2,
-    description: '血小板在全血中所占的容积百分比。',
-  },
-  {
-    code: 'P_LCR',
-    nameCn: '大血小板比率',
-    nameEn: 'Platelet Large Cell Ratio',
-    aliases: ['大血小板比率', '大血小板比例', '大血小板百分比', 'P-LCR', 'PLCR', 'P_LCR'],
-    unit: '%',
-    refLow: 13.0,
-    refHigh: 43.0,
-    category: 'plt',
-    precision: 1,
-    description: '大血小板占全部血小板的比例，反映骨髓巨核细胞新生血小板活跃度。',
-  },
-  {
-    code: 'CRP',
-    nameCn: 'C反应蛋白',
-    nameEn: 'C-Reactive Protein',
-    aliases: ['C反应蛋白', 'C-反应蛋白', 'CRP'],
-    unit: 'mg/L',
-    refLow: 0,
-    refHigh: 10.0,
-    category: 'inflammation',
-    precision: 2,
-    description: '非特异性急性时相蛋白，常随细菌感染、组织损伤快速升高。',
-  },
-  {
-    code: 'HS_CRP',
-    nameCn: '超敏C反应蛋白',
-    nameEn: 'High-Sensitivity CRP',
-    aliases: ['超敏C反应蛋白', '高敏C反应蛋白', 'hs-CRP', 'HS-CRP', 'hsCRP'],
-    unit: 'mg/L',
-    refLow: 0,
-    refHigh: 3.0,
-    category: 'inflammation',
-    precision: 2,
-    description: '对低水平炎症变化更敏感的 C 反应蛋白检测项目。',
+    description: '以标准差（fL）衡量红细胞体积离散程度。',
   },
   {
     code: 'RET_PCT',
@@ -414,7 +377,7 @@ export const CBC_INDICATORS: IndicatorDefinition[] = [
     refHigh: 1.5,
     category: 'rbc',
     precision: 2,
-    description: '反映骨髓红系造血活跃度及贫血治疗后的骨髓造血恢复情况。',
+    description: '反映骨髓红系造血新生度，化疗或移植后网织红回升往往早于血红蛋白上升。',
   },
   {
     code: 'RET_ABS',
@@ -438,7 +401,91 @@ export const CBC_INDICATORS: IndicatorDefinition[] = [
     refHigh: 200,
     category: 'rbc',
     precision: 1,
-    description: '评估体内铁储备、诊断缺铁性贫血或监测反复输血铁过载的重要指标。',
+    description: '多次输注红细胞患者需定期监测铁蛋白（如 > 1000 ng/mL 需评估铁过载及祛铁治疗），急性炎症时也会升高。',
+  },
+  {
+    code: 'PLT',
+    nameCn: '血小板计数',
+    nameEn: 'Platelet Count',
+    aliases: ['血小板计数', '血小板', '血小板总数', 'PLT'],
+    unit: '10^9/L',
+    refLow: 125,
+    refHigh: 350,
+    category: 'plt',
+    precision: 0,
+    description: '止血关键指标：< 20（伴发热/感染常以 < 30）有自发出血风险，需卧床防磕碰并评估输注单采血小板。',
+  },
+  {
+    code: 'MPV',
+    nameCn: '平均血小板体积',
+    nameEn: 'Mean Platelet Volume',
+    aliases: ['平均血小板体积', '血小板平均体积', 'MPV'],
+    unit: 'fL',
+    refLow: 7.4,
+    refHigh: 12.5,
+    category: 'plt',
+    precision: 1,
+    description: '反映骨髓巨核细胞生成新生血小板的状态。',
+  },
+  {
+    code: 'PDW',
+    nameCn: '血小板分布宽度',
+    nameEn: 'Platelet Distribution Width',
+    aliases: ['血小板分布宽度', '血小板体积分布宽度', 'PDW'],
+    unit: 'fL',
+    refLow: 9.0,
+    refHigh: 17.0,
+    category: 'plt',
+    precision: 1,
+    description: '反映血液中血小板大小的离散程度。',
+  },
+  {
+    code: 'PCT',
+    nameCn: '血小板压积',
+    nameEn: 'Plateletcrit',
+    aliases: ['血小板压积', '血小板比积', '血小板比容', 'PCT'],
+    unit: '%',
+    refLow: 0.11,
+    refHigh: 0.28,
+    category: 'plt',
+    precision: 2,
+    description: '血小板在全血中所占容积百分比（注：若化验单单位为 ng/mL 的 PCT 指的是感染指标「降钙素原 PROCAL」）。',
+  },
+  {
+    code: 'P_LCR',
+    nameCn: '大血小板比率',
+    nameEn: 'Platelet Large Cell Ratio',
+    aliases: ['大血小板比率', '大血小板比例', '大血小板百分比', 'P-LCR', 'PLCR', 'P_LCR'],
+    unit: '%',
+    refLow: 13.0,
+    refHigh: 43.0,
+    category: 'plt',
+    precision: 1,
+    description: '大血小板占全部血小板比例，反映骨髓新生血小板活跃度。',
+  },
+  {
+    code: 'CRP',
+    nameCn: 'C反应蛋白',
+    nameEn: 'C-Reactive Protein',
+    aliases: ['C反应蛋白', 'C-反应蛋白', 'CRP'],
+    unit: 'mg/L',
+    refLow: 0,
+    refHigh: 10.0,
+    category: 'inflammation',
+    precision: 2,
+    description: '急性炎症反应蛋白，粒缺发热或感染早期常迅速升高。',
+  },
+  {
+    code: 'HS_CRP',
+    nameCn: '超敏C反应蛋白',
+    nameEn: 'High-Sensitivity CRP',
+    aliases: ['超敏C反应蛋白', '高敏C反应蛋白', 'hs-CRP', 'HS-CRP', 'hsCRP'],
+    unit: 'mg/L',
+    refLow: 0,
+    refHigh: 3.0,
+    category: 'inflammation',
+    precision: 2,
+    description: '对低水平炎症变化更敏感的 C 反应蛋白检测项目。',
   },
   {
     code: 'ESR',
@@ -450,7 +497,7 @@ export const CBC_INDICATORS: IndicatorDefinition[] = [
     refHigh: 20,
     category: 'inflammation',
     precision: 0,
-    description: '反映炎症或免疫活动程度，升高常见于感染、风湿免疫病或组织损伤。',
+    description: '反映炎症或免疫活动程度。',
   },
   {
     code: 'SAA',
@@ -462,8 +509,9 @@ export const CBC_INDICATORS: IndicatorDefinition[] = [
     refHigh: 10,
     category: 'inflammation',
     precision: 1,
-    description: '急性时相炎症反应蛋白，在病毒及细菌早期感染时均可明显升高。',
+    description: '病毒及细菌早期感染均可明显升高的急性时相蛋白。',
   },
+  // Liver / Renal / GVHD Biochemistry
   {
     code: 'ALT',
     nameCn: '谷丙转氨酶',
@@ -474,7 +522,7 @@ export const CBC_INDICATORS: IndicatorDefinition[] = [
     refHigh: 40,
     category: 'biochem',
     precision: 1,
-    description: '监测肝细胞损伤与药物性肝功能变化的核心指标。',
+    description: '化疗药、唑类抗真菌药（伏立康唑/泊沙康唑）及肝脏排异(肝GVHD)监测的核心肝损指标。',
   },
   {
     code: 'AST',
@@ -486,7 +534,31 @@ export const CBC_INDICATORS: IndicatorDefinition[] = [
     refHigh: 35,
     category: 'biochem',
     precision: 1,
-    description: '与 ALT 联合用于评估肝功能及心肌/肌肉组织代谢情况。',
+    description: '与 ALT 联合评估肝细胞及心肌/肌肉代谢状态。',
+  },
+  {
+    code: 'GGT',
+    nameCn: '谷氨酰转肽酶',
+    nameEn: 'Gamma-Glutamyl Transferase',
+    aliases: ['谷氨酰转肽酶', 'γ-谷氨酰转移酶', 'γ-谷氨酰基转移酶', 'γ-GT', 'GGT'],
+    unit: 'U/L',
+    refLow: 7,
+    refHigh: 45,
+    category: 'biochem',
+    precision: 0,
+    description: '胆管上皮敏感指标，移植后肝脏排异(肝GVHD)或药物性胆汁淤积时常显著升高。',
+  },
+  {
+    code: 'ALP',
+    nameCn: '碱性磷酸酶',
+    nameEn: 'Alkaline Phosphatase',
+    aliases: ['碱性磷酸酶', 'ALP', 'AKP'],
+    unit: 'U/L',
+    refLow: 45,
+    refHigh: 125,
+    category: 'biochem',
+    precision: 0,
+    description: '与 GGT、直接胆红素联合评估胆汁淤积及肝排异情况。',
   },
   {
     code: 'TBIL',
@@ -498,7 +570,43 @@ export const CBC_INDICATORS: IndicatorDefinition[] = [
     refHigh: 20.5,
     category: 'biochem',
     precision: 1,
-    description: '用于评估胆红素代谢、黄疸及溶血性贫血情况。',
+    description: '肝脏排异分级、肝小静脉闭塞病(VOD/SOS)及溶血监测的重要指标。',
+  },
+  {
+    code: 'DBIL',
+    nameCn: '直接胆红素',
+    nameEn: 'Direct Bilirubin',
+    aliases: ['直接胆红素', '结合胆红素', 'DBIL', 'D-BIL'],
+    unit: 'μmol/L',
+    refLow: 0,
+    refHigh: 6.8,
+    category: 'biochem',
+    precision: 1,
+    description: '急性/慢性肝脏 GVHD 的关键评估指标，升高提示肝内胆汁排泄受阻。',
+  },
+  {
+    code: 'IBIL',
+    nameCn: '间接胆红素',
+    nameEn: 'Indirect Bilirubin',
+    aliases: ['间接胆红素', '非结合胆红素', 'IBIL', 'I-BIL'],
+    unit: 'μmol/L',
+    refLow: 1.7,
+    refHigh: 13.7,
+    category: 'biochem',
+    precision: 1,
+    description: '升高常见于溶血、输血反应或环孢素对胆红素转运的轻度影响。',
+  },
+  {
+    code: 'TP',
+    nameCn: '总蛋白',
+    nameEn: 'Total Protein',
+    aliases: ['总蛋白', '血清总蛋白', 'TP'],
+    unit: 'g/L',
+    refLow: 65,
+    refHigh: 85,
+    category: 'biochem',
+    precision: 1,
+    description: '反映机体整体蛋白质营养与免疫球蛋白水平。',
   },
   {
     code: 'ALB',
@@ -510,7 +618,19 @@ export const CBC_INDICATORS: IndicatorDefinition[] = [
     refHigh: 55,
     category: 'biochem',
     precision: 1,
-    description: '反映营养状况、肝脏合成功能及体液胶体渗透压。',
+    description: '反映营养与肠道蛋白丢失状态，肠道排异腹泻或重度感染时常明显下降。',
+  },
+  {
+    code: 'PA',
+    nameCn: '前白蛋白',
+    nameEn: 'Prealbumin',
+    aliases: ['前白蛋白', '血清前白蛋白', 'PA', 'PAB'],
+    unit: 'mg/L',
+    refLow: 200,
+    refHigh: 400,
+    category: 'biochem',
+    precision: 0,
+    description: '半衰期仅约2天，比白蛋白更早反映近期营养摄入与肝脏合成变化。',
   },
   {
     code: 'LDH',
@@ -522,7 +642,7 @@ export const CBC_INDICATORS: IndicatorDefinition[] = [
     refHigh: 250,
     category: 'biochem',
     precision: 0,
-    description: '血液病及溶血随访中常用酶学指标，细胞破坏增多时可升高。',
+    description: '血液肿瘤细胞负荷、溶血及移植相关性血栓性微血管病(TA-TMA)随访核心酶学指标。',
   },
   {
     code: 'CREA',
@@ -534,7 +654,7 @@ export const CBC_INDICATORS: IndicatorDefinition[] = [
     refHigh: 81,
     category: 'biochem',
     precision: 1,
-    description: '评估肾小球滤过功能与药物肾安全性监测的常见指标。',
+    description: '监测环孢素/他克莫司、抗病毒药及抗感染药物肾毒性的核心指标，持续上升需请医生评估调药与水化。',
   },
   {
     code: 'UREA',
@@ -546,7 +666,7 @@ export const CBC_INDICATORS: IndicatorDefinition[] = [
     refHigh: 7.5,
     category: 'biochem',
     precision: 2,
-    description: '反映肾脏排泄功能与蛋白质代谢状况。',
+    description: '反映肾脏排泄、脱水状态及激素应用后的蛋白质分解代谢。',
   },
   {
     code: 'UA',
@@ -558,8 +678,346 @@ export const CBC_INDICATORS: IndicatorDefinition[] = [
     refHigh: 428,
     category: 'biochem',
     precision: 0,
-    description: '嘌呤代谢终产物，化疗/免疫治疗及肾功随访常需关注。',
+    description: '化疗/靶向药（如维奈克拉）诱导期预防肿瘤溶解综合征(TLS)必盯指标。',
   },
+  // Electrolytes
+  {
+    code: 'K',
+    nameCn: '血钾',
+    nameEn: 'Serum Potassium',
+    aliases: ['血钾', '血清钾', '钾离子', '钾测定', '钾(K)', '钾'],
+    unit: 'mmol/L',
+    refLow: 3.5,
+    refHigh: 5.3,
+    category: 'electrolyte',
+    precision: 2,
+    description: '化疗呕吐腹泻、两性霉素B易致低钾；环孢素/他克莫司、复方新诺明易致高钾，过高或过低均影响心律安全。',
+  },
+  {
+    code: 'NA',
+    nameCn: '血钠',
+    nameEn: 'Serum Sodium',
+    aliases: ['血钠', '血清钠', '钠离子', '钠测定', '钠(Na)', '钠'],
+    unit: 'mmol/L',
+    refLow: 137,
+    refHigh: 147,
+    category: 'electrolyte',
+    precision: 1,
+    description: '反映体液渗透压与水盐平衡，腹泻呕吐或大量输液水化时常波动。',
+  },
+  {
+    code: 'CL',
+    nameCn: '血氯',
+    nameEn: 'Serum Chloride',
+    aliases: ['血氯', '血清氯', '氯离子', '氯测定', '氯(Cl)', '氯'],
+    unit: 'mmol/L',
+    refLow: 99,
+    refHigh: 110,
+    category: 'electrolyte',
+    precision: 1,
+    description: '维持体内酸碱与电解质平衡。',
+  },
+  {
+    code: 'MG',
+    nameCn: '血镁',
+    nameEn: 'Serum Magnesium',
+    aliases: ['血镁', '血清镁', '镁离子', '镁测定', '镁(Mg)', '镁'],
+    unit: 'mmol/L',
+    refLow: 0.75,
+    refHigh: 1.02,
+    category: 'electrolyte',
+    precision: 2,
+    description: '服用环孢素或他克莫司极易引起肾排镁增多导致低镁（手足抽搐、震颤），移植患者常需常规口服补镁。',
+  },
+  {
+    code: 'CA',
+    nameCn: '总钙',
+    nameEn: 'Serum Calcium',
+    aliases: ['总钙', '血钙', '血清钙', '钙离子', '钙测定', '钙(Ca)'],
+    unit: 'mmol/L',
+    refLow: 2.11,
+    refHigh: 2.52,
+    category: 'electrolyte',
+    precision: 2,
+    description: '长期应用糖皮质激素、肿瘤溶解或低白蛋白时需关注血钙水平。',
+  },
+  {
+    code: 'PHOS',
+    nameCn: '无机磷',
+    nameEn: 'Serum Phosphorus',
+    aliases: ['无机磷', '血磷', '血清磷', '磷测定', 'PHOS'],
+    unit: 'mmol/L',
+    refLow: 0.85,
+    refHigh: 1.51,
+    category: 'electrolyte',
+    precision: 2,
+    description: '肿瘤溶解综合征(TLS)时血磷常升高，长期进食不佳恢复期可见低磷。',
+  },
+  // Drug Levels (TDM)
+  {
+    code: 'CSA_C0',
+    nameCn: '环孢素谷浓度(C0)',
+    nameEn: 'Cyclosporine Trough Level',
+    aliases: [
+      '环孢素谷浓度',
+      '环孢素A谷浓度',
+      '全血环孢素谷浓度',
+      '全血环孢素浓度',
+      '环孢素血药浓度',
+      '环孢素A浓度',
+      '环孢素浓度',
+      '环孢素',
+      'CsA-C0',
+      'CsA',
+    ],
+    unit: 'ng/mL',
+    refLow: 100,
+    refHigh: 250,
+    category: 'drug_level',
+    precision: 1,
+    description: '移植后预防排异核心指标（不同移植阶段目标窗口不同，早期常为 150~250 ng/mL），务必在晨起服药前空腹抽血。',
+  },
+  {
+    code: 'CSA_C2',
+    nameCn: '环孢素峰浓度(C2)',
+    nameEn: 'Cyclosporine C2 Peak Level',
+    aliases: ['环孢素峰浓度', '环孢素C2浓度', '环孢素服药后2小时浓度', 'CsA-C2'],
+    unit: 'ng/mL',
+    refLow: 600,
+    refHigh: 1200,
+    category: 'drug_level',
+    precision: 1,
+    description: '服药后2小时采血测定的环孢素吸收峰值浓度。',
+  },
+  {
+    code: 'FK506_C0',
+    nameCn: '他克莫司谷浓度(FK506)',
+    nameEn: 'Tacrolimus Trough Level',
+    aliases: [
+      '他克莫司血药浓度',
+      '他克莫司谷浓度',
+      '全血他克莫司浓度',
+      '他克莫司浓度',
+      '他克莫司',
+      '普乐可复浓度',
+      'FK506',
+      'FK-506',
+      'TAC',
+    ],
+    unit: 'ng/mL',
+    refLow: 5.0,
+    refHigh: 15.0,
+    category: 'drug_level',
+    precision: 2,
+    description: '移植抗排异核心血药浓度（目标区间依术后月数调整，受伏立康唑/泊沙康唑合用影响极大），抽血当日晨起暂缓服药。',
+  },
+  {
+    code: 'SIRO_C0',
+    nameCn: '西罗莫司谷浓度',
+    nameEn: 'Sirolimus Trough Level',
+    aliases: ['西罗莫司血药浓度', '西罗莫司谷浓度', '西罗莫司浓度', '雷帕鸣浓度', '雷帕霉素浓度', 'SIRO', 'RAPA'],
+    unit: 'ng/mL',
+    refLow: 4.0,
+    refHigh: 12.0,
+    category: 'drug_level',
+    precision: 2,
+    description: 'mTOR抑制剂抗排异血药谷浓度，需关注血脂与血小板变化。',
+  },
+  {
+    code: 'VORI_C0',
+    nameCn: '伏立康唑血药浓度',
+    nameEn: 'Voriconazole Trough Level',
+    aliases: ['伏立康唑血药浓度', '伏立康唑谷浓度', '伏立康唑浓度', '威凡浓度', 'VORI'],
+    unit: 'mg/L',
+    refLow: 1.0,
+    refHigh: 5.5,
+    category: 'drug_level',
+    precision: 2,
+    description: '抗真菌治疗药物监测：< 1.0 易疗效不足，> 5.5 易致视觉异常、幻觉及肝毒性。',
+  },
+  {
+    code: 'POSA_C0',
+    nameCn: '泊沙康唑血药浓度',
+    nameEn: 'Posaconazole Trough Level',
+    aliases: ['泊沙康唑血药浓度', '泊沙康唑谷浓度', '泊沙康唑浓度', '诺科飞浓度', 'POSA'],
+    unit: 'mg/L',
+    refLow: 0.7,
+    refHigh: 3.75,
+    category: 'drug_level',
+    precision: 2,
+    description: '真菌预防常需 ≥ 0.7 mg/L，治疗侵袭性真菌感染常需 ≥ 1.0 mg/L。',
+  },
+  // Infection / Virology / Fungal
+  {
+    code: 'PROCAL',
+    nameCn: '降钙素原',
+    nameEn: 'Procalcitonin',
+    aliases: ['降钙素原', '血清降钙素原', '降钙素原测定', 'PROCAL', 'Procalcitonin'],
+    unit: 'ng/mL',
+    refLow: 0,
+    refHigh: 0.05,
+    category: 'infection',
+    precision: 3,
+    description: '鉴别严重细菌感染与脓毒症的高特异性指标：> 0.5 ng/mL 高度提示全身性细菌感染，粒缺发热必查。',
+  },
+  {
+    code: 'IL6',
+    nameCn: '白介素-6',
+    nameEn: 'Interleukin-6',
+    aliases: ['白细胞介素-6', '白细胞介素6', '白介素-6', '白介素6', 'IL-6', 'IL6'],
+    unit: 'pg/mL',
+    refLow: 0,
+    refHigh: 7.0,
+    category: 'infection',
+    precision: 2,
+    description: '重度感染超早期预警因子及 CAR-T/半相合移植植入综合征(CRS)核心细胞因子。',
+  },
+  {
+    code: 'CMV_DNA',
+    nameCn: '巨细胞病毒DNA(CMV)',
+    nameEn: 'CMV DNA Quantitative',
+    aliases: ['巨细胞病毒DNA', '人巨细胞病毒核酸定量', '巨细胞病毒核酸', 'CMV-DNA', 'CMVDNA', 'HCMV-DNA'],
+    unit: 'copies/mL',
+    refLow: 0,
+    refHigh: 500,
+    category: 'infection',
+    precision: 0,
+    description: '异基因移植后最需警惕的潜伏病毒，拷贝数转阳或成倍上升时需及时启动抢先抗病毒治疗。',
+  },
+  {
+    code: 'EBV_DNA',
+    nameCn: 'EB病毒DNA(EBV)',
+    nameEn: 'EBV DNA Quantitative',
+    aliases: ['EB病毒DNA', 'EB病毒核酸定量', 'EB病毒核酸', 'EBV-DNA', 'EBVDNA'],
+    unit: 'copies/mL',
+    refLow: 0,
+    refHigh: 500,
+    category: 'infection',
+    precision: 0,
+    description: '移植后定期筛查病毒（尤其使用过 ATG 的患者），持续高载量需警惕移植后淋巴增殖性疾病(PTLD)。',
+  },
+  {
+    code: 'BKV_DNA',
+    nameCn: 'BK病毒DNA(BKV)',
+    nameEn: 'BK Virus DNA Quantitative',
+    aliases: ['BK病毒DNA', 'BK病毒核酸定量', 'BK多瘤病毒DNA', 'BKV-DNA', 'BKVDNA'],
+    unit: 'copies/mL',
+    refLow: 0,
+    refHigh: 500,
+    category: 'infection',
+    precision: 0,
+    description: '与移植后迟发性出血性膀胱炎（尿频、尿痛、血尿）密切相关的多瘤病毒指标。',
+  },
+  {
+    code: 'G_TEST',
+    nameCn: '真菌G试验(β-D葡聚糖)',
+    nameEn: '1,3-beta-D-Glucan Assay',
+    aliases: ['真菌(1-3)-β-D葡聚糖', '(1,3)-β-D-葡聚糖', '1,3-β-D葡聚糖', '真菌D-葡聚糖', 'G试验', 'G-试验'],
+    unit: 'pg/mL',
+    refLow: 0,
+    refHigh: 60,
+    category: 'infection',
+    precision: 1,
+    description: '深部念珠菌、肺孢子菌等侵袭性真菌感染血清学筛查指标。',
+  },
+  {
+    code: 'GM_TEST',
+    nameCn: '曲霉菌GM试验',
+    nameEn: 'Galactomannan Assay',
+    aliases: ['半乳甘露聚糖', '曲霉菌半乳甘露聚糖', '曲霉菌抗原', 'GM试验', 'GM-试验'],
+    unit: 'COI',
+    refLow: 0,
+    refHigh: 0.5,
+    category: 'infection',
+    precision: 2,
+    description: '侵袭性肺曲霉菌病早期筛查重要标志物。',
+  },
+  // Bone Marrow / Flow MRD / Molecular / Chimerism
+  {
+    code: 'BM_BLAST_PCT',
+    nameCn: '骨髓原始细胞比例',
+    nameEn: 'Bone Marrow Blast Percentage',
+    aliases: ['骨髓原始细胞比例', '骨髓原始细胞', '原幼细胞比例', '原始粒细胞比例', '原始淋巴细胞比例', 'BM-Blast%'],
+    unit: '%',
+    refLow: 0,
+    refHigh: 5.0,
+    category: 'bone_marrow',
+    precision: 2,
+    description: '骨髓形态学完全缓解(CR)的核心标准之一为原始细胞 < 5%。',
+  },
+  {
+    code: 'PB_BLAST_PCT',
+    nameCn: '外周血原始细胞比例',
+    nameEn: 'Peripheral Blood Blast Percentage',
+    aliases: ['外周血原始细胞比例', '外周血原幼细胞', '外周血幼稚细胞比例', 'PB-Blast%'],
+    unit: '%',
+    refLow: 0,
+    refHigh: 0,
+    category: 'bone_marrow',
+    precision: 2,
+    description: '正常及缓解期外周血涂片不应出现原始幼稚白血病细胞（应为 0%）。',
+  },
+  {
+    code: 'MRD_FLOW',
+    nameCn: '流式微小残留(MRD)',
+    nameEn: 'Flow Cytometry MRD',
+    aliases: ['流式微小残留', '微小残留病', '流式MRD', '多参数流式MRD', '异常表型细胞比例', 'MRD', 'MRD%'],
+    unit: '%',
+    refLow: 0,
+    refHigh: 0.01,
+    category: 'bone_marrow',
+    precision: 4,
+    description: '比普通涂片灵敏百倍的深度缓解指标，流式 MRD 阴性（常以 < 0.01% 即 10^-4 为界）提示复发风险低。',
+  },
+  {
+    code: 'WT1_PCT',
+    nameCn: 'WT1基因定量',
+    nameEn: 'WT1 Gene Expression',
+    aliases: ['WT1基因定量', 'WT1/ABL', 'WT1表达量', 'WT1定量', 'WT1'],
+    unit: '%',
+    refLow: 0,
+    refHigh: 0.6,
+    category: 'bone_marrow',
+    precision: 4,
+    description: '泛白血病分子学监测标志物（各中心骨髓阴性阈值常在 0.5%~0.6% 以内），需关注动态连续上升趋势。',
+  },
+  {
+    code: 'BCR_ABL_PCT',
+    nameCn: 'BCR-ABL融合基因(IS)',
+    nameEn: 'BCR-ABL1 IS Quantitative',
+    aliases: ['BCR-ABL融合基因', 'BCR::ABL1', 'BCR/ABL(IS)', 'BCR-ABL定量', 'BCR-ABL'],
+    unit: '%',
+    refLow: 0,
+    refHigh: 0.0032,
+    category: 'bone_marrow',
+    precision: 4,
+    description: 'Ph+ ALL 及 CML 核心分子残留指标（≤ 0.1% 为 MMR，≤ 0.0032% 为 MR4.5 深度分子缓解）。',
+  },
+  {
+    code: 'CHIMERISM_TOTAL',
+    nameCn: '供者嵌合率(STR)',
+    nameEn: 'Total Donor Chimerism',
+    aliases: ['供者嵌合率', '全血供者嵌合率', '骨髓供者嵌合率', 'STR嵌合率', '供体嵌合比例', '嵌合率'],
+    unit: '%',
+    refLow: 95.0,
+    refHigh: 100.0,
+    category: 'bone_marrow',
+    precision: 2,
+    description: '异基因移植植活核心指标：> 95%（理想为 99%~100% 完全供者嵌合），若进行性下降需高度警惕混合嵌合或复发。',
+  },
+  {
+    code: 'CHIMERISM_T',
+    nameCn: 'T细胞供者嵌合率',
+    nameEn: 'T-Cell Donor Chimerism',
+    aliases: ['T细胞供者嵌合率', 'CD3+T细胞嵌合率', 'T淋巴细胞嵌合率', 'T细胞嵌合率'],
+    unit: '%',
+    refLow: 95.0,
+    refHigh: 100.0,
+    category: 'bone_marrow',
+    precision: 2,
+    description: '反映供者 T 淋巴细胞免疫占据比例，指导免疫抑制剂减量或供者淋巴细胞输注(DLI)。',
+  },
+  // Coagulation
   {
     code: 'PT',
     nameCn: '凝血酶原时间',
@@ -570,7 +1028,7 @@ export const CBC_INDICATORS: IndicatorDefinition[] = [
     refHigh: 14.0,
     category: 'coagulation',
     precision: 1,
-    description: '反映外源性凝血系统功能及抗凝治疗监测。',
+    description: '反映外源性凝血系统功能及肝脏合成凝血因子能力。',
   },
   {
     code: 'INR',
@@ -582,7 +1040,7 @@ export const CBC_INDICATORS: IndicatorDefinition[] = [
     refHigh: 1.2,
     category: 'coagulation',
     precision: 2,
-    description: '标准化 PT 比值，口服抗凝药物患者常需定期监测。',
+    description: '标准化 PT 比值。',
   },
   {
     code: 'APTT',
@@ -606,7 +1064,7 @@ export const CBC_INDICATORS: IndicatorDefinition[] = [
     refHigh: 4.0,
     category: 'coagulation',
     precision: 2,
-    description: '凝血因子 I，参与血栓形成，同时受炎症反应影响。',
+    description: '使用门冬酰胺酶化疗或合并 DIC 时常显著降低（< 1.0~1.5 g/L 需评估补充纤维蛋白原/冷沉淀）。',
   },
   {
     code: 'D_DIMER',
@@ -618,11 +1076,12 @@ export const CBC_INDICATORS: IndicatorDefinition[] = [
     refHigh: 0.5,
     category: 'coagulation',
     precision: 2,
-    description: '纤维蛋白降解产物，升高提示体内存在继发性纤溶或血栓风险。',
+    description: '纤维蛋白降解产物，PICC/输液港置管血栓筛查及 DIC 监测常用指标。',
   },
 ];
 
-export const KEY_TREND_CODES = ['WBC', 'HGB', 'PLT', 'NEUT_PCT', 'LYMPH_PCT', 'RBC', 'NEUT_ABS', 'CRP'];
+export const KEY_TREND_CODES = ['WBC', 'NEUT_ABS', 'HGB', 'PLT', 'NEUT_PCT', 'LYMPH_PCT', 'RBC', 'CRP'];
+export const CORE_CBC_FOUR_CODES = ['WBC', 'NEUT_ABS', 'HGB', 'PLT'] as const;
 
 const INDICATOR_MAP = new Map<string, IndicatorDefinition>(
   CBC_INDICATORS.map((item) => [item.code, item])
@@ -635,17 +1094,30 @@ function normalizeAlias(input: string): string {
     .replace(/[\s\-_()（）:：·]/g, '');
 }
 
-const ALIAS_INDEX: Array<{ normalized: string; def: IndicatorDefinition }> = (() => {
-  const entries: Array<{ normalized: string; def: IndicatorDefinition }> = [];
-  for (const def of CBC_INDICATORS) {
-    entries.push({ normalized: normalizeAlias(def.code), def });
-    for (const alias of def.aliases) {
-      entries.push({ normalized: normalizeAlias(alias), def });
+const SHORT_ASCII_RE = /^[A-Z0-9]{1,3}$/;
+
+const ALIAS_INDEX: Array<{ normalized: string; def: IndicatorDefinition; isShortAscii: boolean }> =
+  (() => {
+    const entries: Array<{ normalized: string; def: IndicatorDefinition; isShortAscii: boolean }> =
+      [];
+    for (const def of CBC_INDICATORS) {
+      const normCode = normalizeAlias(def.code);
+      entries.push({
+        normalized: normCode,
+        def,
+        isShortAscii: SHORT_ASCII_RE.test(normCode),
+      });
+      for (const alias of def.aliases) {
+        const normAlias = normalizeAlias(alias);
+        entries.push({
+          normalized: normAlias,
+          def,
+          isShortAscii: SHORT_ASCII_RE.test(normAlias),
+        });
+      }
     }
-  }
-  // Longer aliases first to avoid matching "白细胞" before "白细胞计数" or "中性粒细胞百分比" before "中性粒细胞"
-  return entries.sort((a, b) => b.normalized.length - a.normalized.length);
-})();
+    return entries.sort((a, b) => b.normalized.length - a.normalized.length);
+  })();
 
 export function customIndicatorToDefinition(custom: CustomIndicatorDef): IndicatorDefinition {
   return {
@@ -673,9 +1145,19 @@ export function getIndicatorDef(
   return custom ? customIndicatorToDefinition(custom) : undefined;
 }
 
+export function isProcalcitoninContext(rawName: string, unitOrContext?: string): boolean {
+  if (/降钙素|PROCAL/i.test(rawName)) return true;
+  if (/血小板|压积|比积|比容/.test(rawName)) return false;
+  if (unitOrContext && /(?:ng|ug|μg|pg)\s*\/\s*(?:m?l)/i.test(unitOrContext)) {
+    return true;
+  }
+  return false;
+}
+
 export function matchIndicatorByName(
   rawName: string,
-  customDefs?: CustomIndicatorDef[]
+  customDefs?: CustomIndicatorDef[],
+  unitOrContext?: string
 ): IndicatorDefinition | undefined {
   const norm = normalizeAlias(rawName);
   if (!norm) return undefined;
@@ -690,11 +1172,26 @@ export function matchIndicatorByName(
     }
   }
 
+  // Disambiguate PCT: Plateletcrit (%) vs Procalcitonin (ng/mL)
+  if (norm === 'PCT' || /\bPCT\b/i.test(rawName)) {
+    if (isProcalcitoninContext(rawName, unitOrContext)) {
+      return INDICATOR_MAP.get('PROCAL');
+    }
+  }
+
   const exact = ALIAS_INDEX.find((item) => item.normalized === norm);
   if (exact) return exact.def;
 
-  // Contains match for hospital names like "★白细胞计数(WBC)"
-  return ALIAS_INDEX.find((item) => item.normalized.length >= 2 && norm.includes(item.normalized))?.def;
+  const upperRaw = rawName.toUpperCase();
+  return ALIAS_INDEX.find((item) => {
+    if (item.normalized.length < 2) return false;
+    if (item.isShortAscii) {
+      // Short ASCII codes like NA, CA, CL, MG, TP, PA must appear on non-alphanumeric boundaries so "CA125" or "ANA" won't match
+      const boundaryRe = new RegExp(`(^|[^A-Z0-9])${item.normalized}([^A-Z0-9]|$)`);
+      return boundaryRe.test(upperRaw);
+    }
+    return norm.includes(item.normalized);
+  })?.def;
 }
 
 export function computeFlag(
@@ -740,7 +1237,8 @@ export function evaluateIndicatorAlert(
 export function formatIndicatorValue(value: number, code: string): string {
   const def = getIndicatorDef(code);
   const precision = def ? def.precision : 2;
-  return Number.isInteger(value) && precision === 0 ? String(value) : value.toFixed(precision).replace(/\.?0+$/, '');
+  if (Number.isInteger(value) && precision === 0) return String(value);
+  return value.toFixed(precision).replace(/\.?0+$/, '');
 }
 
 export function inferReportTypeFromValues(
@@ -751,6 +1249,9 @@ export function inferReportTypeFromValues(
   const counts: Record<ReportType, number> = {
     blood_routine: 0,
     biochemistry: 0,
+    drug_level: 0,
+    infection: 0,
+    bone_marrow: 0,
     coagulation: 0,
     other: 0,
   };
@@ -758,27 +1259,36 @@ export function inferReportTypeFromValues(
     const def = getIndicatorDef(item.indicatorCode, customDefs);
     if (!def) {
       counts.other++;
-    } else if (def.category === 'biochem') {
-      counts.biochemistry++;
-    } else if (def.category === 'coagulation') {
-      counts.coagulation++;
-    } else if (def.category === 'custom') {
-      counts.other++;
     } else {
-      counts.blood_routine++;
+      const mapped = mapIndicatorCategoryToReportType(def.category);
+      counts[mapped]++;
     }
   }
 
-  const nonZeroTypes = (['blood_routine', 'biochemistry', 'coagulation'] as const).filter(
-    (t) => counts[t] > 0
-  );
-  if (nonZeroTypes.length === 1) {
-    return nonZeroTypes[0];
+  // Bone marrow or drug level markers are highly specific — even 1 marker alongside routine checks defines a specialized panel if dominant
+  const classifiedTypes = (
+    [
+      'bone_marrow',
+      'drug_level',
+      'infection',
+      'blood_routine',
+      'biochemistry',
+      'coagulation',
+    ] as const
+  ).filter((t) => counts[t] > 0);
+
+  if (classifiedTypes.length === 1) {
+    return classifiedTypes[0];
   }
-  if (nonZeroTypes.length > 1) {
-    const sorted = [...nonZeroTypes].sort((a, b) => counts[b] - counts[a]);
-    // Pure mixed panels become 'other', whereas 1-2 incidental markers alongside a clear main panel stay classified
-    if (counts[sorted[0]] >= values.length * 0.75) {
+  if (classifiedTypes.length > 1) {
+    if (counts.bone_marrow > 0 && counts.bone_marrow >= values.length * 0.4) {
+      return 'bone_marrow';
+    }
+    if (counts.drug_level > 0 && counts.drug_level >= values.length * 0.5) {
+      return 'drug_level';
+    }
+    const sorted = [...classifiedTypes].sort((a, b) => counts[b] - counts[a]);
+    if (counts[sorted[0]] >= values.length * 0.65) {
       return sorted[0];
     }
     return 'other';

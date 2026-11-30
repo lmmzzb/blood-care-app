@@ -14,9 +14,11 @@ import { FlagBadge } from '@/components/FlagBadge';
 import { ProfileSwitcher } from '@/components/ProfileSwitcher';
 import {
   CBC_INDICATORS,
+  CORE_CBC_FOUR_CODES,
   KEY_CODES_BY_REPORT_TYPE,
   KEY_TREND_CODES,
   REPORT_TYPE_LABELS,
+  evaluateIndicatorAlert,
   formatIndicatorValue,
   getIndicatorDef,
   mapIndicatorCategoryToReportType,
@@ -24,11 +26,14 @@ import {
 import { useAppPalette } from '@/constants/palette';
 import {
   DEFAULT_PROFILE_ID,
+  MEDICAL_INTERVENTION_LABELS,
   findNearestEventForDate,
   getActiveProfileId,
+  getAlertRules,
   getCustomIndicators,
   getIndicatorTrend,
   listEvents,
+  listHealthLogs,
   listMedications,
   listProfiles,
   listReports,
@@ -36,18 +41,30 @@ import {
 } from '@/db/database';
 import type {
   CustomIndicatorDef,
+  DailyHealthLog,
   HealthEvent,
+  IndicatorAlertRule,
   MedicationPlan,
   MemberProfile,
   ReportType,
   TrendPoint,
 } from '@/types/domain';
 
-type TrendCategoryTab = 'blood_routine' | 'biochemistry' | 'coagulation' | 'custom';
+type TrendCategoryTab =
+  | 'blood_routine'
+  | 'biochemistry'
+  | 'drug_level'
+  | 'infection'
+  | 'bone_marrow'
+  | 'coagulation'
+  | 'custom';
 
 const TREND_CATEGORY_TABS: Array<{ key: TrendCategoryTab; label: string }> = [
   { key: 'blood_routine', label: REPORT_TYPE_LABELS.blood_routine },
   { key: 'biochemistry', label: REPORT_TYPE_LABELS.biochemistry },
+  { key: 'drug_level', label: REPORT_TYPE_LABELS.drug_level },
+  { key: 'infection', label: REPORT_TYPE_LABELS.infection },
+  { key: 'bone_marrow', label: REPORT_TYPE_LABELS.bone_marrow },
   { key: 'coagulation', label: REPORT_TYPE_LABELS.coagulation },
   { key: 'custom', label: '自定义指标' },
 ];
@@ -56,19 +73,24 @@ export default function TrendsScreen() {
   const palette = useAppPalette();
   const router = useRouter();
   const { code: routeCode } = useLocalSearchParams<{ code?: string }>();
+  const [viewMode, setViewMode] = useState<'single' | 'core_four'>('single');
   const [selectedCategory, setSelectedCategory] = useState<TrendCategoryTab>('blood_routine');
   const [selectedCode, setSelectedCode] = useState<string>(routeCode || 'WBC');
   const [points, setPoints] = useState<TrendPoint[]>([]);
+  const [coreFourPointsMap, setCoreFourPointsMap] = useState<Record<string, TrendPoint[]>>({});
   const [recordedCodes, setRecordedCodes] = useState<string[]>(KEY_TREND_CODES);
   const [customIndicators, setCustomIndicators] = useState<CustomIndicatorDef[]>([]);
+  const [alertRules, setAlertRules] = useState<IndicatorAlertRule[]>([]);
   const [profiles, setProfiles] = useState<MemberProfile[]>([]);
   const [activeProfileId, setActiveProfileIdState] = useState<string>(DEFAULT_PROFILE_ID);
   const [events, setEvents] = useState<HealthEvent[]>([]);
   const [medications, setMedications] = useState<MedicationPlan[]>([]);
+  const [healthLogs, setHealthLogs] = useState<DailyHealthLog[]>([]);
   const [showMilestones, setShowMilestones] = useState(true);
 
   useEffect(() => {
     if (routeCode) {
+      setViewMode('single');
       setSelectedCode(routeCode);
       const def = getIndicatorDef(routeCode, customIndicators);
       const mapped: ReportType = mapIndicatorCategoryToReportType(def?.category);
@@ -86,16 +108,44 @@ export default function TrendsScreen() {
       setProfiles(profileList);
       setActiveProfileIdState(profId);
 
-      const [reports, trendPoints, eventList, medList, customs] = await Promise.all([
-        listReports(profId),
-        getIndicatorTrend(selectedCode, profId),
-        listEvents(profId),
-        listMedications(profId),
-        getCustomIndicators(),
-      ]);
+      const [reports, trendPoints, eventList, medList, hLogList, customs, rules] =
+        await Promise.all([
+          listReports(profId),
+          getIndicatorTrend(selectedCode, profId),
+          listEvents(profId),
+          listMedications(profId),
+          listHealthLogs(profId),
+          getCustomIndicators(),
+          getAlertRules(),
+        ]);
+
+      const coreMap: Record<string, TrendPoint[]> = {};
+      for (const cCode of CORE_CBC_FOUR_CODES) {
+        const pts: TrendPoint[] = [];
+        for (const rep of reports) {
+          const match = rep.values.find((v) => v.indicatorCode === cCode);
+          if (match) {
+            pts.push({
+              reportId: rep.id,
+              reportDate: rep.reportDate,
+              hospitalName: rep.hospitalName,
+              value: match.value,
+              unit: match.unit,
+              refLow: match.refLow,
+              refHigh: match.refHigh,
+              flag: match.flag,
+            });
+          }
+        }
+        coreMap[cCode] = pts.sort((a, b) => a.reportDate.localeCompare(b.reportDate));
+      }
+
       const present = new Set<string>([
         ...KEY_CODES_BY_REPORT_TYPE.blood_routine,
         ...KEY_CODES_BY_REPORT_TYPE.biochemistry,
+        ...KEY_CODES_BY_REPORT_TYPE.drug_level,
+        ...KEY_CODES_BY_REPORT_TYPE.infection,
+        ...KEY_CODES_BY_REPORT_TYPE.bone_marrow,
         ...KEY_CODES_BY_REPORT_TYPE.coagulation,
         ...customs.map((c) => c.code),
       ]);
@@ -107,11 +157,15 @@ export default function TrendsScreen() {
       const orderedBuiltin = CBC_INDICATORS.map((d) => d.code).filter((c) => present.has(c));
       const extraCustomCodes = Array.from(present).filter((c) => !orderedBuiltin.includes(c));
       const ordered = [...orderedBuiltin, ...extraCustomCodes];
+
       setCustomIndicators(customs);
+      setAlertRules(rules);
       setRecordedCodes(ordered.length > 0 ? ordered : KEY_TREND_CODES);
       setPoints(trendPoints);
+      setCoreFourPointsMap(coreMap);
       setEvents(eventList);
       setMedications(medList);
+      setHealthLogs(hLogList);
     },
     [selectedCode]
   );
@@ -121,6 +175,8 @@ export default function TrendsScreen() {
       loadData();
     }, [loadData])
   );
+
+  const ruleMap = useMemo(() => new Map(alertRules.map((r) => [r.code, r])), [alertRules]);
 
   const codesForCategory = useMemo(() => {
     return recordedCodes.filter((code) => {
@@ -132,6 +188,7 @@ export default function TrendsScreen() {
   }, [recordedCodes, customIndicators, selectedCategory]);
 
   const handleSelectCategory = (nextCat: TrendCategoryTab) => {
+    setViewMode('single');
     setSelectedCategory(nextCat);
     const matching = recordedCodes.filter((code) => {
       const def = getIndicatorDef(code, customIndicators);
@@ -161,16 +218,36 @@ export default function TrendsScreen() {
     for (const ev of events) {
       items.push({ id: `evt_${ev.id}`, date: ev.eventDate, title: ev.title, kind: 'event' });
     }
+    for (const hl of healthLogs) {
+      if (hl.interventions.length > 0) {
+        const names = hl.interventions.map((i) => MEDICAL_INTERVENTION_LABELS[i]).join('+');
+        items.push({
+          id: `iv_${hl.id}`,
+          date: hl.dateStr,
+          title: hl.interventionNote ? `${names} (${hl.interventionNote})` : names,
+          kind: 'intervention',
+        });
+      }
+    }
     for (const med of medications) {
+      const cleanMedName = med.name.replace(/（示例）$/, '');
       items.push({
         id: `med_${med.id}`,
         date: med.startDate,
-        title: med.name.replace(/（示例）$/, ''),
+        title: cleanMedName,
         kind: 'medication',
       });
+      for (const chg of med.doseHistory ?? []) {
+        items.push({
+          id: `dchg_${chg.id}`,
+          date: chg.dateStr,
+          title: `${cleanMedName} 调量：${chg.nextSummary}${chg.reason ? ` (${chg.reason})` : ''}`,
+          kind: 'dose_change',
+        });
+      }
     }
     return items;
-  }, [events, medications]);
+  }, [events, healthLogs, medications]);
 
   return (
     <ScrollView
@@ -185,84 +262,49 @@ export default function TrendsScreen() {
           }}
         />
       )}
-      {/* Report Category Switch */}
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        contentContainerStyle={styles.chipsScroll}>
-        {TREND_CATEGORY_TABS.map((cat) => {
-          const active = selectedCategory === cat.key;
-          return (
-            <Pressable
-              key={cat.key}
-              onPress={() => handleSelectCategory(cat.key)}
-              style={[
-                styles.chip,
-                {
-                  backgroundColor: active ? palette.primarySurface : palette.cardAlt,
-                  borderColor: active ? palette.primary : palette.border,
-                  paddingVertical: 6,
-                },
-              ]}>
-              <Text
-                style={{
-                  fontSize: 12,
-                  fontWeight: '800',
-                  color: active ? palette.primaryDark : palette.textSecondary,
-                }}>
-                {cat.label}
-              </Text>
-            </Pressable>
-          );
-        })}
-      </ScrollView>
 
-      {/* Horizontal Indicator Chips */}
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        contentContainerStyle={styles.chipsScroll}>
-        {codesForCategory.length === 0 ? (
-          <View style={[styles.chip, { backgroundColor: palette.cardAlt, borderColor: palette.border }]}>
-            <Text style={{ fontSize: 12, color: palette.textMuted }}>
-              暂无自定义指标，可在导入报告时点击「+ 添加指标」新建
+      {/* Top View Mode Switch + Care Log Shortcut */}
+      <View style={styles.modeHeaderRow}>
+        <View style={[styles.segmentWrap, { backgroundColor: palette.cardAlt }]}>
+          <Pressable
+            onPress={() => setViewMode('single')}
+            style={[styles.segmentBtn, viewMode === 'single' && { backgroundColor: palette.card }]}>
+            <Text
+              style={{
+                fontSize: 12,
+                fontWeight: '800',
+                color: viewMode === 'single' ? palette.primary : palette.textSecondary,
+              }}>
+              单指标详图
             </Text>
-          </View>
-        ) : (
-          codesForCategory.map((code) => {
-            const def = getIndicatorDef(code, customIndicators);
-            const active = code === selectedCode;
-            return (
-              <Pressable
-                key={code}
-                onPress={() => setSelectedCode(code)}
-                style={[
-                  styles.chip,
-                  {
-                    backgroundColor: active ? palette.primary : palette.card,
-                    borderColor: active ? palette.primary : palette.border,
-                  },
-                ]}>
-                <Text
-                  style={{
-                    fontSize: 13,
-                    fontWeight: '700',
-                    color: active ? '#FFFFFF' : palette.text,
-                  }}>
-                  {def?.nameCn ?? code}
-                </Text>
-                <Text
-                  style={{
-                    fontSize: 11,
-                    color: active ? 'rgba(255,255,255,0.85)' : palette.textMuted,
-                  }}>
-                  {code.replace('_', ' ')}
-                </Text>
-              </Pressable>
-            );
-          })
-        )}
-      </ScrollView>
+          </Pressable>
+          <Pressable
+            onPress={() => setViewMode('core_four')}
+            style={[
+              styles.segmentBtn,
+              viewMode === 'core_four' && { backgroundColor: palette.card },
+            ]}>
+            <Text
+              style={{
+                fontSize: 12,
+                fontWeight: '800',
+                color: viewMode === 'core_four' ? palette.primary : palette.textSecondary,
+              }}>
+              血象四联同屏
+            </Text>
+          </Pressable>
+        </View>
+
+        <Pressable
+          onPress={() => router.push('/care-logs')}
+          style={[
+            styles.careShortcutBtn,
+            { backgroundColor: palette.card, borderColor: palette.border },
+          ]}>
+          <Ionicons name="water-outline" size={14} color="#EA580C" />
+          <Text style={{ fontSize: 11, fontWeight: '700', color: palette.text }}>记输血/升白</Text>
+        </Pressable>
+      </View>
 
       {milestones.length > 0 && (
         <View style={styles.milestoneToggleRow}>
@@ -271,137 +313,264 @@ export default function TrendsScreen() {
             style={[
               styles.milestoneToggleChip,
               {
-                backgroundColor: showMilestones ? 'rgba(124, 58, 237, 0.1)' : palette.card,
+                backgroundColor: showMilestones ? 'rgba(124, 58, 237, 0.08)' : palette.card,
                 borderColor: showMilestones ? '#7C3AED' : palette.border,
               },
             ]}>
             <Ionicons
               name={showMilestones ? 'flag' : 'flag-outline'}
-              size={14}
+              size={13}
               color={showMilestones ? '#7C3AED' : palette.textSecondary}
             />
             <Text
               style={{
-                fontSize: 12,
-                fontWeight: '600',
+                fontSize: 11,
+                fontWeight: '700',
                 color: showMilestones ? '#7C3AED' : palette.textSecondary,
               }}>
-              {showMilestones ? '已叠加事件/用药节点（点击节点查看详情）' : '显示事件/用药节点'}
+              {showMilestones
+                ? '已叠加输血/升白(橙)·里程碑(紫)·调药(青)节点'
+                : '显示输血/里程碑/用药节点'}
             </Text>
           </Pressable>
         </View>
       )}
 
-      {/* Main Chart */}
-      <BloodTrendChart
-        indicatorCode={selectedCode}
-        indicatorName={indicatorDef.nameCn}
-        points={points}
-        milestones={showMilestones ? milestones : []}
-        events={events}
-      />
-
-      {/* Summary Stats */}
-      {stats && (
-        <View style={styles.statsGrid}>
-          <View style={[styles.statCard, { backgroundColor: palette.card, borderColor: palette.border }]}>
-            <Text style={[styles.statLabel, { color: palette.textMuted }]}>最新数值</Text>
-            <Text style={[styles.statValue, { color: palette.text }]}>
-              {formatIndicatorValue(stats.latest.value, selectedCode)}
-            </Text>
-            <Text style={[styles.statUnit, { color: palette.textSecondary }]}>
-              {stats.latest.unit}
-            </Text>
-          </View>
-          <View style={[styles.statCard, { backgroundColor: palette.card, borderColor: palette.border }]}>
-            <Text style={[styles.statLabel, { color: palette.textMuted }]}>历史最高</Text>
-            <Text style={[styles.statValue, { color: palette.text }]}>
-              {formatIndicatorValue(stats.max, selectedCode)}
-            </Text>
-            <Text style={[styles.statUnit, { color: palette.textSecondary }]}>
-              {stats.latest.unit}
-            </Text>
-          </View>
-          <View style={[styles.statCard, { backgroundColor: palette.card, borderColor: palette.border }]}>
-            <Text style={[styles.statLabel, { color: palette.textMuted }]}>历史最低</Text>
-            <Text style={[styles.statValue, { color: palette.text }]}>
-              {formatIndicatorValue(stats.min, selectedCode)}
-            </Text>
-            <Text style={[styles.statUnit, { color: palette.textSecondary }]}>
-              {stats.latest.unit}
-            </Text>
-          </View>
-          <View style={[styles.statCard, { backgroundColor: palette.card, borderColor: palette.border }]}>
-            <Text style={[styles.statLabel, { color: palette.textMuted }]}>较上次变化</Text>
-            <Text
-              style={[
-                styles.statValue,
-                {
-                  color:
-                    stats.diff === null
-                      ? palette.textMuted
-                      : stats.diff > 0
-                        ? palette.high
-                        : stats.diff < 0
-                          ? palette.primary
-                          : palette.text,
-                },
-              ]}>
-              {stats.diff === null
-                ? '--'
-                : `${stats.diff > 0 ? '+' : ''}${formatIndicatorValue(stats.diff, selectedCode)}`}
-            </Text>
-            <Text style={[styles.statUnit, { color: palette.textSecondary }]}>
-              {stats.diff === null ? '仅1条记录' : stats.latest.unit}
-            </Text>
-          </View>
-        </View>
-      )}
-
-      {/* Clinical Note */}
-      <View style={[styles.infoCard, { backgroundColor: palette.card, borderColor: palette.border }]}>
-        <View style={styles.infoHeader}>
-          <Ionicons name="information-circle-outline" size={18} color={palette.primary} />
-          <Text style={[styles.infoTitle, { color: palette.text }]}>
-            指标说明：{indicatorDef.nameCn} ({indicatorDef.code})
+      {viewMode === 'core_four' ? (
+        <View style={{ gap: 10 }}>
+          <Text style={{ fontSize: 12, color: palette.textSecondary }}>
+            纵向同屏对照白细胞、中性粒绝对值、血红蛋白与血小板走势，点击任一卡片可切入详图：
           </Text>
-        </View>
-        <Text style={[styles.infoBody, { color: palette.textSecondary }]}>
-          {indicatorDef.description}
-        </Text>
-      </View>
-
-      {/* Historical List */}
-      {points.length > 0 && (
-        <View style={[styles.historyCard, { backgroundColor: palette.card, borderColor: palette.border }]}>
-          <Text style={[styles.historyTitle, { color: palette.text }]}>历史检测记录</Text>
-          {[...points].reverse().map((pt, idx) => {
-            const relation = findNearestEventForDate(pt.reportDate, events);
+          {CORE_CBC_FOUR_CODES.map((code) => {
+            const def = getIndicatorDef(code, customIndicators);
             return (
-              <Pressable
-                key={`${pt.reportId}_${idx}`}
-                onPress={() => router.push(`/report/${pt.reportId}`)}
-                style={[
-                  styles.historyRow,
-                  idx > 0 && { borderTopWidth: 1, borderTopColor: palette.border },
-                ]}>
-                <View style={{ flex: 1 }}>
-                  <Text style={[styles.historyDate, { color: palette.text }]}>{pt.reportDate}</Text>
-                  <Text style={[styles.historyHosp, { color: palette.textMuted }]}>
-                    {pt.hospitalName}
-                  </Text>
-                  {relation ? (
-                    <Text style={styles.historyRel}>{relation.label}</Text>
-                  ) : null}
-                </View>
-                <Text style={[styles.historyVal, { color: palette.text }]}>
-                  {formatIndicatorValue(pt.value, selectedCode)} {pt.unit}
-                </Text>
-                <FlagBadge flag={pt.flag} compact />
-              </Pressable>
+              <BloodTrendChart
+                key={code}
+                indicatorCode={code}
+                indicatorName={def?.nameCn ?? code}
+                points={coreFourPointsMap[code] ?? []}
+                milestones={showMilestones ? milestones : []}
+                events={events}
+                alertRule={ruleMap.get(code)}
+                compact
+                onPressCompact={() => {
+                  setSelectedCategory('blood_routine');
+                  setSelectedCode(code);
+                  setViewMode('single');
+                }}
+              />
             );
           })}
         </View>
+      ) : (
+        <>
+          {/* Report Category Switch */}
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.chipsScroll}>
+            {TREND_CATEGORY_TABS.map((cat) => {
+              const active = selectedCategory === cat.key;
+              return (
+                <Pressable
+                  key={cat.key}
+                  onPress={() => handleSelectCategory(cat.key)}
+                  style={[
+                    styles.chip,
+                    {
+                      backgroundColor: active ? palette.primarySurface : palette.cardAlt,
+                      borderColor: active ? palette.primary : palette.border,
+                      paddingVertical: 6,
+                    },
+                  ]}>
+                  <Text
+                    style={{
+                      fontSize: 12,
+                      fontWeight: '800',
+                      color: active ? palette.primaryDark : palette.textSecondary,
+                    }}>
+                    {cat.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+
+          {/* Horizontal Indicator Chips */}
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.chipsScroll}>
+            {codesForCategory.length === 0 ? (
+              <View style={[styles.chip, { backgroundColor: palette.cardAlt, borderColor: palette.border }]}>
+                <Text style={{ fontSize: 12, color: palette.textMuted }}>
+                  当前分类暂无记录，可在导入报告时选择对应指标
+                </Text>
+              </View>
+            ) : (
+              codesForCategory.map((code) => {
+                const def = getIndicatorDef(code, customIndicators);
+                const active = code === selectedCode;
+                return (
+                  <Pressable
+                    key={code}
+                    onPress={() => setSelectedCode(code)}
+                    style={[
+                      styles.chip,
+                      {
+                        backgroundColor: active ? palette.primary : palette.card,
+                        borderColor: active ? palette.primary : palette.border,
+                      },
+                    ]}>
+                    <Text
+                      style={{
+                        fontSize: 13,
+                        fontWeight: '700',
+                        color: active ? '#FFFFFF' : palette.text,
+                      }}>
+                      {def?.nameCn ?? code}
+                    </Text>
+                    <Text
+                      style={{
+                        fontSize: 11,
+                        color: active ? 'rgba(255,255,255,0.85)' : palette.textMuted,
+                      }}>
+                      {code.replace(/_/g, ' ')}
+                    </Text>
+                  </Pressable>
+                );
+              })
+            )}
+          </ScrollView>
+
+          {/* Main Chart */}
+          <BloodTrendChart
+            indicatorCode={selectedCode}
+            indicatorName={indicatorDef.nameCn}
+            points={points}
+            milestones={showMilestones ? milestones : []}
+            events={events}
+            alertRule={ruleMap.get(selectedCode)}
+          />
+
+          {/* Summary Stats */}
+          {stats && (
+            <View style={styles.statsGrid}>
+              <View style={[styles.statCard, { backgroundColor: palette.card, borderColor: palette.border }]}>
+                <Text style={[styles.statLabel, { color: palette.textMuted }]}>最新数值</Text>
+                <Text style={[styles.statValue, { color: palette.text }]}>
+                  {formatIndicatorValue(stats.latest.value, selectedCode)}
+                </Text>
+                <Text style={[styles.statUnit, { color: palette.textSecondary }]}>
+                  {stats.latest.unit}
+                </Text>
+              </View>
+              <View style={[styles.statCard, { backgroundColor: palette.card, borderColor: palette.border }]}>
+                <Text style={[styles.statLabel, { color: palette.textMuted }]}>历史最高</Text>
+                <Text style={[styles.statValue, { color: palette.text }]}>
+                  {formatIndicatorValue(stats.max, selectedCode)}
+                </Text>
+                <Text style={[styles.statUnit, { color: palette.textSecondary }]}>
+                  {stats.latest.unit}
+                </Text>
+              </View>
+              <View style={[styles.statCard, { backgroundColor: palette.card, borderColor: palette.border }]}>
+                <Text style={[styles.statLabel, { color: palette.textMuted }]}>历史最低</Text>
+                <Text style={[styles.statValue, { color: palette.text }]}>
+                  {formatIndicatorValue(stats.min, selectedCode)}
+                </Text>
+                <Text style={[styles.statUnit, { color: palette.textSecondary }]}>
+                  {stats.latest.unit}
+                </Text>
+              </View>
+              <View style={[styles.statCard, { backgroundColor: palette.card, borderColor: palette.border }]}>
+                <Text style={[styles.statLabel, { color: palette.textMuted }]}>较上次变化</Text>
+                <Text
+                  style={[
+                    styles.statValue,
+                    {
+                      color:
+                        stats.diff === null
+                          ? palette.textMuted
+                          : stats.diff > 0
+                            ? palette.high
+                            : stats.diff < 0
+                              ? palette.primary
+                              : palette.text,
+                    },
+                  ]}>
+                  {stats.diff === null
+                    ? '--'
+                    : `${stats.diff > 0 ? '+' : ''}${formatIndicatorValue(stats.diff, selectedCode)}`}
+                </Text>
+                <Text style={[styles.statUnit, { color: palette.textSecondary }]}>
+                  {stats.diff === null ? '仅1条记录' : stats.latest.unit}
+                </Text>
+              </View>
+            </View>
+          )}
+
+          {/* Clinical Note */}
+          <View style={[styles.infoCard, { backgroundColor: palette.card, borderColor: palette.border }]}>
+            <View style={styles.infoHeader}>
+              <Ionicons name="information-circle-outline" size={18} color={palette.primary} />
+              <Text style={[styles.infoTitle, { color: palette.text }]}>
+                临床随访提示：{indicatorDef.nameCn} ({indicatorDef.code})
+              </Text>
+            </View>
+            <Text style={[styles.infoBody, { color: palette.textSecondary }]}>
+              {indicatorDef.description}
+            </Text>
+          </View>
+
+          {/* Historical List */}
+          {points.length > 0 && (
+            <View style={[styles.historyCard, { backgroundColor: palette.card, borderColor: palette.border }]}>
+              <Text style={[styles.historyTitle, { color: palette.text }]}>历史检测记录</Text>
+              {[...points].reverse().map((pt, idx) => {
+                const relation = findNearestEventForDate(pt.reportDate, events);
+                const ptEval = evaluateIndicatorAlert(
+                  pt.value,
+                  pt.refLow,
+                  pt.refHigh,
+                  ruleMap.get(selectedCode)
+                );
+                return (
+                  <Pressable
+                    key={`${pt.reportId}_${idx}`}
+                    onPress={() => router.push(`/report/${pt.reportId}`)}
+                    style={[
+                      styles.historyRow,
+                      idx > 0 && { borderTopWidth: 1, borderTopColor: palette.border },
+                    ]}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={[styles.historyDate, { color: palette.text }]}>
+                        {pt.reportDate}
+                      </Text>
+                      <Text style={[styles.historyHosp, { color: palette.textMuted }]}>
+                        {pt.hospitalName}
+                      </Text>
+                      {relation ? <Text style={styles.historyRel}>{relation.label}</Text> : null}
+                    </View>
+                    <Text
+                      style={[
+                        styles.historyVal,
+                        { color: ptEval.isCritical ? '#DC2626' : palette.text },
+                      ]}>
+                      {formatIndicatorValue(pt.value, selectedCode)} {pt.unit}
+                    </Text>
+                    <FlagBadge
+                      flag={pt.flag}
+                      critical={ptEval.isCritical}
+                      criticalDirection={ptEval.criticalReason}
+                      compact
+                    />
+                  </Pressable>
+                );
+              })}
+            </View>
+          )}
+        </>
       )}
     </ScrollView>
   );
@@ -409,7 +578,34 @@ export default function TrendsScreen() {
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
-  content: { padding: 16, gap: 14, paddingBottom: 32 },
+  content: { padding: 16, gap: 12, paddingBottom: 32 },
+  modeHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  segmentWrap: {
+    flex: 1,
+    flexDirection: 'row',
+    borderRadius: 11,
+    padding: 3,
+    gap: 4,
+  },
+  segmentBtn: {
+    flex: 1,
+    paddingVertical: 7,
+    borderRadius: 8,
+    alignItems: 'center',
+  },
+  careShortcutBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 11,
+    paddingVertical: 9,
+    borderRadius: 11,
+    borderWidth: 1,
+  },
   chipsScroll: { gap: 8, paddingVertical: 2 },
   chip: {
     paddingHorizontal: 14,
@@ -417,6 +613,19 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     borderWidth: 1,
     gap: 2,
+  },
+  milestoneToggleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  milestoneToggleChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: 999,
+    borderWidth: 1,
   },
   statsGrid: {
     flexDirection: 'row',
@@ -448,25 +657,15 @@ const styles = StyleSheet.create({
     padding: 14,
     gap: 4,
   },
-  historyTitle: { fontSize: 15, fontWeight: '700', marginBottom: 6 },
+  historyTitle: { fontSize: 15, fontWeight: '700', marginBottom: 4 },
   historyRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
     paddingVertical: 10,
+    gap: 8,
   },
-  historyDate: { fontSize: 13, fontWeight: '700' },
-  historyHosp: { fontSize: 12, marginTop: 2 },
+  historyDate: { fontSize: 14, fontWeight: '700' },
+  historyHosp: { fontSize: 12, marginTop: 1 },
   historyRel: { fontSize: 11, fontWeight: '600', color: '#7C3AED', marginTop: 2 },
-  historyVal: { fontSize: 14, fontWeight: '700' },
-  milestoneToggleRow: { flexDirection: 'row' },
-  milestoneToggleChip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 999,
-    borderWidth: 1,
-  },
+  historyVal: { fontSize: 15, fontWeight: '800' },
 });

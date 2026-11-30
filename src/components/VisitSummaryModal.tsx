@@ -15,7 +15,7 @@ import {
 
 import { useAppPalette } from '@/constants/palette';
 import { buildVisitSummaryText } from '@/services/visitSummary';
-import type { HealthEvent, MedicationPlan, ReportWithValues } from '@/types/domain';
+import type { DailyHealthLog, HealthEvent, MedicationPlan, ReportWithValues } from '@/types/domain';
 
 interface VisitSummaryModalProps {
   visible: boolean;
@@ -23,6 +23,7 @@ interface VisitSummaryModalProps {
   reports: ReportWithValues[];
   medications: MedicationPlan[];
   events: HealthEvent[];
+  healthLogs?: DailyHealthLog[];
 }
 
 export function VisitSummaryModal({
@@ -31,6 +32,7 @@ export function VisitSummaryModal({
   reports,
   medications,
   events,
+  healthLogs = [],
 }: VisitSummaryModalProps) {
   const palette = useAppPalette();
   const [summaryText, setSummaryText] = useState('');
@@ -38,10 +40,10 @@ export function VisitSummaryModal({
 
   useEffect(() => {
     if (visible) {
-      setSummaryText(buildVisitSummaryText({ reports, medications, events }));
+      setSummaryText(buildVisitSummaryText({ reports, medications, events, healthLogs }));
       setCopied(false);
     }
-  }, [visible, reports, medications, events]);
+  }, [visible, reports, medications, events, healthLogs]);
 
   const handleCopy = async () => {
     await Clipboard.setStringAsync(summaryText);
@@ -65,9 +67,9 @@ export function VisitSummaryModal({
         <View style={[styles.card, { backgroundColor: palette.card }]}>
           <View style={styles.header}>
             <View style={{ flex: 1 }}>
-              <Text style={[styles.title, { color: palette.text }]}>一键复诊摘要</Text>
+              <Text style={[styles.title, { color: palette.text }]}>一键血液科复诊摘要</Text>
               <Text style={[styles.sub, { color: palette.textSecondary }]}>
-                已汇总近 3 次血常规变化、在服药物与重要事件天数，可编辑后直接发送给医生
+                已自动汇总各分类近期检验、输血/升白处置、体征排异观察与在服药物调量记录，可编辑后直接发给主管医生
               </Text>
             </View>
             <Pressable

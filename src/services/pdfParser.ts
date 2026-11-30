@@ -2,9 +2,10 @@ import {
   CBC_INDICATORS,
   computeFlag,
   getIndicatorDef,
+  isProcalcitoninContext,
   matchIndicatorByName,
 } from '@/constants/cbcIndicators';
-import { formatDateStr } from '@/db/database';
+import { formatDateStr } from '@/db/shared';
 import {
   type EmbeddedImageAsset,
   type PdfInspectionResult,
@@ -93,15 +94,15 @@ function stripLeadingRowNumber(line: string): string {
 }
 
 function splitLabelAndRemainder(cleanLine: string): { labelPart: string; remainder: string } {
-  // Match label up to first result token (number or placeholder like ----- / ——)
+  // Match label up to first result token (number, <limit,阴性, or placeholder like ----- / ——)
   const m = cleanLine.match(
-    /^(.+?)\s+((?:(?:-{2,}|—{2,}|未检出|未测|N\/A)(?=\s|$)|\d+(?:\.\d+)?\b).*)$/i
+    /^(.+?)\s+((?:(?:-{2,}|—{2,}|未测|N\/A)(?=\s|$)|(?:[<＜≤]|阴性\s*[(（]?[<＜]?)?\d+(?:\.\d+)?(?:e[+-]?\d+)?\b).*)$/i
   );
   if (m) {
     return { labelPart: m[1].trim(), remainder: m[2].trim() };
   }
   // Fallback: label ends before trailing spaces + unit/number
-  const labelOnly = cleanLine.replace(/\s+\d+(?:\.\d+)?.*$/, '').trim();
+  const labelOnly = cleanLine.replace(/\s+[<＜≤]?\d+(?:\.\d+)?.*$/, '').trim();
   const remainder = cleanLine.slice(labelOnly.length).trim();
   return { labelPart: labelOnly || cleanLine, remainder };
 }
@@ -126,26 +127,35 @@ export function parseCbcTextToValues(rawText: string): {
 
     const cleanLine = stripLeadingRowNumber(line);
     const { labelPart, remainder } = splitLabelAndRemainder(cleanLine);
-    const def = matchIndicatorByName(labelPart);
-    if (!def || matchedByCode.has(def.code)) continue;
 
     // Determine effective value/range window (handle wrapped next line when current line has only the label)
     let valueSource = remainder;
     let rangeSource = cleanLine;
     if (!valueSource && idx + 1 < lines.length) {
       const nextClean = stripLeadingRowNumber(lines[idx + 1]);
-      if (!matchIndicatorByName(splitLabelAndRemainder(nextClean).labelPart)) {
+      if (!matchIndicatorByName(splitLabelAndRemainder(nextClean).labelPart, undefined, nextClean)) {
         valueSource = nextClean;
         rangeSource = `${cleanLine} ${nextClean}`;
       }
     }
 
-    if (!valueSource || /^(?:-{2,}|—{2,}|未检出|未测|N\/A|\/)(?:\s|$)/i.test(valueSource)) {
+    const def = matchIndicatorByName(labelPart, undefined, rangeSource);
+    if (!def || matchedByCode.has(def.code)) continue;
+
+    if (!valueSource || /^(?:-{2,}|—{2,}|未测|N\/A|\/)(?:\s|$)/i.test(valueSource)) {
       continue;
     }
 
-    // Extract reference range like 3.50-9.50, 3.5–9.5 or 3.5~9.5
-    const rangeMatch = rangeSource.match(/(\d+(?:\.\d+)?)\s*[-~～\u2013]\s*(\d+(?:\.\d+)?)/);
+    // Handle qualitative negative / below-detection-limit viral or MRD results like "未检出", "阴性", "<500", "<0.01"
+    const belowLimitMatch = valueSource.match(
+      /^(?:阴性\s*[(（]?\s*)?[<＜](\d+(?:\.\d+)?(?:e[+-]?\d+)?)/i
+    );
+    const isQualitativeUndetected = /^(?:未检出|阴性)(?:\s|$)/i.test(valueSource);
+
+    // Extract reference range like 3.50-9.50, 3.5–9.5 or 3.5~9.5, or upper-bound "<500" / "≤0.05"
+    const rangeMatch = rangeSource.match(
+      /(\d+(?:\.\d+)?(?:e[+-]?\d+)?)\s*[-~～\u2013]\s*(\d+(?:\.\d+)?(?:e[+-]?\d+)?)/i
+    );
     let refLow = def.refLow;
     let refHigh = def.refHigh;
     let textWithoutRange = valueSource;
@@ -157,6 +167,36 @@ export function parseCbcTextToValues(rawText: string): {
         refHigh = high;
       }
       textWithoutRange = valueSource.replace(rangeMatch[0], ' ');
+    } else {
+      const trailingUpperBound = valueSource
+        .slice(belowLimitMatch ? belowLimitMatch[0].length : 0)
+        .match(/[<＜≤]\s*(\d+(?:\.\d+)?(?:e[+-]?\d+)?)/i);
+      if (trailingUpperBound) {
+        const parsedHigh = parseFloat(trailingUpperBound[1]);
+        if (!Number.isNaN(parsedHigh) && parsedHigh >= 0) {
+          refLow = 0;
+          refHigh = parsedHigh;
+        }
+        textWithoutRange = valueSource.replace(trailingUpperBound[0], ' ');
+      } else if (belowLimitMatch && def.refLow === 0) {
+        const limitNum = parseFloat(belowLimitMatch[1]);
+        if (!Number.isNaN(limitNum) && limitNum > 0) {
+          refHigh = limitNum;
+        }
+      }
+    }
+
+    if ((belowLimitMatch || isQualitativeUndetected) && def.refLow === 0) {
+      matchedByCode.set(def.code, {
+        indicatorCode: def.code,
+        indicatorName: def.nameCn,
+        value: 0,
+        unit: def.unit,
+        refLow,
+        refHigh,
+        flag: computeFlag(0, refLow, refHigh),
+      });
+      continue;
     }
 
     // Remove power-of-ten unit tokens like 10^9/L, 10⁹/L or superscript-split "10 9 /L" before parsing numeric value
@@ -164,9 +204,9 @@ export function parseCbcTextToValues(rawText: string): {
       .replace(/10\s*\^\s*\d+\s*\/\s*[A-Za-z]+/gi, ' ')
       .replace(/10\s*[⁰¹²³⁴⁵⁶⁷⁸⁹]+\s*\/\s*[A-Za-z]+/gi, ' ')
       .replace(/10\s+(?:9|12)\s*\/\s*L\b/gi, ' ')
-      .replace(/×\s*10(?:\^\d+|[⁰¹²³⁴⁵⁶⁷⁸⁹]+)/gi, ' ');
+      .replace(/×\s*10(?:\^\d+|[⁰¹²³⁴⁵⁶⁷⁸⁹]+)\s*\/\s*[A-Za-z]+/gi, ' ');
 
-    const numMatches = sanitized.match(/\d+(?:\.\d+)?/g);
+    const numMatches = sanitized.match(/\d+(?:\.\d+)?(?:e[+-]?\d+)?/gi);
     if (!numMatches || numMatches.length === 0) continue;
 
     const value = parseFloat(numMatches[0]);
@@ -196,18 +236,18 @@ const AI_JSON_SCHEMA_INSTRUCTION = `严格返回纯 JSON（不要输出 Markdown
   "hospitalName": "医院名称，若无则填空字符串",
   "indicators": [
     {
-      "code": "标准英文缩写代码，如 WBC, NEUT_PCT, LYMPH_PCT, MONO_PCT, EOS_PCT, BASO_PCT, NEUT_ABS, LYMPH_ABS, MONO_ABS, EOS_ABS, BASO_ABS, RBC, HGB, HCT, MCV, MCH, MCHC, RDW_CV, RDW_SD, RET_PCT, RET_ABS, FERR, PLT, MPV, PDW, PCT, P_LCR, CRP, HS_CRP, ESR, SAA, ALT, AST, TBIL, ALB, LDH, CREA, UREA, UA, PT, INR, APTT, FIB, D_DIMER，其它项目请保留化验单上的英文缩写",
+      "code": "标准英文缩写代码，如 WBC, NEUT_PCT, LYMPH_PCT, MONO_PCT, EOS_PCT, BASO_PCT, NEUT_ABS, LYMPH_ABS, MONO_ABS, EOS_ABS, BASO_ABS, RBC, HGB, HCT, MCV, MCH, MCHC, RDW_CV, RDW_SD, RET_PCT, RET_ABS, FERR, PLT, MPV, PDW, PCT(血小板压积%), P_LCR, CRP, HS_CRP, ESR, SAA, ALT, AST, GGT, ALP, TBIL, DBIL, IBIL, TP, ALB, PA, LDH, CREA, UREA, UA, K, NA, CL, MG, CA, PHOS, CSA_C0, CSA_C2, FK506_C0, SIRO_C0, VORI_C0, POSA_C0, PROCAL(降钙素原ng/mL), IL6, CMV_DNA, EBV_DNA, BKV_DNA, G_TEST, GM_TEST, BM_BLAST_PCT, PB_BLAST_PCT, MRD_FLOW, WT1_PCT, BCR_ABL_PCT, CHIMERISM_TOTAL, CHIMERISM_T, PT, INR, APTT, FIB, D_DIMER，其它项目请保留化验单上的英文缩写",
       "name": "中文指标名称",
-      "value": 数值(number),
+      "value": 数值(number，若为<500或阴性未检出填0),
       "unit": "单位",
       "refLow": 参考下限(number或null),
       "refHigh": 参考上限(number或null)
     }
   ]
 }
-注意：只提取化验单上真实存在且带有明确数值的指标（如遇到 ----- 或未测项请跳过），不要臆造数据。`;
+注意：只提取化验单上真实存在的结果（如遇到 ----- 或未测项请跳过；注意区分血小板压积 PCT(%) 与降钙素原 PROCAL(ng/mL)），不要臆造数据。`;
 
-const AI_SYSTEM_PROMPT = `你是专业的医院血液及伴随生化/凝血检验报告结构化提取助手。
+const AI_SYSTEM_PROMPT = `你是专业的血液内科（含血常规、肝肾电解质、免疫抑制剂血药浓度、CMV/EBV病原学、骨髓形态/流式MRD/基因/嵌合率、凝血）检验报告结构化提取助手。
 请从用户提供的化验单文本或图片中提取检验信息，${AI_JSON_SCHEMA_INSTRUCTION}`;
 
 interface RawAIResponse {
@@ -274,12 +314,24 @@ function normalizeAiJsonOutput(rawContent: string): {
   const dedup = new Map<string, ReportValueInput>();
 
   for (const item of parsed.indicators ?? []) {
-    const numVal = typeof item.value === 'number' ? item.value : parseFloat(String(item.value ?? ''));
+    const rawValStr = String(item.value ?? '').trim();
+    const isBelowLimit = /^[<＜]|^(?:阴性|未检出)/i.test(rawValStr);
+    const numVal =
+      typeof item.value === 'number'
+        ? item.value
+        : isBelowLimit
+          ? 0
+          : parseFloat(rawValStr);
     if (Number.isNaN(numVal)) continue;
 
+    const normalizedCodeHint =
+      item.code?.toUpperCase() === 'PCT' && isProcalcitoninContext(item.name ?? '', item.unit)
+        ? 'PROCAL'
+        : item.code;
+
     const def =
-      (item.code ? getIndicatorDef(item.code) : undefined) ??
-      (item.name ? matchIndicatorByName(item.name) : undefined);
+      (normalizedCodeHint ? getIndicatorDef(normalizedCodeHint) : undefined) ??
+      (item.name ? matchIndicatorByName(item.name, undefined, item.unit) : undefined);
 
     const code = def?.code ?? (item.code?.toUpperCase() || item.name || 'UNKNOWN');
     if (dedup.has(code)) continue;

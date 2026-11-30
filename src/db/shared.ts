@@ -7,13 +7,18 @@ import type {
   AISettings,
   BackupPayload,
   CustomIndicatorDef,
+  DailyHealthLog,
   HealthEvent,
   IndicatorAlertRule,
   IndicatorCategory,
+  MedicalInterventionType,
+  MedicationDoseChange,
   MedicationDoseStatus,
   MedicationLog,
+  MedicationMealTag,
   MedicationPlan,
   MemberProfile,
+  RashSeverity,
   RecheckCategory,
   RecheckPlan,
   RecheckReminderConfig,
@@ -25,28 +30,45 @@ import type {
 } from '@/types/domain';
 
 export const ALERT_RULE_PRESETS_BY_TYPE: Record<
-  'blood_routine' | 'biochemistry' | 'coagulation',
+  Exclude<ReportType, 'other'>,
   IndicatorAlertRule[]
 > = {
   blood_routine: [
-    { code: 'WBC', minCritical: 2.0, maxCritical: 20.0, enabled: true },
-    { code: 'NEUT_ABS', minCritical: 1.0, maxCritical: null, enabled: true },
-    { code: 'HGB', minCritical: 80, maxCritical: null, enabled: true },
-    { code: 'PLT', minCritical: 50, maxCritical: 600, enabled: true },
+    { code: 'WBC', minCritical: 1.0, maxCritical: 30.0, enabled: true },
+    { code: 'NEUT_ABS', minCritical: 0.5, maxCritical: null, enabled: true },
+    { code: 'HGB', minCritical: 60, maxCritical: null, enabled: true },
+    { code: 'PLT', minCritical: 20, maxCritical: 600, enabled: true },
     { code: 'CRP', minCritical: null, maxCritical: 50, enabled: true },
   ],
   biochemistry: [
     { code: 'ALT', minCritical: null, maxCritical: 120, enabled: true },
-    { code: 'AST', minCritical: null, maxCritical: 105, enabled: true },
-    { code: 'TBIL', minCritical: null, maxCritical: 51, enabled: true },
+    { code: 'TBIL', minCritical: null, maxCritical: 34.2, enabled: true },
+    { code: 'DBIL', minCritical: null, maxCritical: 17.1, enabled: true },
     { code: 'ALB', minCritical: 28, maxCritical: null, enabled: true },
-    { code: 'CREA', minCritical: null, maxCritical: 177, enabled: true },
+    { code: 'CREA', minCritical: null, maxCritical: 133, enabled: true },
+    { code: 'K', minCritical: 3.0, maxCritical: 5.5, enabled: true },
+    { code: 'MG', minCritical: 0.6, maxCritical: null, enabled: true },
+  ],
+  drug_level: [
+    { code: 'CSA_C0', minCritical: 80, maxCritical: 350, enabled: true },
+    { code: 'FK506_C0', minCritical: 4.0, maxCritical: 18.0, enabled: true },
+    { code: 'VORI_C0', minCritical: 1.0, maxCritical: 5.5, enabled: true },
+  ],
+  infection: [
+    { code: 'PROCAL', minCritical: null, maxCritical: 0.5, enabled: true },
+    { code: 'CMV_DNA', minCritical: null, maxCritical: 500, enabled: true },
+    { code: 'EBV_DNA', minCritical: null, maxCritical: 500, enabled: true },
+  ],
+  bone_marrow: [
+    { code: 'BM_BLAST_PCT', minCritical: null, maxCritical: 5.0, enabled: true },
+    { code: 'MRD_FLOW', minCritical: null, maxCritical: 0.01, enabled: true },
+    { code: 'CHIMERISM_TOTAL', minCritical: 95.0, maxCritical: null, enabled: true },
   ],
   coagulation: [
     { code: 'PT', minCritical: null, maxCritical: 18, enabled: true },
     { code: 'INR', minCritical: null, maxCritical: 2.5, enabled: true },
     { code: 'APTT', minCritical: null, maxCritical: 50, enabled: true },
-    { code: 'FIB', minCritical: 1.5, maxCritical: null, enabled: true },
+    { code: 'FIB', minCritical: 1.2, maxCritical: null, enabled: true },
     { code: 'D_DIMER', minCritical: null, maxCritical: 2.0, enabled: true },
   ],
 };
@@ -115,6 +137,10 @@ const VALID_CUSTOM_CATEGORIES = new Set<IndicatorCategory>([
   'plt',
   'inflammation',
   'biochem',
+  'electrolyte',
+  'drug_level',
+  'infection',
+  'bone_marrow',
   'coagulation',
   'custom',
 ]);
@@ -164,10 +190,10 @@ export const DEFAULT_AI_SETTINGS: AISettings = {
 };
 
 export const DEFAULT_INDICATOR_ALERT_RULES: IndicatorAlertRule[] = [
-  { code: 'WBC', minCritical: 2.0, maxCritical: 20.0, enabled: false },
-  { code: 'NEUT_ABS', minCritical: 1.0, maxCritical: null, enabled: false },
-  { code: 'HGB', minCritical: 80, maxCritical: null, enabled: false },
-  { code: 'PLT', minCritical: 50, maxCritical: 600, enabled: false },
+  { code: 'WBC', minCritical: 1.0, maxCritical: 30.0, enabled: true },
+  { code: 'NEUT_ABS', minCritical: 0.5, maxCritical: null, enabled: true },
+  { code: 'HGB', minCritical: 60, maxCritical: null, enabled: true },
+  { code: 'PLT', minCritical: 20, maxCritical: 600, enabled: true },
   { code: 'CRP', minCritical: null, maxCritical: 50, enabled: false },
 ];
 
@@ -435,6 +461,61 @@ export function completeRecheckPlanCycle(
 
 export const WEEKDAY_SHORT_LABELS = ['日', '一', '二', '三', '四', '五', '六'];
 
+export const MEDICATION_MEAL_TAG_LABELS: Record<MedicationMealTag, string> = {
+  none: '不限餐食',
+  fasting: '空腹服用',
+  before_meal: '餐前30分钟',
+  with_meal: '随餐/脂餐同服',
+  after_meal: '餐后服用',
+  bedtime: '睡前服用',
+  strict_q12h: '严格q12h准点',
+};
+
+export const MEDICAL_INTERVENTION_LABELS: Record<MedicalInterventionType, string> = {
+  rbc_transfusion: '输红细胞',
+  plt_transfusion: '输单采血小板',
+  gcsf: '打升白针(G-CSF)',
+  tpo: '升板针/促血小板药',
+  bone_marrow_puncture: '骨穿/腰穿鞘注',
+};
+
+export const RASH_SEVERITY_LABELS: Record<RashSeverity, string> = {
+  none: '无皮疹',
+  mild: '轻度皮疹(<25%)',
+  moderate: '中度皮疹(25%-50%)',
+  severe: '重度皮疹(>50%/水疱)',
+};
+
+export function getMedicationCyclePhase(
+  plan: MedicationPlan,
+  dateStr: string
+): { isTaking: boolean; phaseDay: number; phaseTotal: number; label: string } | null {
+  if (plan.scheduleType !== 'cycle_days') return null;
+  const dateUtc = parseValidDateUtc(dateStr);
+  const startUtc = parseValidDateUtc(plan.startDate);
+  if (dateUtc === null || startUtc === null || dateUtc < startUtc) return null;
+  const takeDays = Math.max(1, Math.round(plan.cycleTakeDays ?? 14));
+  const restDays = Math.max(1, Math.round(plan.cycleRestDays ?? 14));
+  const period = takeDays + restDays;
+  const diffDays = Math.round((dateUtc - startUtc) / 86400000);
+  const pos = diffDays % period;
+  if (pos < takeDays) {
+    return {
+      isTaking: true,
+      phaseDay: pos + 1,
+      phaseTotal: takeDays,
+      label: `服药期 第${pos + 1}/${takeDays}天`,
+    };
+  }
+  const restDay = pos - takeDays + 1;
+  return {
+    isTaking: false,
+    phaseDay: restDay,
+    phaseTotal: restDays,
+    label: `休药期 第${restDay}/${restDays}天`,
+  };
+}
+
 export function isMedicationScheduledOnDate(
   plan: MedicationPlan,
   dateStr: string
@@ -469,6 +550,11 @@ export function isMedicationScheduledOnDate(
     return days.includes(weekday);
   }
 
+  if (scheduleType === 'cycle_days') {
+    const phase = getMedicationCyclePhase(plan, dateStr);
+    return Boolean(phase?.isTaking);
+  }
+
   return true;
 }
 
@@ -485,7 +571,44 @@ export function formatMedicationScheduleSummary(plan: MedicationPlan): string {
     if (days.length === 0) return '按周服药';
     return `每周 ${days.map((d) => WEEKDAY_SHORT_LABELS[d]).join('、')}`;
   }
+  if (scheduleType === 'cycle_days') {
+    const takeDays = Math.max(1, Math.round(plan.cycleTakeDays ?? 14));
+    const restDays = Math.max(1, Math.round(plan.cycleRestDays ?? 14));
+    return `服 ${takeDays} 天 · 停 ${restDays} 天`;
+  }
   return '每日服药';
+}
+
+export function evaluateBloodDrawHoldWarning(params: {
+  medications: MedicationPlan[];
+  recheckPlans: RecheckPlan[];
+  todayLogs: MedicationLog[];
+  todayStr: string;
+}): { shouldWarn: boolean; recheckTitle: string; holdMedNames: string[] } {
+  const dueDrugLevelPlan = params.recheckPlans.find(
+    (p) => p.enabled && p.category === 'drug_level' && p.nextDateStr === params.todayStr
+  );
+  if (!dueDrugLevelPlan) {
+    return { shouldWarn: false, recheckTitle: '', holdMedNames: [] };
+  }
+  const logMap = new Map(
+    params.todayLogs.map((l) => [`${l.planId}_${l.scheduledTime}`, l.status])
+  );
+  const holdMedNames: string[] = [];
+  for (const med of params.medications) {
+    if (!med.holdBeforeBloodDraw || !isMedicationScheduledOnDate(med, params.todayStr)) continue;
+    const hasPendingMorningSlot = med.timesOfDay.some(
+      (t) => t < '12:00' && !logMap.has(`${med.id}_${t}`)
+    );
+    if (hasPendingMorningSlot) {
+      holdMedNames.push(med.name);
+    }
+  }
+  return {
+    shouldWarn: holdMedNames.length > 0,
+    recheckTitle: dueDrugLevelPlan.title,
+    holdMedNames,
+  };
 }
 
 export interface MedicationStockForecast {
@@ -851,12 +974,80 @@ export function resolveSavedReportType(
   if (
     rawType === 'blood_routine' ||
     rawType === 'biochemistry' ||
+    rawType === 'drug_level' ||
+    rawType === 'infection' ||
+    rawType === 'bone_marrow' ||
     rawType === 'coagulation' ||
     rawType === 'other'
   ) {
     return rawType;
   }
   return values.length > 0 ? inferReportTypeFromValues(values) : normalizeReportType(rawType);
+}
+
+export function normalizeDoseHistory(raw: unknown): MedicationDoseChange[] {
+  if (!Array.isArray(raw)) return [];
+  const result: MedicationDoseChange[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Partial<MedicationDoseChange>;
+    if (!obj.dateStr || !obj.nextSummary) continue;
+    result.push({
+      id: typeof obj.id === 'string' && obj.id ? obj.id : createId('dchg'),
+      dateStr: obj.dateStr,
+      previousSummary: typeof obj.previousSummary === 'string' ? obj.previousSummary : '',
+      nextSummary: String(obj.nextSummary),
+      reason: typeof obj.reason === 'string' ? obj.reason.trim() : '',
+    });
+  }
+  return result;
+}
+
+const VALID_INTERVENTIONS = new Set<MedicalInterventionType>([
+  'rbc_transfusion',
+  'plt_transfusion',
+  'gcsf',
+  'tpo',
+  'bone_marrow_puncture',
+]);
+
+const VALID_RASH = new Set<RashSeverity>(['none', 'mild', 'moderate', 'severe']);
+
+export function normalizeHealthLog(
+  input: Omit<DailyHealthLog, 'id' | 'createdAt'> & { id?: string; createdAt?: string }
+): DailyHealthLog {
+  const interventions = Array.isArray(input.interventions)
+    ? Array.from(new Set(input.interventions.filter((i) => VALID_INTERVENTIONS.has(i))))
+    : [];
+  const rashSeverity: RashSeverity =
+    input.rashSeverity && VALID_RASH.has(input.rashSeverity) ? input.rashSeverity : 'none';
+  return {
+    id: input.id?.trim() || createId('hlog'),
+    profileId: normalizeProfileId(input.profileId),
+    dateStr: input.dateStr.trim(),
+    temperature:
+      typeof input.temperature === 'number' && Number.isFinite(input.temperature)
+        ? Math.round(input.temperature * 10) / 10
+        : null,
+    weightKg:
+      typeof input.weightKg === 'number' && Number.isFinite(input.weightKg)
+        ? Math.round(input.weightKg * 10) / 10
+        : null,
+    diarrheaCount:
+      typeof input.diarrheaCount === 'number' &&
+      Number.isFinite(input.diarrheaCount) &&
+      input.diarrheaCount >= 0
+        ? Math.round(input.diarrheaCount)
+        : null,
+    rashSeverity,
+    mucosaPain: Boolean(input.mucosaPain),
+    bleedingSign: Boolean(input.bleedingSign),
+    nauseaVomiting: Boolean(input.nauseaVomiting),
+    interventions,
+    interventionNote: input.interventionNote?.trim() ?? '',
+    note: input.note?.trim() ?? '',
+    createdAt: input.createdAt ?? new Date().toISOString(),
+  };
 }
 
 export function normalizeReportForSave(
@@ -878,6 +1069,10 @@ export function normalizeReportForSave(
     flag: computeFlag(v.value, v.refLow, v.refHigh),
   }));
 
+  const attachments = Array.isArray(input.attachments)
+    ? input.attachments.filter((u): u is string => typeof u === 'string' && u.length > 0)
+    : [];
+
   return {
     id: reportId,
     profileId: normalizeProfileId(input.profileId),
@@ -887,6 +1082,9 @@ export function normalizeReportForSave(
     patientNote: input.patientNote.trim(),
     sourceType: input.sourceType,
     sourceFileName: input.sourceFileName,
+    pinned: Boolean(input.pinned),
+    treatmentStage: input.treatmentStage?.trim() || '',
+    attachments,
     createdAt,
     values: normalizedValues,
   };
@@ -1044,6 +1242,7 @@ export interface StorageDriver {
     input: Omit<ReportRecord, 'id' | 'createdAt'> & { id?: string; createdAt?: string },
     values: ReportValueInput[]
   ): Promise<ReportWithValues>;
+  setReportPinned(id: string, pinned: boolean): Promise<void>;
   deleteReport(id: string): Promise<void>;
   listMedications(profileId?: string): Promise<MedicationPlan[]>;
   saveMedication(
@@ -1075,6 +1274,11 @@ export interface StorageDriver {
     input: Omit<HealthEvent, 'id' | 'createdAt'> & { id?: string; createdAt?: string }
   ): Promise<HealthEvent>;
   deleteEvent(id: string): Promise<void>;
+  listHealthLogs(profileId?: string): Promise<DailyHealthLog[]>;
+  saveHealthLog(
+    input: Omit<DailyHealthLog, 'id' | 'createdAt'> & { id?: string; createdAt?: string }
+  ): Promise<DailyHealthLog>;
+  deleteHealthLog(id: string): Promise<void>;
   replaceAllFromBackup(payload: BackupPayload): Promise<void>;
   clearAllData(): Promise<void>;
 }

@@ -16,6 +16,8 @@ import {
   migrateLegacyRecheckReminder,
   normalizeAlertRules,
   normalizeCustomIndicators,
+  normalizeDoseHistory,
+  normalizeHealthLog,
   normalizeProfileId,
   normalizeProfiles,
   normalizeRecheckPlans,
@@ -24,14 +26,17 @@ import {
   resolveSavedReportType,
   roundStockQty,
 } from '@/db/shared';
+import { cleanupReportAttachments } from '@/services/reportAttachments';
 import type {
   AISettings,
   BackupPayload,
   CustomIndicatorDef,
+  DailyHealthLog,
   HealthEvent,
   IndicatorAlertRule,
   MedicationDoseStatus,
   MedicationLog,
+  MedicationMealTag,
   MedicationPlan,
   MedicationScheduleType,
   MemberProfile,
@@ -152,6 +157,9 @@ async function initDatabase(): Promise<void> {
         patient_note TEXT NOT NULL DEFAULT '',
         source_type TEXT NOT NULL DEFAULT 'manual',
         source_file_name TEXT,
+        pinned INTEGER NOT NULL DEFAULT 0,
+        treatment_stage TEXT NOT NULL DEFAULT '',
+        attachments_json TEXT NOT NULL DEFAULT '[]',
         created_at TEXT NOT NULL
       );
 
@@ -181,6 +189,11 @@ async function initDatabase(): Promise<void> {
         schedule_type TEXT NOT NULL DEFAULT 'daily',
         interval_days INTEGER,
         weekdays_json TEXT NOT NULL DEFAULT '[]',
+        cycle_take_days INTEGER,
+        cycle_rest_days INTEGER,
+        meal_tag TEXT NOT NULL DEFAULT 'none',
+        hold_before_blood_draw INTEGER NOT NULL DEFAULT 0,
+        dose_history_json TEXT NOT NULL DEFAULT '[]',
         reminder_enabled INTEGER NOT NULL DEFAULT 0,
         notification_ids_json TEXT NOT NULL DEFAULT '[]',
         start_date TEXT NOT NULL,
@@ -222,6 +235,25 @@ async function initDatabase(): Promise<void> {
         created_at TEXT NOT NULL
       );
 
+      CREATE TABLE IF NOT EXISTS daily_health_logs (
+        id TEXT PRIMARY KEY NOT NULL,
+        profile_id TEXT NOT NULL DEFAULT 'profile_self',
+        date_str TEXT NOT NULL,
+        temperature REAL,
+        weight_kg REAL,
+        diarrhea_count INTEGER,
+        rash_severity TEXT NOT NULL DEFAULT 'none',
+        mucosa_pain INTEGER NOT NULL DEFAULT 0,
+        bleeding_sign INTEGER NOT NULL DEFAULT 0,
+        nausea_vomiting INTEGER NOT NULL DEFAULT 0,
+        interventions_json TEXT NOT NULL DEFAULT '[]',
+        intervention_note TEXT NOT NULL DEFAULT '',
+        note TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_health_logs_date ON daily_health_logs(date_str);
+
       CREATE TABLE IF NOT EXISTS app_settings (
         key TEXT PRIMARY KEY NOT NULL,
         value TEXT NOT NULL
@@ -238,6 +270,19 @@ async function initDatabase(): Promise<void> {
     if (!repColSet.has('report_type')) {
       await db.execAsync(
         `ALTER TABLE reports ADD COLUMN report_type TEXT NOT NULL DEFAULT 'blood_routine';`
+      );
+    }
+    if (!repColSet.has('pinned')) {
+      await db.execAsync(`ALTER TABLE reports ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;`);
+    }
+    if (!repColSet.has('treatment_stage')) {
+      await db.execAsync(
+        `ALTER TABLE reports ADD COLUMN treatment_stage TEXT NOT NULL DEFAULT '';`
+      );
+    }
+    if (!repColSet.has('attachments_json')) {
+      await db.execAsync(
+        `ALTER TABLE reports ADD COLUMN attachments_json TEXT NOT NULL DEFAULT '[]';`
       );
     }
 
@@ -314,6 +359,27 @@ async function initDatabase(): Promise<void> {
     if (!medColSet.has('dose_per_time_json')) {
       await db.execAsync(
         `ALTER TABLE medications ADD COLUMN dose_per_time_json TEXT NOT NULL DEFAULT '{}';`
+      );
+    }
+    if (!medColSet.has('cycle_take_days')) {
+      await db.execAsync(`ALTER TABLE medications ADD COLUMN cycle_take_days INTEGER;`);
+    }
+    if (!medColSet.has('cycle_rest_days')) {
+      await db.execAsync(`ALTER TABLE medications ADD COLUMN cycle_rest_days INTEGER;`);
+    }
+    if (!medColSet.has('meal_tag')) {
+      await db.execAsync(
+        `ALTER TABLE medications ADD COLUMN meal_tag TEXT NOT NULL DEFAULT 'none';`
+      );
+    }
+    if (!medColSet.has('hold_before_blood_draw')) {
+      await db.execAsync(
+        `ALTER TABLE medications ADD COLUMN hold_before_blood_draw INTEGER NOT NULL DEFAULT 0;`
+      );
+    }
+    if (!medColSet.has('dose_history_json')) {
+      await db.execAsync(
+        `ALTER TABLE medications ADD COLUMN dose_history_json TEXT NOT NULL DEFAULT '[]';`
       );
     }
 
@@ -409,6 +475,17 @@ export const storageDriver: StorageDriver = {
       throw new Error('默认「本人」档案不可删除');
     }
     const db = await getDb();
+    const attachRows = await db.getAllAsync<{ attachments_json: string | null }>(
+      `SELECT attachments_json FROM reports WHERE profile_id = ?`,
+      id
+    );
+    for (const r of attachRows) {
+      try {
+        cleanupReportAttachments(JSON.parse(r.attachments_json ?? '[]'));
+      } catch {
+        // ignore invalid json
+      }
+    }
     await db.withTransactionAsync(async () => {
       await db.runAsync(
         `DELETE FROM medication_logs WHERE plan_id IN (SELECT id FROM medications WHERE profile_id = ?)`,
@@ -417,6 +494,7 @@ export const storageDriver: StorageDriver = {
       await db.runAsync(`DELETE FROM medications WHERE profile_id = ?`, id);
       await db.runAsync(`DELETE FROM reports WHERE profile_id = ?`, id);
       await db.runAsync(`DELETE FROM health_events WHERE profile_id = ?`, id);
+      await db.runAsync(`DELETE FROM daily_health_logs WHERE profile_id = ?`, id);
       await db.runAsync(`DELETE FROM profiles WHERE id = ?`, id);
       const recheckRow = await db.getFirstAsync<{ value: string }>(
         `SELECT value FROM app_settings WHERE key = 'recheck_plans'`
@@ -487,6 +565,9 @@ export const storageDriver: StorageDriver = {
           patient_note: string;
           source_type: ReportRecord['sourceType'];
           source_file_name: string | null;
+          pinned: number | null;
+          treatment_stage: string | null;
+          attachments_json: string | null;
           created_at: string;
         }>(`SELECT * FROM reports WHERE profile_id = ? ORDER BY report_date DESC, created_at DESC`, targetProfile)
       : await db.getAllAsync<{
@@ -498,6 +579,9 @@ export const storageDriver: StorageDriver = {
           patient_note: string;
           source_type: ReportRecord['sourceType'];
           source_file_name: string | null;
+          pinned: number | null;
+          treatment_stage: string | null;
+          attachments_json: string | null;
           created_at: string;
         }>(`SELECT * FROM reports ORDER BY report_date DESC, created_at DESC`);
 
@@ -532,6 +616,15 @@ export const storageDriver: StorageDriver = {
 
     return reportRows.map((row) => {
       const values = valuesByReport.get(row.id) ?? [];
+      let attachments: string[] = [];
+      try {
+        const parsed = JSON.parse(row.attachments_json ?? '[]');
+        if (Array.isArray(parsed)) {
+          attachments = parsed.filter((u): u is string => typeof u === 'string' && u.length > 0);
+        }
+      } catch {
+        attachments = [];
+      }
       return {
         id: row.id,
         profileId: normalizeProfileId(row.profile_id),
@@ -541,6 +634,9 @@ export const storageDriver: StorageDriver = {
         patientNote: row.patient_note,
         sourceType: row.source_type,
         sourceFileName: row.source_file_name,
+        pinned: Boolean(row.pinned),
+        treatmentStage: row.treatment_stage ?? '',
+        attachments,
         createdAt: row.created_at,
         values,
       };
@@ -557,8 +653,8 @@ export const storageDriver: StorageDriver = {
 
     await db.withTransactionAsync(async () => {
       await db.runAsync(
-        `INSERT OR REPLACE INTO reports (id, profile_id, report_type, report_date, hospital_name, patient_note, source_type, source_file_name, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT OR REPLACE INTO reports (id, profile_id, report_type, report_date, hospital_name, patient_note, source_type, source_file_name, pinned, treatment_stage, attachments_json, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         fullReport.id,
         normalizeProfileId(fullReport.profileId),
         resolveSavedReportType(fullReport.reportType, fullReport.values),
@@ -567,6 +663,9 @@ export const storageDriver: StorageDriver = {
         fullReport.patientNote,
         fullReport.sourceType,
         fullReport.sourceFileName,
+        fullReport.pinned ? 1 : 0,
+        fullReport.treatmentStage ?? '',
+        JSON.stringify(fullReport.attachments ?? []),
         fullReport.createdAt
       );
       await db.runAsync(`DELETE FROM report_values WHERE report_id = ?`, fullReport.id);
@@ -590,9 +689,26 @@ export const storageDriver: StorageDriver = {
     return fullReport;
   },
 
+  setReportPinned: async (id: string, pinned: boolean): Promise<void> => {
+    await initDatabase();
+    const db = await getDb();
+    await db.runAsync(`UPDATE reports SET pinned = ? WHERE id = ?`, pinned ? 1 : 0, id);
+  },
+
   deleteReport: async (id: string): Promise<void> => {
     await initDatabase();
     const db = await getDb();
+    const existing = await db.getFirstAsync<{ attachments_json: string | null }>(
+      `SELECT attachments_json FROM reports WHERE id = ?`,
+      id
+    );
+    if (existing?.attachments_json) {
+      try {
+        cleanupReportAttachments(JSON.parse(existing.attachments_json));
+      } catch {
+        // ignore invalid json
+      }
+    }
     await db.runAsync(`DELETE FROM report_values WHERE report_id = ?`, id);
     await db.runAsync(`DELETE FROM reports WHERE id = ?`, id);
   },
@@ -615,6 +731,11 @@ export const storageDriver: StorageDriver = {
       schedule_type: string | null;
       interval_days: number | null;
       weekdays_json: string | null;
+      cycle_take_days: number | null;
+      cycle_rest_days: number | null;
+      meal_tag: string | null;
+      hold_before_blood_draw: number | null;
+      dose_history_json: string | null;
       reminder_enabled: number;
       notification_ids_json: string;
       start_date: string;
@@ -634,7 +755,9 @@ export const storageDriver: StorageDriver = {
 
     return rows.map((row) => {
       const scheduleType: MedicationScheduleType =
-        row.schedule_type === 'interval_days' || row.schedule_type === 'weekdays'
+        row.schedule_type === 'interval_days' ||
+        row.schedule_type === 'weekdays' ||
+        row.schedule_type === 'cycle_days'
           ? row.schedule_type
           : 'daily';
       let weekdays: number[] = [];
@@ -661,6 +784,22 @@ export const storageDriver: StorageDriver = {
       } catch {
         dosePerTime = undefined;
       }
+      let doseHistory = normalizeDoseHistory([]);
+      try {
+        doseHistory = normalizeDoseHistory(JSON.parse(row.dose_history_json ?? '[]'));
+      } catch {
+        doseHistory = [];
+      }
+      const mealTag: MedicationMealTag =
+        row.meal_tag === 'fasting' ||
+        row.meal_tag === 'before_meal' ||
+        row.meal_tag === 'with_meal' ||
+        row.meal_tag === 'after_meal' ||
+        row.meal_tag === 'bedtime' ||
+        row.meal_tag === 'strict_q12h'
+          ? row.meal_tag
+          : 'none';
+
       return {
         id: row.id,
         profileId: normalizeProfileId(row.profile_id),
@@ -672,6 +811,11 @@ export const storageDriver: StorageDriver = {
         scheduleType,
         intervalDays: row.interval_days ?? undefined,
         weekdays,
+        cycleTakeDays: row.cycle_take_days ?? undefined,
+        cycleRestDays: row.cycle_rest_days ?? undefined,
+        mealTag,
+        holdBeforeBloodDraw: Boolean(row.hold_before_blood_draw),
+        doseHistory,
         reminderEnabled: Boolean(row.reminder_enabled),
         notificationIds: JSON.parse(row.notification_ids_json) as string[],
         startDate: row.start_date,
@@ -703,6 +847,14 @@ export const storageDriver: StorageDriver = {
       scheduleType === 'weekdays'
         ? [...(input.weekdays ?? [])].filter((d) => d >= 0 && d <= 6).sort((a, b) => a - b)
         : [];
+    const cycleTakeDays =
+      scheduleType === 'cycle_days'
+        ? Math.max(1, Math.round(input.cycleTakeDays ?? 14))
+        : undefined;
+    const cycleRestDays =
+      scheduleType === 'cycle_days'
+        ? Math.max(1, Math.round(input.cycleRestDays ?? 14))
+        : undefined;
     const dosePerTimeClean: Record<string, number> = {};
     if (input.dosePerTime) {
       for (const t of input.timesOfDay) {
@@ -712,6 +864,7 @@ export const storageDriver: StorageDriver = {
         }
       }
     }
+    const doseHistory = normalizeDoseHistory(input.doseHistory);
     const plan: MedicationPlan = {
       ...input,
       profileId: normalizeProfileId(input.profileId),
@@ -719,6 +872,11 @@ export const storageDriver: StorageDriver = {
       scheduleType,
       intervalDays,
       weekdays,
+      cycleTakeDays,
+      cycleRestDays,
+      mealTag: input.mealTag ?? 'none',
+      holdBeforeBloodDraw: Boolean(input.holdBeforeBloodDraw),
+      doseHistory,
       stockTrackingEnabled: Boolean(input.stockTrackingEnabled),
       stockQuantity:
         typeof input.stockQuantity === 'number' && Number.isFinite(input.stockQuantity)
@@ -744,8 +902,8 @@ export const storageDriver: StorageDriver = {
     };
     const db = await getDb();
     await db.runAsync(
-      `INSERT OR REPLACE INTO medications (id, profile_id, name, dosage, frequency_label, times_json, schedule_type, interval_days, weekdays_json, reminder_enabled, notification_ids_json, start_date, end_date, note, active, created_at, stock_tracking_enabled, stock_quantity, stock_unit, dose_amount_per_intake, stock_low_threshold_days, stock_updated_at, stock_notification_id, dose_per_time_json)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT OR REPLACE INTO medications (id, profile_id, name, dosage, frequency_label, times_json, schedule_type, interval_days, weekdays_json, cycle_take_days, cycle_rest_days, meal_tag, hold_before_blood_draw, dose_history_json, reminder_enabled, notification_ids_json, start_date, end_date, note, active, created_at, stock_tracking_enabled, stock_quantity, stock_unit, dose_amount_per_intake, stock_low_threshold_days, stock_updated_at, stock_notification_id, dose_per_time_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       plan.id,
       normalizeProfileId(plan.profileId),
       plan.name,
@@ -755,6 +913,11 @@ export const storageDriver: StorageDriver = {
       plan.scheduleType ?? 'daily',
       plan.intervalDays ?? null,
       JSON.stringify(plan.weekdays ?? []),
+      plan.cycleTakeDays ?? null,
+      plan.cycleRestDays ?? null,
+      plan.mealTag ?? 'none',
+      plan.holdBeforeBloodDraw ? 1 : 0,
+      JSON.stringify(plan.doseHistory ?? []),
       plan.reminderEnabled ? 1 : 0,
       JSON.stringify(plan.notificationIds),
       plan.startDate,
@@ -1224,10 +1387,95 @@ export const storageDriver: StorageDriver = {
     await db.runAsync(`DELETE FROM health_events WHERE id = ?`, id);
   },
 
+  listHealthLogs: async (profileId?: string): Promise<DailyHealthLog[]> => {
+    await initDatabase();
+    const db = await getDb();
+    const targetProfile = profileId ? normalizeProfileId(profileId) : null;
+    const sql = targetProfile
+      ? `SELECT * FROM daily_health_logs WHERE profile_id = ? ORDER BY date_str DESC, created_at DESC`
+      : `SELECT * FROM daily_health_logs ORDER BY date_str DESC, created_at DESC`;
+    const args = targetProfile ? [targetProfile] : [];
+    const rows = await db.getAllAsync<{
+      id: string;
+      profile_id: string | null;
+      date_str: string;
+      temperature: number | null;
+      weight_kg: number | null;
+      diarrhea_count: number | null;
+      rash_severity: string | null;
+      mucosa_pain: number | null;
+      bleeding_sign: number | null;
+      nausea_vomiting: number | null;
+      interventions_json: string | null;
+      intervention_note: string | null;
+      note: string | null;
+      created_at: string;
+    }>(sql, ...args);
+
+    return rows.map((r) => {
+      let interventions: DailyHealthLog['interventions'] = [];
+      try {
+        interventions = JSON.parse(r.interventions_json ?? '[]');
+      } catch {
+        interventions = [];
+      }
+      return normalizeHealthLog({
+        id: r.id,
+        profileId: normalizeProfileId(r.profile_id),
+        dateStr: r.date_str,
+        temperature: r.temperature,
+        weightKg: r.weight_kg,
+        diarrheaCount: r.diarrhea_count,
+        rashSeverity: (r.rash_severity as DailyHealthLog['rashSeverity']) ?? 'none',
+        mucosaPain: Boolean(r.mucosa_pain),
+        bleedingSign: Boolean(r.bleeding_sign),
+        nauseaVomiting: Boolean(r.nausea_vomiting),
+        interventions,
+        interventionNote: r.intervention_note ?? '',
+        note: r.note ?? '',
+        createdAt: r.created_at,
+      });
+    });
+  },
+
+  saveHealthLog: async (
+    input: Omit<DailyHealthLog, 'id' | 'createdAt'> & { id?: string; createdAt?: string }
+  ): Promise<DailyHealthLog> => {
+    await initDatabase();
+    const saved = normalizeHealthLog(input);
+    const db = await getDb();
+    await db.runAsync(
+      `INSERT OR REPLACE INTO daily_health_logs (id, profile_id, date_str, temperature, weight_kg, diarrhea_count, rash_severity, mucosa_pain, bleeding_sign, nausea_vomiting, interventions_json, intervention_note, note, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      saved.id,
+      normalizeProfileId(saved.profileId),
+      saved.dateStr,
+      saved.temperature,
+      saved.weightKg,
+      saved.diarrheaCount,
+      saved.rashSeverity ?? 'none',
+      saved.mucosaPain ? 1 : 0,
+      saved.bleedingSign ? 1 : 0,
+      saved.nauseaVomiting ? 1 : 0,
+      JSON.stringify(saved.interventions),
+      saved.interventionNote,
+      saved.note,
+      saved.createdAt
+    );
+    return saved;
+  },
+
+  deleteHealthLog: async (id: string): Promise<void> => {
+    await initDatabase();
+    const db = await getDb();
+    await db.runAsync(`DELETE FROM daily_health_logs WHERE id = ?`, id);
+  },
+
   replaceAllFromBackup: async (payload: BackupPayload): Promise<void> => {
     await initDatabase();
     const db = await getDb();
     await db.withTransactionAsync(async () => {
+      await db.runAsync(`DELETE FROM daily_health_logs`);
       await db.runAsync(`DELETE FROM health_events`);
       await db.runAsync(`DELETE FROM medication_logs`);
       await db.runAsync(`DELETE FROM medications`);
@@ -1258,8 +1506,8 @@ export const storageDriver: StorageDriver = {
       for (const report of payload.reports) {
         const repType: ReportType = resolveSavedReportType(report.reportType, report.values ?? []);
         await db.runAsync(
-          `INSERT INTO reports (id, profile_id, report_type, report_date, hospital_name, patient_note, source_type, source_file_name, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO reports (id, profile_id, report_type, report_date, hospital_name, patient_note, source_type, source_file_name, pinned, treatment_stage, attachments_json, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           report.id,
           normalizeProfileId(report.profileId),
           repType,
@@ -1268,6 +1516,9 @@ export const storageDriver: StorageDriver = {
           report.patientNote ?? '',
           report.sourceType ?? 'manual',
           report.sourceFileName ?? null,
+          report.pinned ? 1 : 0,
+          report.treatmentStage ?? '',
+          JSON.stringify(Array.isArray(report.attachments) ? report.attachments : []),
           report.createdAt ?? new Date().toISOString()
         );
         for (const val of report.values ?? []) {
@@ -1289,8 +1540,8 @@ export const storageDriver: StorageDriver = {
 
       for (const med of payload.medications) {
         await db.runAsync(
-          `INSERT INTO medications (id, profile_id, name, dosage, frequency_label, times_json, schedule_type, interval_days, weekdays_json, reminder_enabled, notification_ids_json, start_date, end_date, note, active, created_at, stock_tracking_enabled, stock_quantity, stock_unit, dose_amount_per_intake, stock_low_threshold_days, stock_updated_at, stock_notification_id, dose_per_time_json)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO medications (id, profile_id, name, dosage, frequency_label, times_json, schedule_type, interval_days, weekdays_json, cycle_take_days, cycle_rest_days, meal_tag, hold_before_blood_draw, dose_history_json, reminder_enabled, notification_ids_json, start_date, end_date, note, active, created_at, stock_tracking_enabled, stock_quantity, stock_unit, dose_amount_per_intake, stock_low_threshold_days, stock_updated_at, stock_notification_id, dose_per_time_json)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           med.id,
           normalizeProfileId(med.profileId),
           med.name,
@@ -1300,6 +1551,11 @@ export const storageDriver: StorageDriver = {
           med.scheduleType ?? 'daily',
           med.intervalDays ?? null,
           JSON.stringify(med.weekdays ?? []),
+          med.cycleTakeDays ?? null,
+          med.cycleRestDays ?? null,
+          med.mealTag ?? 'none',
+          med.holdBeforeBloodDraw ? 1 : 0,
+          JSON.stringify(normalizeDoseHistory(med.doseHistory)),
           med.reminderEnabled ? 1 : 0,
           JSON.stringify([]),
           med.startDate,
@@ -1347,6 +1603,28 @@ export const storageDriver: StorageDriver = {
         );
       }
 
+      for (const hl of payload.healthLogs ?? []) {
+        const savedHl = normalizeHealthLog(hl);
+        await db.runAsync(
+          `INSERT INTO daily_health_logs (id, profile_id, date_str, temperature, weight_kg, diarrhea_count, rash_severity, mucosa_pain, bleeding_sign, nausea_vomiting, interventions_json, intervention_note, note, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          savedHl.id,
+          normalizeProfileId(savedHl.profileId),
+          savedHl.dateStr,
+          savedHl.temperature,
+          savedHl.weightKg,
+          savedHl.diarrheaCount,
+          savedHl.rashSeverity ?? 'none',
+          savedHl.mucosaPain ? 1 : 0,
+          savedHl.bleedingSign ? 1 : 0,
+          savedHl.nauseaVomiting ? 1 : 0,
+          JSON.stringify(savedHl.interventions),
+          savedHl.interventionNote,
+          savedHl.note,
+          savedHl.createdAt
+        );
+      }
+
       if (Array.isArray(payload.customIndicators)) {
         await db.runAsync(
           `INSERT OR REPLACE INTO app_settings (key, value) VALUES ('custom_indicators', ?)`,
@@ -1386,7 +1664,18 @@ export const storageDriver: StorageDriver = {
   clearAllData: async (): Promise<void> => {
     await initDatabase();
     const db = await getDb();
+    const attachRows = await db.getAllAsync<{ attachments_json: string | null }>(
+      `SELECT attachments_json FROM reports`
+    );
+    for (const r of attachRows) {
+      try {
+        cleanupReportAttachments(JSON.parse(r.attachments_json ?? '[]'));
+      } catch {
+        // ignore invalid json
+      }
+    }
     await db.withTransactionAsync(async () => {
+      await db.runAsync(`DELETE FROM daily_health_logs`);
       await db.runAsync(`DELETE FROM health_events`);
       await db.runAsync(`DELETE FROM medication_logs`);
       await db.runAsync(`DELETE FROM medications`);

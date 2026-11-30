@@ -9,7 +9,10 @@ export {
   DEFAULT_INDICATOR_ALERT_RULES,
   DEFAULT_PROFILE_ID,
   DEFAULT_RECHECK_REMINDER_CONFIG,
+  MEDICAL_INTERVENTION_LABELS,
+  MEDICATION_MEAL_TAG_LABELS,
   PROFILE_AVATAR_COLORS,
+  RASH_SEVERITY_LABELS,
   RECHECK_CATEGORY_LABELS,
   RECHECK_PRESET_TEMPLATES,
   WEEKDAY_SHORT_LABELS,
@@ -20,6 +23,7 @@ export {
   computeMedicationStockForecast,
   computeRecheckTriggerDateStr,
   createId,
+  evaluateBloodDrawHoldWarning,
   filterByProfile,
   findNearestEventForDate,
   formatDateStr,
@@ -28,6 +32,7 @@ export {
   formatSlotDosageText,
   getDailyTotalDose,
   getDoseAmountForTime,
+  getMedicationCyclePhase,
   getMilestoneHighlightBadge,
   isMedicationScheduledOnDate,
   normalizeProfileId,
@@ -46,6 +51,7 @@ export const getActiveProfileId = storageDriver.getActiveProfileId;
 export const setActiveProfileId = storageDriver.setActiveProfileId;
 export const listReports = storageDriver.listReports;
 export const saveReportWithValues = storageDriver.saveReportWithValues;
+export const setReportPinned = storageDriver.setReportPinned;
 export const deleteReport = storageDriver.deleteReport;
 export const listMedications = storageDriver.listMedications;
 export const saveMedication = storageDriver.saveMedication;
@@ -67,6 +73,9 @@ export const setBiometricLockEnabled = storageDriver.setBiometricLockEnabled;
 export const listEvents = storageDriver.listEvents;
 export const saveEvent = storageDriver.saveEvent;
 export const deleteEvent = storageDriver.deleteEvent;
+export const listHealthLogs = storageDriver.listHealthLogs;
+export const saveHealthLog = storageDriver.saveHealthLog;
+export const deleteHealthLog = storageDriver.deleteHealthLog;
 export const clearAllData = storageDriver.clearAllData;
 
 export async function getReportById(id: string): Promise<ReportWithValues | null> {
@@ -108,6 +117,7 @@ export async function exportAllDataJson(): Promise<string> {
     medications,
     medicationLogs,
     events,
+    healthLogs,
     aiSettings,
     alertRules,
     recheckPlans,
@@ -119,6 +129,7 @@ export async function exportAllDataJson(): Promise<string> {
     listMedications(),
     storageDriver.getAllLogs(),
     listEvents(),
+    listHealthLogs(),
     getAISettings(),
     getAlertRules(),
     getRecheckPlans(),
@@ -131,7 +142,8 @@ export async function exportAllDataJson(): Promise<string> {
     profiles,
     activeProfileId,
     customIndicators,
-    reports,
+    // Strip heavy local image attachments so JSON backups stay compact & portable
+    reports: reports.map((r) => ({ ...r, attachments: [] })),
     medications: medications.map((m) => ({
       ...m,
       notificationIds: [],
@@ -139,6 +151,7 @@ export async function exportAllDataJson(): Promise<string> {
     })),
     medicationLogs,
     events,
+    healthLogs,
     // Do not leak API Key in exported backups
     aiSettings: { ...aiSettings, apiKey: '' },
     alertRules,
@@ -149,7 +162,12 @@ export async function exportAllDataJson(): Promise<string> {
 
 export async function importAllDataJson(
   rawJson: string
-): Promise<{ reportsCount: number; medicationsCount: number; eventsCount: number }> {
+): Promise<{
+  reportsCount: number;
+  medicationsCount: number;
+  eventsCount: number;
+  healthLogsCount: number;
+}> {
   const payload = JSON.parse(rawJson) as BackupPayload;
   if (!Array.isArray(payload.reports) || !Array.isArray(payload.medications)) {
     throw new Error('备份文件格式无效');
@@ -159,5 +177,6 @@ export async function importAllDataJson(
     reportsCount: payload.reports.length,
     medicationsCount: payload.medications.length,
     eventsCount: Array.isArray(payload.events) ? payload.events.length : 0,
+    healthLogsCount: Array.isArray(payload.healthLogs) ? payload.healthLogs.length : 0,
   };
 }

@@ -127,6 +127,12 @@ export default function RootLayout() {
             }}
           />
           <Stack.Screen
+            name="care-logs"
+            options={{
+              title: '体征、排异与输血升白记录',
+            }}
+          />
+          <Stack.Screen
             name="settings"
             options={{
               title: '设置与数据备份',

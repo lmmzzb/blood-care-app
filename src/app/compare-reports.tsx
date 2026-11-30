@@ -22,11 +22,18 @@ import {
   findNearestEventForDate,
   getActiveProfileId,
   listEvents,
+  listHealthLogs,
   listMedications,
   listReports,
 } from '@/db/database';
 import { buildReportComparisonMatrix } from '@/services/visitSummary';
-import type { HealthEvent, MedicationPlan, ReportType, ReportWithValues } from '@/types/domain';
+import type {
+  DailyHealthLog,
+  HealthEvent,
+  MedicationPlan,
+  ReportType,
+  ReportWithValues,
+} from '@/types/domain';
 
 type PresetRange = '3' | '5' | 'abnormal' | 'all';
 type CompareTypeFilter = 'all' | ReportType;
@@ -43,6 +50,7 @@ export default function CompareReportsScreen() {
   const [reports, setReports] = useState<ReportWithValues[]>([]);
   const [medications, setMedications] = useState<MedicationPlan[]>([]);
   const [events, setEvents] = useState<HealthEvent[]>([]);
+  const [healthLogs, setHealthLogs] = useState<DailyHealthLog[]>([]);
   const [preset, setPreset] = useState<PresetRange>('3');
   const [reportTypeFilter, setReportTypeFilter] = useState<CompareTypeFilter>('blood_routine');
   const [onlyAbnormalRows, setOnlyAbnormalRows] = useState(false);
@@ -51,14 +59,16 @@ export default function CompareReportsScreen() {
   const loadAll = useCallback(async () => {
     try {
       const profId = await getActiveProfileId();
-      const [repList, medList, evtList] = await Promise.all([
+      const [repList, medList, evtList, hLogs] = await Promise.all([
         listReports(profId),
         listMedications(profId),
         listEvents(profId),
+        listHealthLogs(profId),
       ]);
       setReports(repList);
       setMedications(medList);
       setEvents(evtList);
+      setHealthLogs(hLogs);
       if (repList.length > 0) {
         const latestType = normalizeReportType(repList[0].reportType);
         setReportTypeFilter((prev) =>
@@ -403,6 +413,7 @@ export default function CompareReportsScreen() {
         reports={reports}
         medications={medications}
         events={events}
+        healthLogs={healthLogs}
       />
     </View>
   );

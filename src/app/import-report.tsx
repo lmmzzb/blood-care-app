@@ -1,6 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import * as DocumentPicker from 'expo-document-picker';
 import { File } from 'expo-file-system';
+import { Image } from 'expo-image';
 import * as ImagePicker from 'expo-image-picker';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import React, { useEffect, useState } from 'react';
@@ -12,6 +13,7 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
+  Switch,
   Text,
   TextInput,
   View,
@@ -24,12 +26,16 @@ import {
   CATEGORY_LABELS,
   CATEGORY_ORDER,
   CBC_INDICATORS,
+  KEY_CODES_BY_REPORT_TYPE,
   REPORT_TEMPLATE_CODES,
   REPORT_TYPE_LABELS,
   REPORT_TYPE_ORDER,
+  TREATMENT_STAGE_PRESETS,
   computeFlag,
   customIndicatorToDefinition,
+  getIndicatorDef,
   inferReportTypeFromValues,
+  mapIndicatorCategoryToReportType,
   normalizeReportType,
 } from '@/constants/cbcIndicators';
 import { useAppPalette } from '@/constants/palette';
@@ -58,6 +64,7 @@ import {
   parseCbcTextToValues,
   parsePdfDocument,
 } from '@/services/pdfParser';
+import { MAX_REPORT_ATTACHMENTS, persistAttachmentImage } from '@/services/reportAttachments';
 import type {
   CustomIndicatorDef,
   IndicatorCategory,
@@ -82,6 +89,34 @@ function toEditableRows(items: ReportValueInput[], blankZero = false): EditableR
   }));
 }
 
+function doesIndicatorMatchReportType(
+  code: string,
+  targetType: ReportType,
+  customDefs?: CustomIndicatorDef[]
+): boolean {
+  if (targetType === 'other') return true;
+  const upper = code.toUpperCase();
+  if (
+    REPORT_TEMPLATE_CODES[targetType].includes(upper) ||
+    KEY_CODES_BY_REPORT_TYPE[targetType].includes(upper)
+  ) {
+    return true;
+  }
+  const def = getIndicatorDef(upper, customDefs);
+  if (!def) return false;
+  return mapIndicatorCategoryToReportType(def.category) === targetType;
+}
+
+function mapReportTypeToDefaultIndicatorCategory(rType: ReportType): IndicatorCategory {
+  if (rType === 'biochemistry') return 'biochem';
+  if (rType === 'drug_level') return 'drug_level';
+  if (rType === 'infection') return 'infection';
+  if (rType === 'bone_marrow') return 'bone_marrow';
+  if (rType === 'coagulation') return 'coagulation';
+  if (rType === 'other') return 'custom';
+  return 'wbc';
+}
+
 export default function ImportReportScreen() {
   const palette = useAppPalette();
   const router = useRouter();
@@ -101,6 +136,9 @@ export default function ImportReportScreen() {
   const [reportDate, setReportDate] = useState(formatDateStr());
   const [hospitalName, setHospitalName] = useState('');
   const [patientNote, setPatientNote] = useState('');
+  const [pinned, setPinned] = useState(initialReportType === 'bone_marrow');
+  const [treatmentStage, setTreatmentStage] = useState('');
+  const [attachments, setAttachments] = useState<string[]>([]);
   const [rows, setRows] = useState<EditableRow[]>(() =>
     mode === 'manual'
       ? toEditableRows(
@@ -122,7 +160,16 @@ export default function ImportReportScreen() {
   // Add indicator modal & custom indicator creator
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pickerQuery, setPickerQuery] = useState('');
-  const [pickerCategory, setPickerCategory] = useState<'all' | IndicatorCategory>('all');
+  const [pickerCategory, setPickerCategory] = useState<'current_type' | 'all' | IndicatorCategory>(
+    'current_type'
+  );
+  const [autoDetectedType, setAutoDetectedType] = useState<ReportType | null>(null);
+  const [typeConflictPrompt, setTypeConflictPrompt] = useState<{
+    targetType: ReportType;
+    matchingRows: EditableRow[];
+    filledCount: number;
+    dominantCurrentType: ReportType;
+  } | null>(null);
   const [customIndicators, setCustomIndicators] = useState<CustomIndicatorDef[]>([]);
   const [customCreateOpen, setCustomCreateOpen] = useState(false);
   const [customName, setCustomName] = useState('');
@@ -171,6 +218,9 @@ export default function ImportReportScreen() {
       setReportDate(existing.reportDate);
       setHospitalName(existing.hospitalName);
       setPatientNote(existing.patientNote);
+      setPinned(Boolean(existing.pinned));
+      setTreatmentStage(existing.treatmentStage ?? '');
+      setAttachments(existing.attachments ?? []);
       setRows(
         existing.values.map((v) => ({
           indicatorCode: v.indicatorCode,
@@ -205,6 +255,10 @@ export default function ImportReportScreen() {
         : reportType;
     if (result.values.length > 0) {
       setReportType(detectedType);
+      setAutoDetectedType(detectedType);
+      if (!editId && detectedType === 'bone_marrow') {
+        setPinned(true);
+      }
     }
     setRows(toEditableRows(result.values));
     setStatusMessage(
@@ -274,18 +328,33 @@ export default function ImportReportScreen() {
       setSourceType('image');
       setSourceFileName(asset.fileName ?? '化验单图片.jpg');
 
-      const aiSettings = await getAISettings();
-      if (!aiSettings.apiKey.trim()) {
-        setStatusMessage(
-          '图片识别需要支持视觉的多模态 AI 接口。请点击右上角或前往「设置」填入 API Key 后再识图，当前可先手动录入。'
-        );
-        return;
-      }
-
       let base64Data = asset.base64 ?? '';
       if (!base64Data && Platform.OS !== 'web') {
         base64Data = await new File(asset.uri).base64();
       }
+
+      // Always archive the original photo locally (up to 4 pages) so doctors/patients can inspect it later
+      const savedAttachment = await persistAttachmentImage({
+        uri: asset.uri,
+        base64: base64Data || undefined,
+        mimeType: asset.mimeType ?? 'image/jpeg',
+      });
+      if (savedAttachment) {
+        setAttachments((prev) =>
+          prev.length < MAX_REPORT_ATTACHMENTS && !prev.includes(savedAttachment)
+            ? [...prev, savedAttachment]
+            : prev
+        );
+      }
+
+      const aiSettings = await getAISettings();
+      if (!aiSettings.apiKey.trim()) {
+        setStatusMessage(
+          '已将化验单原图留档至本报告。自动识图需要配置视觉 AI API Key（前往「设置」填写），当前可先对照原图手动录入指标。'
+        );
+        return;
+      }
+
       if (!base64Data) {
         setStatusMessage('无法读取图片 Base64 数据，请重试。');
         return;
@@ -411,7 +480,7 @@ export default function ImportReportScreen() {
       unit: customUnit.trim(),
       refLow: lowNum,
       refHigh: highNum,
-      category: 'custom',
+      category: mapReportTypeToDefaultIndicatorCategory(reportType),
       createdAt: new Date().toISOString(),
     };
     const nextCustoms = [...customIndicators, newDef];
@@ -442,6 +511,112 @@ export default function ImportReportScreen() {
     setCustomHighStr('');
     setCustomErrs({});
     setPickerOpen(false);
+  };
+
+  const handleAddAttachmentOnly = async (useCamera: boolean) => {
+    if (attachments.length >= MAX_REPORT_ATTACHMENTS) {
+      Alert.alert('数量上限', `每份报告最多附带 ${MAX_REPORT_ATTACHMENTS} 张原单照片。`);
+      return;
+    }
+    if (useCamera) {
+      const perm = await ImagePicker.requestCameraPermissionsAsync();
+      if (!perm.granted) {
+        Alert.alert('权限提示', '需要相机权限才能拍摄原单照片。');
+        return;
+      }
+    }
+    const res = useCamera
+      ? await ImagePicker.launchCameraAsync({ quality: 0.82, base64: Platform.OS === 'web' })
+      : await ImagePicker.launchImageLibraryAsync({
+          mediaTypes: ['images'],
+          quality: 0.82,
+          base64: Platform.OS === 'web',
+        });
+    if (res.canceled || !res.assets?.[0]) return;
+    const asset = res.assets[0];
+    const savedUri = await persistAttachmentImage({
+      uri: asset.uri,
+      base64: asset.base64 ?? undefined,
+      mimeType: asset.mimeType ?? 'image/jpeg',
+    });
+    if (savedUri) {
+      setAttachments((prev) => [...prev, savedUri].slice(0, MAX_REPORT_ATTACHMENTS));
+    }
+  };
+
+  const buildTemplateRowsForType = (targetType: ReportType): EditableRow[] =>
+    toEditableRows(
+      REPORT_TEMPLATE_CODES[targetType].map((code) =>
+        createEmptyIndicatorRow(code, customIndicators)
+      ),
+      true
+    );
+
+  const handleSelectReportType = (nextType: ReportType) => {
+    if (nextType === reportType) return;
+
+    const filledRows = rows.filter((r) => r.valueStr.trim() !== '');
+
+    // 1. Blank template / empty rows: immediately switch both reportType AND template indicator rows
+    if (filledRows.length === 0) {
+      setReportType(nextType);
+      setAutoDetectedType(null);
+      if (!editId && nextType === 'bone_marrow') {
+        setPinned(true);
+      }
+      if (rows.length > 0 || mode === 'manual') {
+        setRows(buildTemplateRowsForType(nextType));
+        setStatusMessage(
+          `已切换为【${REPORT_TYPE_LABELS[nextType]}】常用指标模板，可直接填写数值或增删指标。`
+        );
+      }
+      setSaveErrors({ invalidIndices: [] });
+      return;
+    }
+
+    // 2. Switching to 'other' (mixed/comprehensive panel): naturally retains all mixed rows
+    if (nextType === 'other') {
+      setReportType('other');
+      setStatusMessage(`已归类为【综合/其他】，保留当前全部 ${rows.length} 项指标。`);
+      return;
+    }
+
+    // 3. Check whether existing filled indicators actually belong to nextType
+    const nonMatchingFilled = filledRows.filter(
+      (r) => !doesIndicatorMatchReportType(r.indicatorCode, nextType, customIndicators)
+    );
+    if (nonMatchingFilled.length === 0) {
+      setReportType(nextType);
+      if (!editId && nextType === 'bone_marrow') {
+        setPinned(true);
+      }
+      const matchingAll = rows.filter((r) =>
+        doesIndicatorMatchReportType(r.indicatorCode, nextType, customIndicators)
+      );
+      if (matchingAll.length !== rows.length) {
+        setRows(matchingAll);
+      }
+      setStatusMessage(`已切换为【${REPORT_TYPE_LABELS[nextType]}】。`);
+      return;
+    }
+
+    // 4. Conflict detected (e.g., all rows are Blood Routine, user clicked Biochemistry / Drug Level)
+    const matchingRows = rows.filter((r) =>
+      doesIndicatorMatchReportType(r.indicatorCode, nextType, customIndicators)
+    );
+    const dominantCurrentType = inferReportTypeFromValues(filledRows, customIndicators);
+    setTypeConflictPrompt({
+      targetType: nextType,
+      matchingRows,
+      filledCount: filledRows.length,
+      dominantCurrentType,
+    });
+  };
+
+  const openIndicatorPicker = () => {
+    setPickerQuery('');
+    setPickerCategory(reportType === 'other' ? 'all' : 'current_type');
+    setPickerOpen(true);
   };
 
   const handleSave = async () => {
@@ -498,11 +673,22 @@ export default function ImportReportScreen() {
         patientNote,
         sourceType,
         sourceFileName,
+        pinned,
+        treatmentStage: treatmentStage.trim(),
+        attachments,
       },
       validValues
     );
 
-    if (!editId && (reportType === 'blood_routine' || reportType === 'biochemistry')) {
+    const recheckableTypes = new Set<string>([
+      'blood_routine',
+      'biochemistry',
+      'drug_level',
+      'infection',
+      'bone_marrow',
+    ]);
+
+    if (!editId && recheckableTypes.has(reportType)) {
       const plans = await getRecheckPlans();
       const targetPlan = plans.find(
         (p) =>
@@ -584,7 +770,11 @@ export default function ImportReportScreen() {
   ];
   const filteredIndicators = allDefinitions.filter((d) => {
     if (usedCodes.has(d.code)) return false;
-    if (pickerCategory !== 'all' && d.category !== pickerCategory) return false;
+    if (pickerCategory === 'current_type') {
+      if (!doesIndicatorMatchReportType(d.code, reportType, customIndicators)) return false;
+    } else if (pickerCategory !== 'all' && d.category !== pickerCategory) {
+      return false;
+    }
     const q = pickerQuery.trim().toLowerCase();
     if (!q) return true;
     return (
@@ -763,7 +953,26 @@ export default function ImportReportScreen() {
         )}
 
         <View style={{ gap: 6, marginTop: 2 }}>
-          <FormLabel label="检验报告分类" required />
+          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
+            <FormLabel label="检验报告分类" required />
+            {autoDetectedType && autoDetectedType === reportType && rows.some((r) => r.valueStr.trim() !== '') ? (
+              <View
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 4,
+                  backgroundColor: palette.normalSoft,
+                  paddingHorizontal: 8,
+                  paddingVertical: 2,
+                  borderRadius: 999,
+                }}>
+                <Ionicons name="sparkles" size={11} color={palette.normal} />
+                <Text style={{ fontSize: 10, fontWeight: '700', color: palette.normal }}>
+                  已按识别指标自动匹配
+                </Text>
+              </View>
+            ) : null}
+          </View>
           <ScrollView
             horizontal
             showsHorizontalScrollIndicator={false}
@@ -773,7 +982,7 @@ export default function ImportReportScreen() {
               return (
                 <Pressable
                   key={typeKey}
-                  onPress={() => setReportType(typeKey)}
+                  onPress={() => handleSelectReportType(typeKey)}
                   style={[
                     styles.memberChip,
                     {
@@ -794,6 +1003,145 @@ export default function ImportReportScreen() {
             })}
           </ScrollView>
         </View>
+
+        <View style={{ gap: 6, marginTop: 4 }}>
+          <FormLabel label="所属治疗阶段（选填，便于纵向归档筛选）" />
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={{ gap: 6 }}>
+            {TREATMENT_STAGE_PRESETS.map((stage) => {
+              const selected = treatmentStage === stage;
+              return (
+                <Pressable
+                  key={stage}
+                  onPress={() => setTreatmentStage(selected ? '' : stage)}
+                  style={[
+                    styles.memberChip,
+                    {
+                      backgroundColor: selected ? palette.primarySurface : palette.cardAlt,
+                      borderColor: selected ? palette.primary : palette.border,
+                    },
+                  ]}>
+                  <Text
+                    style={{
+                      fontSize: 11,
+                      fontWeight: '700',
+                      color: selected ? palette.primaryDark : palette.textSecondary,
+                    }}>
+                    {stage}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+          <TextInput
+            value={treatmentStage}
+            onChangeText={setTreatmentStage}
+            placeholder="也可手动填写，如：巩固第3疗程、移植后+6个月大查"
+            placeholderTextColor={palette.textMuted}
+            style={[styles.input, { color: palette.text, borderColor: palette.border }]}
+          />
+        </View>
+
+        <View
+          style={{
+            flexDirection: 'row',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            backgroundColor: pinned ? '#FFFBEB' : palette.cardAlt,
+            borderWidth: 1,
+            borderColor: pinned ? '#F59E0B' : palette.border,
+            borderRadius: 12,
+            paddingHorizontal: 12,
+            paddingVertical: 8,
+            marginTop: 4,
+          }}>
+          <View style={{ flex: 1, paddingRight: 8 }}>
+            <Text style={{ fontSize: 13, fontWeight: '700', color: palette.text }}>
+              ★ 星标为重点大查报告
+            </Text>
+            <Text style={{ fontSize: 11, color: palette.textSecondary }}>
+              适合初诊、每次骨穿/MRD/基因大查，可在报告页一键筛选调阅
+            </Text>
+          </View>
+          <Switch
+            value={pinned}
+            onValueChange={setPinned}
+            trackColor={{ false: palette.border, true: '#FCD34D' }}
+            thumbColor={pinned ? '#D97706' : '#F8FAFC'}
+          />
+        </View>
+
+        {/* Original Report Image Attachments */}
+        <View style={{ gap: 8, marginTop: 4 }}>
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+            <Text style={{ fontSize: 12, fontWeight: '700', color: palette.textSecondary }}>
+              纸质单 / 骨穿图文原单留档（{attachments.length}/{MAX_REPORT_ATTACHMENTS}）
+            </Text>
+            {attachments.length < MAX_REPORT_ATTACHMENTS && (
+              <View style={{ flexDirection: 'row', gap: 6 }}>
+                <Pressable
+                  onPress={() => void handleAddAttachmentOnly(false)}
+                  style={[styles.addRowBtn, { backgroundColor: palette.cardAlt, borderWidth: 1, borderColor: palette.border }]}>
+                  <Ionicons name="image-outline" size={14} color={palette.primary} />
+                  <Text style={{ fontSize: 11, fontWeight: '700', color: palette.primary }}>
+                    选照片
+                  </Text>
+                </Pressable>
+                {Platform.OS !== 'web' && (
+                  <Pressable
+                    onPress={() => void handleAddAttachmentOnly(true)}
+                    style={[styles.addRowBtn, { backgroundColor: palette.cardAlt, borderWidth: 1, borderColor: palette.border }]}>
+                    <Ionicons name="camera-outline" size={14} color={palette.primary} />
+                    <Text style={{ fontSize: 11, fontWeight: '700', color: palette.primary }}>
+                      拍原单
+                    </Text>
+                  </Pressable>
+                )}
+              </View>
+            )}
+          </View>
+          {attachments.length > 0 && (
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={{ gap: 10, paddingVertical: 2 }}>
+              {attachments.map((uri, aIdx) => (
+                <View key={`${uri}_${aIdx}`} style={{ position: 'relative' }}>
+                  <Image
+                    source={{ uri }}
+                    contentFit="cover"
+                    style={{
+                      width: 76,
+                      height: 96,
+                      borderRadius: 10,
+                      borderWidth: 1,
+                      borderColor: palette.border,
+                    }}
+                  />
+                  <Pressable
+                    onPress={() =>
+                      setAttachments((prev) => prev.filter((_, idx) => idx !== aIdx))
+                    }
+                    style={{
+                      position: 'absolute',
+                      top: -6,
+                      right: -6,
+                      backgroundColor: '#DC2626',
+                      borderRadius: 999,
+                      width: 20,
+                      height: 20,
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                    }}>
+                    <Ionicons name="close" size={13} color="#FFFFFF" />
+                  </Pressable>
+                </View>
+              ))}
+            </ScrollView>
+          )}
+        </View>
       </View>
 
       {/* Indicators Verification List */}
@@ -803,7 +1151,7 @@ export default function ImportReportScreen() {
             3. 校对{REPORT_TYPE_LABELS[reportType]}指标 ({rows.length} 项)
           </Text>
           <Pressable
-            onPress={() => setPickerOpen(true)}
+            onPress={openIndicatorPicker}
             style={[styles.addRowBtn, { backgroundColor: palette.primarySoft }]}>
             <Ionicons name="add" size={16} color={palette.primaryDark} />
             <Text style={{ fontSize: 12, fontWeight: '700', color: palette.primaryDark }}>
@@ -1038,6 +1386,28 @@ export default function ImportReportScreen() {
                 horizontal
                 showsHorizontalScrollIndicator={false}
                 contentContainerStyle={{ gap: 6 }}>
+                {reportType !== 'other' && (
+                  <Pressable
+                    onPress={() => setPickerCategory('current_type')}
+                    style={[
+                      styles.memberChip,
+                      {
+                        backgroundColor:
+                          pickerCategory === 'current_type' ? palette.primary : palette.cardAlt,
+                        borderColor:
+                          pickerCategory === 'current_type' ? palette.primary : palette.border,
+                      },
+                    ]}>
+                    <Text
+                      style={{
+                        fontSize: 11,
+                        fontWeight: '700',
+                        color: pickerCategory === 'current_type' ? '#FFFFFF' : palette.textSecondary,
+                      }}>
+                      本分类({REPORT_TYPE_LABELS[reportType]})
+                    </Text>
+                  </Pressable>
+                )}
                 <Pressable
                   onPress={() => setPickerCategory('all')}
                   style={[
@@ -1053,7 +1423,7 @@ export default function ImportReportScreen() {
                       fontWeight: '700',
                       color: pickerCategory === 'all' ? '#FFFFFF' : palette.textSecondary,
                     }}>
-                    全部
+                    全部指标
                   </Text>
                 </Pressable>
                 {CATEGORY_ORDER.map((cat) => {
@@ -1235,6 +1605,179 @@ export default function ImportReportScreen() {
           </View>
         </View>
       </Modal>
+
+      {/* Category Switch Conflict Resolution Modal */}
+      <Modal
+        visible={typeConflictPrompt !== null}
+        animationType="fade"
+        transparent
+        onRequestClose={() => setTypeConflictPrompt(null)}>
+        <View style={[styles.modalOverlay, { justifyContent: 'center', padding: 20 }]}>
+          <Pressable
+            style={StyleSheet.absoluteFill}
+            onPress={() => setTypeConflictPrompt(null)}
+          />
+          {typeConflictPrompt ? (
+            <View
+              style={[
+                styles.modalCard,
+                {
+                  backgroundColor: palette.card,
+                  borderRadius: 20,
+                  gap: 12,
+                },
+              ]}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                <Ionicons name="help-circle" size={24} color="#D97706" />
+                <Text style={[styles.modalTitle, { color: palette.text, flex: 1 }]}>
+                  切换为「{REPORT_TYPE_LABELS[typeConflictPrompt.targetType]}」？
+                </Text>
+              </View>
+
+              {typeConflictPrompt.matchingRows.length > 0 ? (
+                <Text style={{ fontSize: 13, color: palette.textSecondary, lineHeight: 20 }}>
+                  当前已录入的指标属于混合检验项目：其中{' '}
+                  <Text style={{ fontWeight: '800', color: palette.primary }}>
+                    {typeConflictPrompt.matchingRows.length} 项
+                  </Text>{' '}
+                  属于【{REPORT_TYPE_LABELS[typeConflictPrompt.targetType]}】，另有{' '}
+                  {rows.length - typeConflictPrompt.matchingRows.length} 项属于其他分类。请选择处理方式：
+                </Text>
+              ) : (
+                <Text style={{ fontSize: 13, color: palette.textSecondary, lineHeight: 20 }}>
+                  当前已识别/填写的{' '}
+                  <Text style={{ fontWeight: '800', color: palette.text }}>
+                    {typeConflictPrompt.filledCount} 项
+                  </Text>{' '}
+                  指标均为【{REPORT_TYPE_LABELS[typeConflictPrompt.dominantCurrentType]}】项目，不包含【
+                  {REPORT_TYPE_LABELS[typeConflictPrompt.targetType]}】指标。切换分类后希望如何处理？
+                </Text>
+              )}
+
+              <View style={{ gap: 8, marginTop: 2 }}>
+                {typeConflictPrompt.matchingRows.length > 0 && (
+                  <Pressable
+                    onPress={() => {
+                      const next = typeConflictPrompt.targetType;
+                      const kept = typeConflictPrompt.matchingRows;
+                      setReportType(next);
+                      setAutoDetectedType(null);
+                      if (!editId && next === 'bone_marrow') setPinned(true);
+                      setRows(kept);
+                      setSaveErrors({ invalidIndices: [] });
+                      setStatusMessage(
+                        `已筛选保留 ${kept.length} 项【${REPORT_TYPE_LABELS[next]}】指标，剔除了非本类项目。`
+                      );
+                      setTypeConflictPrompt(null);
+                    }}
+                    style={[styles.conflictActionBtn, { backgroundColor: palette.primary }]}>
+                    <Text style={{ color: '#FFFFFF', fontSize: 13, fontWeight: '800' }}>
+                      仅保留这 {typeConflictPrompt.matchingRows.length} 项【
+                      {REPORT_TYPE_LABELS[typeConflictPrompt.targetType]}】指标
+                    </Text>
+                  </Pressable>
+                )}
+
+                <Pressable
+                  onPress={() => {
+                    const next = typeConflictPrompt.targetType;
+                    setReportType(next);
+                    setAutoDetectedType(null);
+                    if (!editId && next === 'bone_marrow') setPinned(true);
+                    setSourceType('manual');
+                    setSourceFileName(null);
+                    setExtractedPreview('');
+                    setRows(buildTemplateRowsForType(next));
+                    setSaveErrors({ invalidIndices: [] });
+                    setStatusMessage(
+                      `已清空原【${REPORT_TYPE_LABELS[typeConflictPrompt.dominantCurrentType]}】数据，并载入【${REPORT_TYPE_LABELS[next]}】常用指标模板。`
+                    );
+                    setTypeConflictPrompt(null);
+                  }}
+                  style={[
+                    styles.conflictActionBtn,
+                    {
+                      backgroundColor:
+                        typeConflictPrompt.matchingRows.length > 0
+                          ? palette.primarySurface
+                          : palette.primary,
+                    },
+                  ]}>
+                  <Text
+                    style={{
+                      color:
+                        typeConflictPrompt.matchingRows.length > 0
+                          ? palette.primaryDark
+                          : '#FFFFFF',
+                      fontSize: 13,
+                      fontWeight: '800',
+                    }}>
+                    切换并载入【{REPORT_TYPE_LABELS[typeConflictPrompt.targetType]}】空白指标模板
+                  </Text>
+                </Pressable>
+
+                <Pressable
+                  onPress={() => {
+                    const next = typeConflictPrompt.targetType;
+                    setReportType(next);
+                    setAutoDetectedType(null);
+                    if (!editId && next === 'bone_marrow') setPinned(true);
+                    setSourceFileName(null);
+                    setExtractedPreview('');
+                    setRows([]);
+                    setSaveErrors({ invalidIndices: [] });
+                    setStatusMessage(
+                      `已切换为【${REPORT_TYPE_LABELS[next]}】并清空旧指标，请从上方重新选择 PDF / 拍照 / 粘贴文本导入。`
+                    );
+                    setTypeConflictPrompt(null);
+                  }}
+                  style={[
+                    styles.conflictActionBtn,
+                    {
+                      backgroundColor: palette.cardAlt,
+                      borderWidth: 1,
+                      borderColor: palette.border,
+                    },
+                  ]}>
+                  <Text style={{ color: palette.text, fontSize: 13, fontWeight: '700' }}>
+                    清空列表，重新导入【{REPORT_TYPE_LABELS[typeConflictPrompt.targetType]}】报告
+                  </Text>
+                </Pressable>
+
+                <Pressable
+                  onPress={() => {
+                    setReportType('other');
+                    setAutoDetectedType(null);
+                    setStatusMessage(
+                      `已归为【综合/其他】混合报告，保留现有 ${rows.length} 项指标，可继续点击「+ 添加指标」补录其他分类项目。`
+                    );
+                    setTypeConflictPrompt(null);
+                  }}
+                  style={[
+                    styles.conflictActionBtn,
+                    {
+                      backgroundColor: palette.cardAlt,
+                      borderWidth: 1,
+                      borderColor: palette.border,
+                    },
+                  ]}>
+                  <Text style={{ color: palette.textSecondary, fontSize: 12, fontWeight: '700' }}>
+                    同单合查：保留现有指标并归为「综合/其他」
+                  </Text>
+                </Pressable>
+
+                <Pressable
+                  onPress={() => setTypeConflictPrompt(null)}
+                  style={[styles.conflictActionBtn, { paddingVertical: 9 }]}>
+                  <Text style={{ color: palette.textMuted, fontSize: 13, fontWeight: '700' }}>
+                    取消（保持【{REPORT_TYPE_LABELS[reportType]}】不变）
+                  </Text>
+                </Pressable>
+              </View>
+            </View>
+          ) : null}
+        </View>
+      </Modal>
     </ScrollView>
   );
 }
@@ -1346,6 +1889,13 @@ const styles = StyleSheet.create({
     borderRadius: 999,
     paddingHorizontal: 10,
     paddingVertical: 5,
+  },
+  conflictActionBtn: {
+    borderRadius: 12,
+    paddingVertical: 12,
+    paddingHorizontal: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   pickerRow: {
     flexDirection: 'row',

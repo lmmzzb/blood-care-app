@@ -13,16 +13,18 @@ import Svg, {
 } from 'react-native-svg';
 
 import { FlagBadge } from '@/components/FlagBadge';
-import { formatIndicatorValue } from '@/constants/cbcIndicators';
+import { evaluateIndicatorAlert, formatIndicatorValue } from '@/constants/cbcIndicators';
 import { useAppPalette } from '@/constants/palette';
 import { findNearestEventForDate, parseValidDateUtc } from '@/db/database';
-import type { HealthEvent, TrendPoint } from '@/types/domain';
+import type { HealthEvent, IndicatorAlertRule, TrendPoint } from '@/types/domain';
+
+export type TrendMilestoneKind = 'event' | 'medication' | 'intervention' | 'dose_change';
 
 export interface TrendMilestone {
   id: string;
   date: string; // YYYY-MM-DD
   title: string;
-  kind: 'event' | 'medication';
+  kind: TrendMilestoneKind;
 }
 
 interface BloodTrendChartProps {
@@ -31,6 +33,23 @@ interface BloodTrendChartProps {
   points: TrendPoint[];
   milestones?: TrendMilestone[];
   events?: HealthEvent[];
+  alertRule?: IndicatorAlertRule | null;
+  compact?: boolean;
+  onPressCompact?: () => void;
+}
+
+function getMilestoneColor(kind: TrendMilestoneKind, fallbackInfo: string): string {
+  if (kind === 'intervention') return '#EA580C';
+  if (kind === 'event') return '#7C3AED';
+  if (kind === 'dose_change') return '#0D9488';
+  return fallbackInfo;
+}
+
+function getMilestoneKindLabel(kind: TrendMilestoneKind): string {
+  if (kind === 'intervention') return '输血/升白处置';
+  if (kind === 'event') return '里程碑事件';
+  if (kind === 'dose_change') return '药物调量';
+  return '开始用药';
 }
 
 export function BloodTrendChart({
@@ -39,6 +58,9 @@ export function BloodTrendChart({
   points,
   milestones = [],
   events = [],
+  alertRule = null,
+  compact = false,
+  onPressCompact,
 }: BloodTrendChartProps) {
   const palette = useAppPalette();
   const [chartWidth, setChartWidth] = useState(320);
@@ -57,35 +79,62 @@ export function BloodTrendChart({
 
   if (points.length === 0) {
     return (
-      <View
+      <Pressable
+        disabled={!onPressCompact}
+        onPress={onPressCompact}
         onLayout={handleLayout}
-        style={[styles.emptyCard, { backgroundColor: palette.card, borderColor: palette.border }]}>
-        <Text style={[styles.emptyTitle, { color: palette.text }]}>暂无「{indicatorName}」记录</Text>
-        <Text style={[styles.emptySub, { color: palette.textMuted }]}>
-          导入或录入血常规报告后，将在此自动生成随时间变化的趋势曲线。
+        style={[
+          styles.emptyCard,
+          compact && { padding: 14 },
+          { backgroundColor: palette.card, borderColor: palette.border },
+        ]}>
+        <Text style={[styles.emptyTitle, compact && { fontSize: 14 }, { color: palette.text }]}>
+          暂无「{indicatorName}」记录
         </Text>
-      </View>
+        {!compact && (
+          <Text style={[styles.emptySub, { color: palette.textMuted }]}>
+            导入或录入检查报告后，将在此自动生成随时间变化的趋势曲线。
+          </Text>
+        )}
+      </Pressable>
     );
   }
 
-  const height = 236;
+  const height = compact ? 152 : 238;
   const padLeft = 46;
   const padRight = 22;
-  const padTop = 28;
-  const padBottom = 38;
+  const padTop = compact ? 22 : 28;
+  const padBottom = compact ? 28 : 38;
   const plotW = Math.max(140, chartWidth - padLeft - padRight);
   const plotH = height - padTop - padBottom;
 
-  const latestRefLow = points[points.length - 1]?.refLow;
-  const latestRefHigh = points[points.length - 1]?.refHigh;
+  const latestPoint = points[points.length - 1];
+  const prevPoint = points.length >= 2 ? points[points.length - 2] : null;
+  const latestDelta = prevPoint ? latestPoint.value - prevPoint.value : null;
+  const latestRefLow = latestPoint?.refLow;
+  const latestRefHigh = latestPoint?.refHigh;
 
-  const numericValues = points.map((p) => p.value);
-  if (latestRefLow !== null && latestRefLow !== undefined) numericValues.push(latestRefLow);
-  if (latestRefHigh !== null && latestRefHigh !== undefined) numericValues.push(latestRefHigh);
+  const pointValues = points.map((p) => p.value);
+  const rawDataMin = Math.min(...pointValues);
+  const rawDataMax = Math.max(...pointValues);
+
+  const numericValues = [...pointValues];
+  if (!compact) {
+    if (latestRefLow !== null && latestRefLow !== undefined) numericValues.push(latestRefLow);
+    if (latestRefHigh !== null && latestRefHigh !== undefined) numericValues.push(latestRefHigh);
+  }
+  if (alertRule?.enabled) {
+    if (alertRule.minCritical !== null && rawDataMin <= Math.max(alertRule.minCritical * 2.5, alertRule.minCritical + 30)) {
+      numericValues.push(alertRule.minCritical);
+    }
+    if (alertRule.maxCritical !== null && rawDataMax >= alertRule.maxCritical * 0.6) {
+      numericValues.push(alertRule.maxCritical);
+    }
+  }
 
   const rawMin = Math.min(...numericValues);
   const rawMax = Math.max(...numericValues);
-  const span = rawMax - rawMin || Math.max(1, rawMax * 0.2);
+  const span = rawMax - rawMin || Math.max(0.1, rawMax * 0.25);
   const minVal = Math.max(0, rawMin - span * 0.16);
   const maxVal = rawMax + span * 0.16;
   const effectiveSpan = maxVal - minVal || 1;
@@ -115,7 +164,7 @@ export function BloodTrendChart({
       ? `${linePath} L ${coords[coords.length - 1].x.toFixed(1)} ${(padTop + plotH).toFixed(1)} L ${coords[0].x.toFixed(1)} ${(padTop + plotH).toFixed(1)} Z`
       : '';
 
-  const yTicks = [minVal, minVal + effectiveSpan / 2, maxVal];
+  const yTicks = compact ? [minVal, maxVal] : [minVal, minVal + effectiveSpan / 2, maxVal];
   const hasRefBand =
     latestRefLow !== null &&
     latestRefLow !== undefined &&
@@ -123,9 +172,20 @@ export function BloodTrendChart({
     latestRefHigh !== undefined &&
     latestRefHigh > latestRefLow;
 
-  const refTopY = hasRefBand ? getY(latestRefHigh!) : 0;
-  const refBottomY = hasRefBand ? getY(latestRefLow!) : 0;
+  const refTopY = hasRefBand ? Math.max(padTop, Math.min(padTop + plotH, getY(latestRefHigh!))) : 0;
+  const refBottomY = hasRefBand
+    ? Math.max(padTop, Math.min(padTop + plotH, getY(latestRefLow!)))
+    : 0;
+
+  const minCritY =
+    alertRule?.enabled && alertRule.minCritical !== null ? getY(alertRule.minCritical) : null;
+  const maxCritY =
+    alertRule?.enabled && alertRule.maxCritical !== null ? getY(alertRule.maxCritical) : null;
+
   const selected = points[Math.min(selectedIndex, points.length - 1)];
+  const selectedEval = selected
+    ? evaluateIndicatorAlert(selected.value, selected.refLow, selected.refHigh, alertRule)
+    : null;
   const selectedEventRelation = selected ? findNearestEventForDate(selected.reportDate, events) : null;
 
   // Map milestone dates onto the chart X-axis using piecewise-linear interpolation between report points
@@ -165,7 +225,7 @@ export function BloodTrendChart({
     rawPlotted.push({ milestone: m, x: mx, isPriorEdge: false });
   }
 
-  if (closestPrior && rawPlotted.every((pm) => pm.x > padLeft + 16)) {
+  if (!compact && closestPrior && rawPlotted.every((pm) => pm.x > padLeft + 16)) {
     const samePriorDate = priorMilestones.filter((m) => m.date === closestPrior!.milestone.date);
     for (const pm of samePriorDate) {
       rawPlotted.unshift({
@@ -176,7 +236,6 @@ export function BloodTrendChart({
     }
   }
 
-  // Group milestones sharing the same/nearby X coordinate so labels never overlap and taps show all of them
   rawPlotted.sort((a, b) => a.x - b.x);
   const groupedMilestones: Array<{
     groupId: string;
@@ -205,259 +264,369 @@ export function BloodTrendChart({
   const activeGroup =
     groupedMilestones.find((g) => g.groupId === selectedMilestoneId) ?? null;
 
+  const latestEval = evaluateIndicatorAlert(
+    latestPoint.value,
+    latestPoint.refLow,
+    latestPoint.refHigh,
+    alertRule
+  );
+
   return (
-    <View
+    <Pressable
+      disabled={!compact || !onPressCompact}
+      onPress={onPressCompact}
       onLayout={handleLayout}
-      style={[styles.card, { backgroundColor: palette.card, borderColor: palette.border }]}>
+      style={[
+        styles.card,
+        compact && { paddingTop: 11, paddingBottom: 8 },
+        {
+          backgroundColor: palette.card,
+          borderColor: latestEval.isCritical ? '#DC2626' : palette.border,
+        },
+      ]}>
       <View style={styles.headerRow}>
-        <View>
-          <Text style={[styles.title, { color: palette.text }]}>{indicatorName} 趋势</Text>
-          {hasRefBand && (
+        <View style={{ flex: 1 }}>
+          <Text style={[styles.title, compact && { fontSize: 14 }, { color: palette.text }]}>
+            {indicatorName} {compact ? `(${indicatorCode})` : '趋势'}
+          </Text>
+          {!compact && hasRefBand && (
             <Text style={[styles.refSubtitle, { color: palette.textSecondary }]}>
               参考区间：{latestRefLow} ~ {latestRefHigh} {selected.unit}
             </Text>
           )}
         </View>
-        <View style={styles.legendRow}>
-          <View style={[styles.legendBox, { backgroundColor: 'rgba(16, 185, 129, 0.22)' }]} />
-          <Text style={[styles.legendText, { color: palette.textSecondary }]}>正常区间</Text>
-        </View>
+
+        {compact ? (
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+            <Text
+              style={{
+                fontSize: 15,
+                fontWeight: '800',
+                color: latestEval.isCritical ? '#DC2626' : palette.text,
+              }}>
+              {formatIndicatorValue(latestPoint.value, indicatorCode)}{' '}
+              <Text style={{ fontSize: 10, fontWeight: '500', color: palette.textMuted }}>
+                {latestPoint.unit}
+              </Text>
+            </Text>
+            {latestDelta !== null && latestDelta !== 0 && (
+              <Text
+                style={{
+                  fontSize: 11,
+                  fontWeight: '700',
+                  color: latestDelta > 0 ? '#059669' : '#D97706',
+                }}>
+                {latestDelta > 0 ? '+' : ''}
+                {formatIndicatorValue(latestDelta, indicatorCode)}
+              </Text>
+            )}
+            <FlagBadge
+              flag={latestPoint.flag}
+              critical={latestEval.isCritical}
+              criticalDirection={latestEval.criticalReason}
+              compact
+            />
+          </View>
+        ) : (
+          <View style={styles.legendRow}>
+            <View style={[styles.legendBox, { backgroundColor: 'rgba(16, 185, 129, 0.22)' }]} />
+            <Text style={[styles.legendText, { color: palette.textSecondary }]}>正常带</Text>
+            {alertRule?.enabled && (alertRule.minCritical !== null || alertRule.maxCritical !== null) && (
+              <>
+                <View style={[styles.legendLineRed]} />
+                <Text style={[styles.legendText, { color: '#DC2626', fontWeight: '700' }]}>
+                  警戒线
+                </Text>
+              </>
+            )}
+          </View>
+        )}
       </View>
 
       <View style={{ position: 'relative', width: chartWidth, height }}>
         <Svg width={chartWidth} height={height}>
-        <Defs>
-          <LinearGradient id="trendAreaGrad" x1="0" y1="0" x2="0" y2="1">
-            <Stop offset="0" stopColor={palette.primary} stopOpacity="0.22" />
-            <Stop offset="1" stopColor={palette.primary} stopOpacity="0.01" />
-          </LinearGradient>
-        </Defs>
+          <Defs>
+            <LinearGradient id={`trendGrad_${indicatorCode}`} x1="0" y1="0" x2="0" y2="1">
+              <Stop offset="0" stopColor={palette.primary} stopOpacity="0.22" />
+              <Stop offset="1" stopColor={palette.primary} stopOpacity="0.01" />
+            </LinearGradient>
+          </Defs>
 
-        {/* Horizontal grid + Y ticks */}
-        {yTicks.map((tick, idx) => {
-          const y = getY(tick);
-          return (
-            <G key={idx}>
+          {/* Horizontal grid + Y ticks */}
+          {yTicks.map((tick, idx) => {
+            const y = getY(tick);
+            return (
+              <G key={idx}>
+                <Line
+                  x1={padLeft}
+                  y1={y}
+                  x2={padLeft + plotW}
+                  y2={y}
+                  stroke={palette.border}
+                  strokeWidth={1}
+                  strokeDasharray="3,3"
+                />
+                <SvgText
+                  x={padLeft - 6}
+                  y={y + 4}
+                  fontSize={10}
+                  fill={palette.textMuted}
+                  textAnchor="end">
+                  {formatIndicatorValue(tick, indicatorCode)}
+                </SvgText>
+              </G>
+            );
+          })}
+
+          {/* Normal reference band */}
+          {hasRefBand && refBottomY > refTopY && (
+            <G>
+              <Rect
+                x={padLeft}
+                y={refTopY}
+                width={plotW}
+                height={Math.max(2, refBottomY - refTopY)}
+                fill="rgba(16, 185, 129, 0.12)"
+              />
               <Line
                 x1={padLeft}
-                y1={y}
+                y1={refTopY}
                 x2={padLeft + plotW}
-                y2={y}
-                stroke={palette.border}
+                y2={refTopY}
+                stroke="#10B981"
                 strokeWidth={1}
-                strokeDasharray="3,3"
+                strokeDasharray="4,4"
+                opacity={0.55}
               />
-              <SvgText
-                x={padLeft - 6}
-                y={y + 4}
-                fontSize={10}
-                fill={palette.textMuted}
-                textAnchor="end">
-                {formatIndicatorValue(tick, indicatorCode)}
-              </SvgText>
-            </G>
-          );
-        })}
-
-        {/* Normal reference band */}
-        {hasRefBand && (
-          <G>
-            <Rect
-              x={padLeft}
-              y={refTopY}
-              width={plotW}
-              height={Math.max(2, refBottomY - refTopY)}
-              fill="rgba(16, 185, 129, 0.13)"
-            />
-            <Line
-              x1={padLeft}
-              y1={refTopY}
-              x2={padLeft + plotW}
-              y2={refTopY}
-              stroke="#10B981"
-              strokeWidth={1}
-              strokeDasharray="4,4"
-              opacity={0.65}
-            />
-            <Line
-              x1={padLeft}
-              y1={refBottomY}
-              x2={padLeft + plotW}
-              y2={refBottomY}
-              stroke="#10B981"
-              strokeWidth={1}
-              strokeDasharray="4,4"
-              opacity={0.65}
-            />
-          </G>
-        )}
-
-        {/* Event & medication milestone vertical markers (grouped by X position) */}
-        {groupedMilestones.map((group, gIdx) => {
-          const hasEvent = group.items.some((m) => m.kind === 'event');
-          const allMedication = group.items.every((m) => m.kind === 'medication');
-          const mColor = hasEvent ? '#7C3AED' : palette.info;
-          const isActive = selectedMilestoneId === group.groupId;
-
-          let shortLabel = '';
-          if (group.items.length === 1) {
-            const t = group.items[0].title;
-            shortLabel = t.length > 5 ? `${t.slice(0, 5)}…` : t;
-          } else if (allMedication) {
-            shortLabel = `${group.items.length}项用药`;
-          } else if (group.items.every((m) => m.kind === 'event')) {
-            shortLabel = `${group.items.length}个事件`;
-          } else {
-            shortLabel = `${group.items.length}个节点`;
-          }
-
-          const nearLeft = group.x < padLeft + 38;
-          const nearRight = group.x > padLeft + plotW - 38;
-          const textAnchor = nearLeft ? 'start' : nearRight ? 'end' : 'middle';
-          const textX = nearLeft
-            ? Math.max(padLeft + 2, group.x - 4)
-            : nearRight
-              ? Math.min(padLeft + plotW - 2, group.x + 4)
-              : group.x;
-          const prevGroup = gIdx > 0 ? groupedMilestones[gIdx - 1] : null;
-          const labelY = prevGroup && group.x - prevGroup.x < 68 && gIdx % 2 === 1 ? padTop - 17 : padTop - 7;
-
-          return (
-            <G key={group.groupId}>
               <Line
-                x1={group.x}
-                y1={padTop + 6}
-                x2={group.x}
-                y2={padTop + plotH}
-                stroke={mColor}
-                strokeWidth={isActive ? 2 : 1.2}
-                strokeDasharray="3,3"
-                opacity={isActive ? 0.95 : 0.7}
+                x1={padLeft}
+                y1={refBottomY}
+                x2={padLeft + plotW}
+                y2={refBottomY}
+                stroke="#10B981"
+                strokeWidth={1}
+                strokeDasharray="4,4"
+                opacity={0.55}
               />
-              <Circle
-                cx={group.x}
-                cy={padTop + 5}
-                r={group.items.length > 1 ? 7 : isActive ? 5 : 4}
-                fill={mColor}
-                stroke={palette.card}
-                strokeWidth={1.5}
+            </G>
+          )}
+
+          {/* Personal Critical Threshold Red Dashed Lines */}
+          {minCritY !== null && minCritY >= padTop - 2 && minCritY <= padTop + plotH + 2 && (
+            <G>
+              <Line
+                x1={padLeft}
+                y1={minCritY}
+                x2={padLeft + plotW}
+                y2={minCritY}
+                stroke="#DC2626"
+                strokeWidth={1.4}
+                strokeDasharray="5,3"
               />
-              {group.items.length > 1 && (
-                <SvgText
-                  x={group.x}
-                  y={padTop + 8}
-                  fontSize={8}
-                  fontWeight="800"
-                  fill="#FFFFFF"
-                  textAnchor="middle">
-                  {group.items.length}
-                </SvgText>
-              )}
               <SvgText
-                x={textX}
-                y={labelY}
+                x={padLeft + plotW - 2}
+                y={Math.max(padTop + 9, minCritY - 3)}
                 fontSize={9}
-                fontWeight={isActive ? '700' : '600'}
-                fill={mColor}
-                textAnchor={textAnchor}>
-                {group.isPriorEdge ? `←${shortLabel}` : shortLabel}
+                fontWeight="700"
+                fill="#DC2626"
+                textAnchor="end">
+                警戒≤{alertRule?.minCritical}
               </SvgText>
             </G>
-          );
-        })}
+          )}
+          {maxCritY !== null && maxCritY >= padTop - 2 && maxCritY <= padTop + plotH + 2 && (
+            <G>
+              <Line
+                x1={padLeft}
+                y1={maxCritY}
+                x2={padLeft + plotW}
+                y2={maxCritY}
+                stroke="#DC2626"
+                strokeWidth={1.4}
+                strokeDasharray="5,3"
+              />
+              <SvgText
+                x={padLeft + plotW - 2}
+                y={Math.min(padTop + plotH - 3, maxCritY + 10)}
+                fontSize={9}
+                fontWeight="700"
+                fill="#DC2626"
+                textAnchor="end">
+                警戒≥{alertRule?.maxCritical}
+              </SvgText>
+            </G>
+          )}
 
-        {/* Area & line */}
-        {areaPath ? <Path d={areaPath} fill="url(#trendAreaGrad)" /> : null}
-        {points.length > 1 && (
-          <Path d={linePath} fill="none" stroke={palette.primary} strokeWidth={2.5} />
-        )}
+          {/* Event / Intervention / Medication / Dose-change vertical markers */}
+          {groupedMilestones.map((group, gIdx) => {
+            const primaryItem =
+              group.items.find((m) => m.kind === 'intervention') ??
+              group.items.find((m) => m.kind === 'event') ??
+              group.items.find((m) => m.kind === 'dose_change') ??
+              group.items[0];
+            const mColor = getMilestoneColor(primaryItem.kind, palette.info);
+            const isActive = selectedMilestoneId === group.groupId;
 
-        {/* Points & X-axis labels */}
-        {coords.map((c, idx) => {
-          const isSelected = idx === Math.min(selectedIndex, points.length - 1);
-          const dotColor =
-            c.point.flag === 'high'
-              ? palette.high
-              : c.point.flag === 'low'
-                ? palette.low
-                : palette.primary;
+            let shortLabel = '';
+            if (group.items.length === 1) {
+              const t = group.items[0].title;
+              shortLabel = t.length > 5 ? `${t.slice(0, 5)}…` : t;
+            } else if (group.items.some((m) => m.kind === 'intervention')) {
+              shortLabel = `输血/处置(${group.items.length})`;
+            } else {
+              shortLabel = `${group.items.length}个节点`;
+            }
 
-          const showXLabel =
-            points.length <= 5 ||
-            idx === 0 ||
-            idx === points.length - 1 ||
-            idx === Math.floor(points.length / 2);
+            const nearLeft = group.x < padLeft + 38;
+            const nearRight = group.x > padLeft + plotW - 38;
+            const textAnchor = nearLeft ? 'start' : nearRight ? 'end' : 'middle';
+            const textX = nearLeft
+              ? Math.max(padLeft + 2, group.x - 4)
+              : nearRight
+                ? Math.min(padLeft + plotW - 2, group.x + 4)
+                : group.x;
+            const prevGroup = gIdx > 0 ? groupedMilestones[gIdx - 1] : null;
+            const labelY =
+              prevGroup && group.x - prevGroup.x < 68 && gIdx % 2 === 1
+                ? padTop - 15
+                : padTop - 6;
 
-          return (
-            <G key={`${c.point.reportId}_${idx}`}>
-              {isSelected && (
+            return (
+              <G key={group.groupId}>
+                <Line
+                  x1={group.x}
+                  y1={padTop + 5}
+                  x2={group.x}
+                  y2={padTop + plotH}
+                  stroke={mColor}
+                  strokeWidth={isActive ? 2 : 1.2}
+                  strokeDasharray="3,3"
+                  opacity={isActive ? 0.95 : 0.72}
+                />
+                <Circle
+                  cx={group.x}
+                  cy={padTop + 4}
+                  r={compact ? 3.5 : group.items.length > 1 ? 6.5 : isActive ? 5 : 4}
+                  fill={mColor}
+                  stroke={palette.card}
+                  strokeWidth={1.2}
+                />
+                {!compact && (
+                  <SvgText
+                    x={textX}
+                    y={labelY}
+                    fontSize={9}
+                    fontWeight={isActive ? '700' : '600'}
+                    fill={mColor}
+                    textAnchor={textAnchor}>
+                    {group.isPriorEdge ? `←${shortLabel}` : shortLabel}
+                  </SvgText>
+                )}
+              </G>
+            );
+          })}
+
+          {/* Area & line */}
+          {areaPath ? <Path d={areaPath} fill={`url(#trendGrad_${indicatorCode})`} /> : null}
+          {points.length > 1 && (
+            <Path
+              d={linePath}
+              fill="none"
+              stroke={palette.primary}
+              strokeWidth={compact ? 2 : 2.5}
+            />
+          )}
+
+          {/* Points & X-axis labels */}
+          {coords.map((c, idx) => {
+            const isSelected = !compact && idx === Math.min(selectedIndex, points.length - 1);
+            const ptEval = evaluateIndicatorAlert(
+              c.point.value,
+              c.point.refLow,
+              c.point.refHigh,
+              alertRule
+            );
+            const dotColor = ptEval.isCritical
+              ? '#DC2626'
+              : c.point.flag === 'high'
+                ? palette.high
+                : c.point.flag === 'low'
+                  ? palette.low
+                  : palette.primary;
+
+            const showXLabel =
+              points.length <= 5 ||
+              idx === 0 ||
+              idx === points.length - 1 ||
+              idx === Math.floor(points.length / 2);
+
+            return (
+              <G key={`${c.point.reportId}_${idx}`}>
+                {isSelected && (
+                  <Circle cx={c.x} cy={c.y} r={10} fill={dotColor} opacity={0.18} />
+                )}
                 <Circle
                   cx={c.x}
                   cy={c.y}
-                  r={10}
+                  r={compact ? 3.5 : isSelected ? 6 : 4.5}
                   fill={dotColor}
-                  opacity={0.18}
+                  stroke={palette.card}
+                  strokeWidth={compact ? 1.5 : 2}
                 />
-              )}
-              <Circle
-                cx={c.x}
-                cy={c.y}
-                r={isSelected ? 6 : 4.5}
-                fill={dotColor}
-                stroke={palette.card}
-                strokeWidth={2}
-              />
-              {showXLabel && (
-                <SvgText
-                  x={c.x}
-                  y={height - 12}
-                  fontSize={10}
-                  fill={isSelected ? palette.text : palette.textMuted}
-                  fontWeight={isSelected ? '700' : '400'}
-                  textAnchor="middle">
-                  {c.point.reportDate.slice(5)}
-                </SvgText>
-              )}
-            </G>
-          );
-        })}
+                {showXLabel && (
+                  <SvgText
+                    x={c.x}
+                    y={height - (compact ? 8 : 12)}
+                    fontSize={compact ? 9 : 10}
+                    fill={isSelected ? palette.text : palette.textMuted}
+                    fontWeight={isSelected ? '700' : '400'}
+                    textAnchor="middle">
+                    {c.point.reportDate.slice(5)}
+                  </SvgText>
+                )}
+              </G>
+            );
+          })}
         </Svg>
-        {coords.map((c, idx) => (
-          <Pressable
-            key={`hit_${c.point.reportId}_${idx}`}
-            onPress={() => setSelectedIndex(idx)}
-            accessibilityLabel={`查看 ${c.point.reportDate} 数据点`}
-            style={{
-              position: 'absolute',
-              left: c.x - 18,
-              top: c.y - 18,
-              width: 36,
-              height: 36,
-              borderRadius: 18,
-            }}
-          />
-        ))}
-        {groupedMilestones.map((group) => (
-          <Pressable
-            key={`mhit_${group.groupId}`}
-            onPress={() =>
-              setSelectedMilestoneId((prev) => (prev === group.groupId ? null : group.groupId))
-            }
-            accessibilityLabel={`查看节点 ${group.items.map((m) => m.title).join('、')}`}
-            style={{
-              position: 'absolute',
-              left: group.x - 18,
-              top: 0,
-              width: 36,
-              height: 36,
-              borderRadius: 18,
-            }}
-          />
-        ))}
+
+        {!compact &&
+          coords.map((c, idx) => (
+            <Pressable
+              key={`hit_${c.point.reportId}_${idx}`}
+              onPress={() => setSelectedIndex(idx)}
+              accessibilityLabel={`查看 ${c.point.reportDate} 数据点`}
+              style={{
+                position: 'absolute',
+                left: c.x - 18,
+                top: c.y - 18,
+                width: 36,
+                height: 36,
+                borderRadius: 18,
+              }}
+            />
+          ))}
+        {!compact &&
+          groupedMilestones.map((group) => (
+            <Pressable
+              key={`mhit_${group.groupId}`}
+              onPress={() =>
+                setSelectedMilestoneId((prev) => (prev === group.groupId ? null : group.groupId))
+              }
+              accessibilityLabel={`查看节点 ${group.items.map((m) => m.title).join('、')}`}
+              style={{
+                position: 'absolute',
+                left: group.x - 18,
+                top: 0,
+                width: 36,
+                height: 36,
+                borderRadius: 18,
+              }}
+            />
+          ))}
       </View>
 
-      {/* Selected point details bar */}
-      {selected && (
+      {/* Selected point details bar (Full chart only) */}
+      {!compact && selected && (
         <View
           style={[
             styles.selectedBar,
@@ -479,22 +648,22 @@ export function BloodTrendChart({
               </Text>
             </Text>
           </View>
-          <FlagBadge flag={selected.flag} />
+          <FlagBadge
+            flag={selected.flag}
+            critical={selectedEval?.isCritical}
+            criticalDirection={selectedEval?.criticalReason}
+          />
         </View>
       )}
 
-      {/* Selected milestone details bar (renders all items at this date) */}
-      {activeGroup && (
+      {/* Selected milestone details bar */}
+      {!compact && activeGroup && (
         <View
           style={[
             styles.milestoneBar,
             {
-              backgroundColor: activeGroup.items.some((m) => m.kind === 'event')
-                ? 'rgba(124, 58, 237, 0.08)'
-                : palette.infoSoft,
-              borderColor: activeGroup.items.some((m) => m.kind === 'event')
-                ? '#7C3AED'
-                : palette.info,
+              backgroundColor: palette.cardAlt,
+              borderColor: palette.border,
               gap: 4,
             },
           ]}>
@@ -504,14 +673,14 @@ export function BloodTrendChart({
               style={{
                 fontSize: 12,
                 fontWeight: '700',
-                color: item.kind === 'event' ? '#7C3AED' : palette.info,
+                color: getMilestoneColor(item.kind, palette.info),
               }}>
-              {item.kind === 'event' ? '事件节点' : '开始用药'} · {item.date} · {item.title}
+              [{getMilestoneKindLabel(item.kind)}] {item.date} · {item.title}
             </Text>
           ))}
         </View>
       )}
-    </View>
+    </Pressable>
   );
 }
 
@@ -545,6 +714,7 @@ const styles = StyleSheet.create({
     alignItems: 'flex-start',
     paddingHorizontal: 16,
     marginBottom: 4,
+    gap: 8,
   },
   title: {
     fontSize: 16,
@@ -557,15 +727,22 @@ const styles = StyleSheet.create({
   legendRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    gap: 5,
     marginTop: 2,
   },
   legendBox: {
-    width: 12,
-    height: 12,
+    width: 11,
+    height: 11,
     borderRadius: 3,
     borderWidth: 1,
     borderColor: '#10B981',
+  },
+  legendLineRed: {
+    width: 12,
+    height: 0,
+    borderTopWidth: 2,
+    borderColor: '#DC2626',
+    marginLeft: 4,
   },
   legendText: {
     fontSize: 11,

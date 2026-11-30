@@ -4,6 +4,10 @@ export type IndicatorCategory =
   | 'plt'
   | 'inflammation'
   | 'biochem'
+  | 'electrolyte'
+  | 'drug_level'
+  | 'infection'
+  | 'bone_marrow'
   | 'coagulation'
   | 'custom';
 
@@ -29,7 +33,14 @@ export type AbnormalFlag = 'normal' | 'high' | 'low';
 
 export type ReportSourceType = 'pdf' | 'image' | 'text' | 'manual' | 'sample';
 
-export type ReportType = 'blood_routine' | 'biochemistry' | 'coagulation' | 'other';
+export type ReportType =
+  | 'blood_routine'
+  | 'biochemistry'
+  | 'drug_level'
+  | 'infection'
+  | 'bone_marrow'
+  | 'coagulation'
+  | 'other';
 
 export interface IndicatorDefinition {
   code: string;
@@ -68,6 +79,9 @@ export interface ReportRecord {
   patientNote: string;
   sourceType: ReportSourceType;
   sourceFileName: string | null;
+  pinned?: boolean;
+  treatmentStage?: string;
+  attachments?: string[];
   createdAt: string;
 }
 
@@ -86,8 +100,24 @@ export interface TrendPoint {
   flag: AbnormalFlag;
 }
 
-export type MedicationScheduleType = 'daily' | 'interval_days' | 'weekdays';
+export type MedicationScheduleType = 'daily' | 'interval_days' | 'weekdays' | 'cycle_days';
 export type MedicationDoseStatus = 'taken' | 'skipped' | 'none';
+export type MedicationMealTag =
+  | 'none'
+  | 'fasting'
+  | 'before_meal'
+  | 'with_meal'
+  | 'after_meal'
+  | 'bedtime'
+  | 'strict_q12h';
+
+export interface MedicationDoseChange {
+  id: string;
+  dateStr: string; // YYYY-MM-DD
+  previousSummary: string;
+  nextSummary: string;
+  reason: string;
+}
 
 export interface MedicationPlan {
   id: string;
@@ -100,6 +130,11 @@ export interface MedicationPlan {
   scheduleType?: MedicationScheduleType; // defaults to 'daily'
   intervalDays?: number; // e.g. 2 means every 2 days starting from startDate
   weekdays?: number[]; // 0 (Sun) .. 6 (Sat), e.g. [1, 3, 5]
+  cycleTakeDays?: number; // e.g. 14 days on (for targeted/chemo cycles)
+  cycleRestDays?: number; // e.g. 14 days off
+  mealTag?: MedicationMealTag;
+  holdBeforeBloodDraw?: boolean; // Hold morning dose before blood draw on drug_level recheck day
+  doseHistory?: MedicationDoseChange[];
   reminderEnabled: boolean;
   notificationIds: string[];
   startDate: string; // YYYY-MM-DD
@@ -141,6 +176,32 @@ export interface HealthEvent {
   icon?: string;
   color?: string;
   pinned?: boolean;
+  createdAt: string;
+}
+
+export type MedicalInterventionType =
+  | 'rbc_transfusion'
+  | 'plt_transfusion'
+  | 'gcsf'
+  | 'tpo'
+  | 'bone_marrow_puncture';
+
+export type RashSeverity = 'none' | 'mild' | 'moderate' | 'severe';
+
+export interface DailyHealthLog {
+  id: string;
+  profileId?: string;
+  dateStr: string; // YYYY-MM-DD
+  temperature: number | null; // °C
+  weightKg: number | null; // kg
+  diarrheaCount: number | null; // times/day
+  rashSeverity?: RashSeverity;
+  mucosaPain?: boolean;
+  bleedingSign?: boolean;
+  nauseaVomiting?: boolean;
+  interventions: MedicalInterventionType[];
+  interventionNote: string;
+  note: string;
   createdAt: string;
 }
 
@@ -197,6 +258,7 @@ export interface BackupPayload {
   medications: MedicationPlan[];
   medicationLogs: MedicationLog[];
   events?: HealthEvent[];
+  healthLogs?: DailyHealthLog[];
   aiSettings?: AISettings;
   alertRules?: IndicatorAlertRule[];
   recheckPlans?: RecheckPlan[];

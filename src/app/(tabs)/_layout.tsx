@@ -52,7 +52,7 @@ export default function TabsLayout() {
         name="reports"
         options={{
           title: '报告',
-          headerTitle: '血常规报告',
+          headerTitle: '检查报告',
           tabBarIcon: ({ color, focused }) => (
             <Ionicons
               name={focused ? 'document-text' : 'document-text-outline'}

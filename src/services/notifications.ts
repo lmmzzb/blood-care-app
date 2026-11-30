@@ -56,6 +56,8 @@ export async function scheduleMedicationReminders(params: {
   scheduleType?: MedicationScheduleType;
   intervalDays?: number;
   weekdays?: number[];
+  cycleTakeDays?: number;
+  cycleRestDays?: number;
   startDate?: string;
   endDate?: string | null;
 }): Promise<string[]> {
@@ -97,9 +99,8 @@ export async function scheduleMedicationReminders(params: {
   }
 
   if (
-    scheduleType === 'interval_days' &&
-    params.intervalDays &&
-    params.intervalDays >= 2 &&
+    ((scheduleType === 'interval_days' && params.intervalDays && params.intervalDays >= 2) ||
+      scheduleType === 'cycle_days') &&
     params.startDate
   ) {
     const todayStr = formatDateStr();
@@ -109,9 +110,11 @@ export async function scheduleMedicationReminders(params: {
       dosage: params.dosage,
       frequencyLabel: '',
       timesOfDay: params.timesOfDay,
-      scheduleType: 'interval_days',
+      scheduleType,
       intervalDays: params.intervalDays,
       weekdays: [],
+      cycleTakeDays: params.cycleTakeDays,
+      cycleRestDays: params.cycleRestDays,
       reminderEnabled: true,
       notificationIds: [],
       startDate: params.startDate,
@@ -121,7 +124,7 @@ export async function scheduleMedicationReminders(params: {
       createdAt: '',
     };
 
-    const maxDatesToSchedule = 12;
+    const maxDatesToSchedule = 16;
     for (let offset = 0; offset < 45 && ids.length < maxDatesToSchedule; offset++) {
       const targetDateStr = addDaysToDateStr(todayStr, offset);
       if (!targetDateStr || !isMedicationScheduledOnDate(mockPlan, targetDateStr)) continue;
@@ -142,7 +145,7 @@ export async function scheduleMedicationReminders(params: {
         const id = await Notifications.scheduleNotificationAsync({
           content: {
             title: `用药提醒：${params.medicationName}`,
-            body: `今日应服 ${params.dosage}（每 ${params.intervalDays} 天 · ${timeStr}）`,
+            body: `今日应服 ${params.dosage}（计划时间 ${timeStr}）`,
             sound: 'default',
           },
           trigger: {

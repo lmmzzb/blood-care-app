@@ -1,9 +1,11 @@
 import { Ionicons } from '@expo/vector-icons';
+import { Image } from 'expo-image';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import React, { useCallback, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  Modal,
   Platform,
   Pressable,
   ScrollView,
@@ -34,6 +36,7 @@ import {
   getReportById,
   listEvents,
   normalizeProfileId,
+  setReportPinned,
 } from '@/db/database';
 import type {
   CustomIndicatorDef,
@@ -53,6 +56,7 @@ export default function ReportDetailScreen() {
   const [alertRules, setAlertRules] = useState<IndicatorAlertRule[]>([]);
   const [customIndicators, setCustomIndicators] = useState<CustomIndicatorDef[]>([]);
   const [selectedEventId, setSelectedEventId] = useState<string | null>(null);
+  const [previewIdx, setPreviewIdx] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
 
   const loadReport = useCallback(async () => {
@@ -101,6 +105,15 @@ export default function ReportDetailScreen() {
     }));
   }, [report, customIndicators]);
 
+  const ruleMap = useMemo(() => new Map(alertRules.map((r) => [r.code, r])), [alertRules]);
+
+  const handleTogglePin = async () => {
+    if (!report) return;
+    const nextPinned = !report.pinned;
+    await setReportPinned(report.id, nextPinned);
+    setReport({ ...report, pinned: nextPinned });
+  };
+
   const handleDelete = () => {
     if (!report) return;
     const runDelete = async () => {
@@ -133,8 +146,6 @@ export default function ReportDetailScreen() {
     );
   }
 
-  const ruleMap = useMemo(() => new Map(alertRules.map((r) => [r.code, r])), [alertRules]);
-
   const abnormalCount = report.values.filter((v) => v.flag !== 'normal').length;
   const criticalCount = report.values.filter(
     (v) => evaluateIndicatorAlert(v.value, v.refLow, v.refHigh, ruleMap.get(v.indicatorCode)).isCritical
@@ -152,6 +163,8 @@ export default function ReportDetailScreen() {
           : `距「${activeEvent.title}」第 ${activeEventStats.days} 天`
       : null;
 
+  const attachments = report.attachments ?? [];
+
   return (
     <ScrollView
       style={[styles.container, { backgroundColor: palette.background }]}
@@ -160,7 +173,7 @@ export default function ReportDetailScreen() {
       <View style={[styles.metaCard, { backgroundColor: palette.card, borderColor: palette.border }]}>
         <View style={styles.metaTop}>
           <View style={{ flex: 1 }}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
               <Text style={[styles.metaDate, { color: palette.primary }]}>{report.reportDate}</Text>
               <View
                 style={[
@@ -179,10 +192,41 @@ export default function ReportDetailScreen() {
                   {REPORT_TYPE_LABELS[normalizeReportType(report.reportType)]}
                 </Text>
               </View>
+              {report.treatmentStage ? (
+                <View style={[styles.summaryPill, { backgroundColor: palette.primarySurface }]}>
+                  <Text style={{ fontSize: 11, fontWeight: '700', color: palette.primaryDark }}>
+                    {report.treatmentStage}
+                  </Text>
+                </View>
+              ) : null}
             </View>
             <Text style={[styles.metaHosp, { color: palette.text }]}>{report.hospitalName}</Text>
           </View>
           <View style={styles.metaActions}>
+            <Pressable
+              onPress={() => void handleTogglePin()}
+              style={[
+                styles.actionBtn,
+                {
+                  backgroundColor: report.pinned ? '#FEF3C7' : palette.cardAlt,
+                  borderWidth: 1,
+                  borderColor: report.pinned ? '#F59E0B' : palette.border,
+                },
+              ]}>
+              <Ionicons
+                name={report.pinned ? 'star' : 'star-outline'}
+                size={15}
+                color={report.pinned ? '#D97706' : palette.textSecondary}
+              />
+              <Text
+                style={{
+                  color: report.pinned ? '#B45309' : palette.textSecondary,
+                  fontSize: 12,
+                  fontWeight: '700',
+                }}>
+                {report.pinned ? '已星标' : '星标'}
+              </Text>
+            </Pressable>
             <Pressable
               onPress={() =>
                 router.push({ pathname: '/import-report', params: { editId: report.id } })
@@ -236,7 +280,7 @@ export default function ReportDetailScreen() {
           {criticalCount > 0 ? (
             <View style={[styles.summaryPill, { backgroundColor: '#DC2626' }]}>
               <Text style={{ color: '#FFFFFF', fontSize: 12, fontWeight: '700' }}>
-                重点关注 {criticalCount} 项
+                警戒线触发 {criticalCount} 项
               </Text>
             </View>
           ) : null}
@@ -284,6 +328,43 @@ export default function ReportDetailScreen() {
           </ScrollView>
         )}
       </View>
+
+      {/* Original Report Attachments Gallery */}
+      {attachments.length > 0 && (
+        <View style={[styles.groupCard, { backgroundColor: palette.card, borderColor: palette.border }]}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+              <Ionicons name="images-outline" size={17} color={palette.primary} />
+              <Text style={[styles.groupTitle, { color: palette.text, marginBottom: 0 }]}>
+                原单图片留档（{attachments.length} 张）
+              </Text>
+            </View>
+            <Text style={{ fontSize: 11, color: palette.textMuted }}>点击放大核对病理与原始描述</Text>
+          </View>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={{ gap: 10 }}>
+            {attachments.map((uri, idx) => (
+              <Pressable
+                key={`${uri}_${idx}`}
+                onPress={() => setPreviewIdx(idx)}
+                style={{ position: 'relative' }}>
+                <Image
+                  source={{ uri }}
+                  contentFit="cover"
+                  style={[styles.thumbImg, { borderColor: palette.border }]}
+                />
+                <View style={styles.thumbBadge}>
+                  <Text style={{ color: '#FFFFFF', fontSize: 10, fontWeight: '700' }}>
+                    第 {idx + 1} 页
+                  </Text>
+                </View>
+              </Pressable>
+            ))}
+          </ScrollView>
+        </View>
+      )}
 
       {/* Categorized Indicators */}
       {grouped.map((group) => (
@@ -353,6 +434,56 @@ export default function ReportDetailScreen() {
       ))}
 
       <MedicalDisclaimer />
+
+      {/* Fullscreen Original Sheet Preview Modal */}
+      <Modal
+        visible={previewIdx !== null}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setPreviewIdx(null)}>
+        <View style={styles.viewerOverlay}>
+          <View style={styles.viewerTopBar}>
+            <Text style={{ color: '#FFFFFF', fontSize: 14, fontWeight: '700' }}>
+              原单预览（{(previewIdx ?? 0) + 1} / {attachments.length}）
+            </Text>
+            <Pressable onPress={() => setPreviewIdx(null)} style={styles.viewerCloseBtn}>
+              <Ionicons name="close" size={22} color="#FFFFFF" />
+            </Pressable>
+          </View>
+          {previewIdx !== null && attachments[previewIdx] ? (
+            <Image
+              source={{ uri: attachments[previewIdx] }}
+              contentFit="contain"
+              style={styles.viewerImage}
+            />
+          ) : null}
+          {attachments.length > 1 && previewIdx !== null && (
+            <View style={styles.viewerNavRow}>
+              <Pressable
+                disabled={previewIdx <= 0}
+                onPress={() => setPreviewIdx((p) => (p !== null && p > 0 ? p - 1 : p))}
+                style={[styles.viewerNavBtn, previewIdx <= 0 && { opacity: 0.35 }]}>
+                <Ionicons name="chevron-back" size={18} color="#FFFFFF" />
+                <Text style={{ color: '#FFFFFF', fontSize: 13, fontWeight: '700' }}>上一页</Text>
+              </Pressable>
+              <Pressable
+                disabled={previewIdx >= attachments.length - 1}
+                onPress={() =>
+                  setPreviewIdx((p) =>
+                    p !== null && p < attachments.length - 1 ? p + 1 : p
+                  )
+                }
+                style={[
+                  styles.viewerNavBtn,
+                  previewIdx >= attachments.length - 1 && { opacity: 0.35 },
+                ]}>
+                <Text style={{ color: '#FFFFFF', fontSize: 13, fontWeight: '700' }}>下一页</Text>
+                <Ionicons name="chevron-forward" size={18} color="#FFFFFF" />
+              </Pressable>
+            </View>
+          )}
+        </View>
+      </Modal>
     </ScrollView>
   );
 }
@@ -365,12 +496,12 @@ const styles = StyleSheet.create({
   metaTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10 },
   metaDate: { fontSize: 13, fontWeight: '700' },
   metaHosp: { fontSize: 18, fontWeight: '800', marginTop: 2 },
-  metaActions: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  metaActions: { flexDirection: 'row', alignItems: 'center', gap: 5, flexWrap: 'wrap', justifyContent: 'flex-end' },
   actionBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    paddingHorizontal: 10,
+    paddingHorizontal: 9,
     paddingVertical: 6,
     borderRadius: 8,
   },
@@ -384,6 +515,21 @@ const styles = StyleSheet.create({
     paddingVertical: 4,
     borderRadius: 999,
     borderWidth: 1,
+  },
+  thumbImg: {
+    width: 96,
+    height: 124,
+    borderRadius: 10,
+    borderWidth: 1,
+  },
+  thumbBadge: {
+    position: 'absolute',
+    bottom: 6,
+    left: 6,
+    backgroundColor: 'rgba(15, 23, 42, 0.72)',
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 6,
   },
   groupCard: { borderRadius: 16, borderWidth: 1, padding: 14, gap: 4 },
   groupTitle: { fontSize: 15, fontWeight: '800', marginBottom: 6 },
@@ -408,4 +554,43 @@ const styles = StyleSheet.create({
   valWrap: { alignItems: 'flex-end' },
   indVal: { fontSize: 16, fontWeight: '800' },
   indUnit: { fontSize: 10 },
+  viewerOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(2, 6, 23, 0.94)',
+    justifyContent: 'space-between',
+    paddingVertical: 36,
+    paddingHorizontal: 16,
+  },
+  viewerTopBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  viewerCloseBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: 'rgba(255,255,255,0.16)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  viewerImage: {
+    flex: 1,
+    width: '100%',
+    marginVertical: 12,
+  },
+  viewerNavRow: {
+    flexDirection: 'row',
+    justifyContent: 'center',
+    gap: 20,
+  },
+  viewerNavBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+    borderRadius: 999,
+    backgroundColor: 'rgba(255,255,255,0.18)',
+  },
 });

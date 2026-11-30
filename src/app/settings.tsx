@@ -223,7 +223,7 @@ export default function SettingsScreen() {
     setShowIndicatorPicker(false);
   };
 
-  const handleAppendRulePreset = (typeKey: 'blood_routine' | 'biochemistry' | 'coagulation') => {
+  const handleAppendRulePreset = (typeKey: Exclude<ReportType, 'other'>) => {
     const presetList = ALERT_RULE_PRESETS_BY_TYPE[typeKey];
     setRuleDrafts((prev) => {
       const existing = new Set(prev.map((d) => d.code));
@@ -277,7 +277,7 @@ export default function SettingsScreen() {
 
   const handleRestoreDemo = async () => {
     await seedDemoData();
-    setMessage('已重新加载 3 份示例血常规报告与 2 个示例用药计划。');
+    setMessage('已重新加载 3 份示例检验报告与 2 个示例用药计划。');
   };
 
   const handleClearAll = () => {
@@ -289,7 +289,7 @@ export default function SettingsScreen() {
       doClear();
       return;
     }
-    Alert.alert('清空本地数据', '确定清空所有血常规报告和用药记录吗？建议先导出备份。', [
+    Alert.alert('清空本地数据', '确定清空所有检查报告和用药记录吗？建议先导出备份。', [
       { text: '取消', style: 'cancel' },
       { text: '确认清空', style: 'destructive', onPress: doClear },
     ]);
@@ -497,21 +497,42 @@ export default function SettingsScreen() {
             onPress={() => setRuleDrafts(toAlertRuleDrafts(DEFAULT_INDICATOR_ALERT_RULES))}
             style={[styles.presetChip, { borderColor: palette.border, backgroundColor: palette.cardAlt }]}>
             <Text style={{ fontSize: 11, fontWeight: '600', color: palette.textSecondary }}>
-              恢复默认规则
+              恢复默认血象警戒
             </Text>
           </Pressable>
           <Pressable
             onPress={() => handleAppendRulePreset('biochemistry')}
             style={[styles.presetChip, { borderColor: '#0284C7', backgroundColor: '#E0F2FE' }]}>
             <Text style={{ fontSize: 11, fontWeight: '700', color: '#0369A1' }}>
-              + 追加肝肾功预设
+              + 肝肾电解质预设
+            </Text>
+          </Pressable>
+          <Pressable
+            onPress={() => handleAppendRulePreset('drug_level')}
+            style={[styles.presetChip, { borderColor: '#6D28D9', backgroundColor: '#EDE9FE' }]}>
+            <Text style={{ fontSize: 11, fontWeight: '700', color: '#6D28D9' }}>
+              + 血药浓度预设
+            </Text>
+          </Pressable>
+          <Pressable
+            onPress={() => handleAppendRulePreset('infection')}
+            style={[styles.presetChip, { borderColor: '#B45309', backgroundColor: '#FEF3C7' }]}>
+            <Text style={{ fontSize: 11, fontWeight: '700', color: '#B45309' }}>
+              + 病原/病毒预设
+            </Text>
+          </Pressable>
+          <Pressable
+            onPress={() => handleAppendRulePreset('bone_marrow')}
+            style={[styles.presetChip, { borderColor: '#B91C1C', backgroundColor: '#FEE2E2' }]}>
+            <Text style={{ fontSize: 11, fontWeight: '700', color: '#B91C1C' }}>
+              + 骨穿/MRD预设
             </Text>
           </Pressable>
           <Pressable
             onPress={() => handleAppendRulePreset('coagulation')}
-            style={[styles.presetChip, { borderColor: '#7C3AED', backgroundColor: '#EDE9FE' }]}>
-            <Text style={{ fontSize: 11, fontWeight: '700', color: '#6D28D9' }}>
-              + 追加凝血预设
+            style={[styles.presetChip, { borderColor: '#BE185D', backgroundColor: '#FCE7F3' }]}>
+            <Text style={{ fontSize: 11, fontWeight: '700', color: '#BE185D' }}>
+              + 凝血预设
             </Text>
           </Pressable>
         </View>
@@ -534,7 +555,10 @@ export default function SettingsScreen() {
                 [
                   { key: 'all', label: '全部' },
                   { key: 'blood_routine', label: '血常规' },
-                  { key: 'biochemistry', label: '肝肾功/生化' },
+                  { key: 'biochemistry', label: '肝肾电解质' },
+                  { key: 'drug_level', label: '血药浓度' },
+                  { key: 'infection', label: '病原/病毒' },
+                  { key: 'bone_marrow', label: '骨穿/MRD' },
                   { key: 'coagulation', label: '凝血功能' },
                   { key: 'other', label: '自定义' },
                 ] as const

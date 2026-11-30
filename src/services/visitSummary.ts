@@ -7,25 +7,23 @@ import {
   getIndicatorDef,
   normalizeReportType,
 } from '@/constants/cbcIndicators';
-import { computeEventDayStats, formatDateStr } from '@/db/shared';
+import {
+  MEDICAL_INTERVENTION_LABELS,
+  MEDICATION_MEAL_TAG_LABELS,
+  RASH_SEVERITY_LABELS,
+  addDaysToDateStr,
+  computeEventDayStats,
+  formatDateStr,
+  formatMedicationScheduleSummary,
+} from '@/db/shared';
 import type {
   AbnormalFlag,
+  DailyHealthLog,
   HealthEvent,
   MedicationPlan,
   ReportValue,
   ReportWithValues,
 } from '@/types/domain';
-
-const CORE_SUMMARY_CODES = [
-  'WBC',
-  'NEUT_ABS',
-  'NEUT_PCT',
-  'LYMPH_PCT',
-  'RBC',
-  'HGB',
-  'PLT',
-  'CRP',
-];
 
 export interface ComparisonCell {
   value: number;
@@ -117,14 +115,15 @@ export function buildVisitSummaryText(params: {
   reports: ReportWithValues[];
   medications: MedicationPlan[];
   events: HealthEvent[];
+  healthLogs?: DailyHealthLog[];
   todayStr?: string;
 }): string {
   const todayStr = params.todayStr ?? formatDateStr();
-  const lines: string[] = [`【个人血常规与用药复诊摘要】（生成日期：${todayStr}）`];
+  const lines: string[] = [`【血液科随访复诊摘要】（生成日期：${todayStr}）`];
 
   if (params.events.length > 0) {
     lines.push('');
-    lines.push('一、重要节点记录');
+    lines.push('一、治疗阶段与重要节点');
     for (const ev of params.events) {
       const stats = computeEventDayStats(ev.eventDate, todayStr);
       const dayText = stats ? `（${stats.summaryText}）` : '';
@@ -137,7 +136,7 @@ export function buildVisitSummaryText(params: {
   );
 
   lines.push('');
-  lines.push('二、近期检验报告核心指标');
+  lines.push('二、近期各分类检验核心指标');
   if (sortedReports.length === 0) {
     lines.push('- 暂无检验报告记录');
   } else {
@@ -150,7 +149,7 @@ export function buildVisitSummaryText(params: {
       const latest = typed[0];
       const latestAbnormals = latest.values.filter((v) => v.flag !== 'normal');
       lines.push(
-        `【${REPORT_TYPE_LABELS[typeKey]}】最近一次：${latest.reportDate} ${latest.hospitalName}（共 ${latest.values.length} 项，异常 ${latestAbnormals.length} 项）`
+        `【${REPORT_TYPE_LABELS[typeKey]}】最新：${latest.reportDate} ${latest.hospitalName}${latest.treatmentStage ? ` [${latest.treatmentStage}]` : ''}（共 ${latest.values.length} 项，异常 ${latestAbnormals.length} 项）`
       );
 
       if (latestAbnormals.length > 0) {
@@ -160,9 +159,9 @@ export function buildVisitSummaryText(params: {
               `${v.indicatorName} ${formatIndicatorValue(v.value, v.indicatorCode)}${flagArrow(v.flag)} ${v.unit}`
           )
           .join('；');
-        lines.push(`异常提示：${abnSummary}`);
+        lines.push(`异常项：${abnSummary}`);
       } else {
-        lines.push('异常提示：本次已记录指标均在参考范围内');
+        lines.push('异常项：本次已记录指标均在参考范围内');
       }
 
       const matrix = buildReportComparisonMatrix([...typed].reverse());
@@ -173,7 +172,7 @@ export function buildVisitSummaryText(params: {
           : matrix.rows.slice(0, 8);
       if (coreRows.length > 0) {
         lines.push(
-          `近 ${matrix.columns.length} 次变化（${matrix.columns.map((c) => c.reportDate.slice(5)).join(' → ')}）：`
+          `近 ${matrix.columns.length} 次趋势（${matrix.columns.map((c) => c.reportDate.slice(5)).join(' → ')}）：`
         );
         for (const row of coreRows) {
           const series = row.cells
@@ -187,16 +186,80 @@ export function buildVisitSummaryText(params: {
     }
   }
 
+  const healthLogs = [...(params.healthLogs ?? [])].sort((a, b) =>
+    b.dateStr.localeCompare(a.dateStr)
+  );
+  const cutoff30d = addDaysToDateStr(todayStr, -30) ?? '0000-00-00';
+  const cutoff14d = addDaysToDateStr(todayStr, -14) ?? '0000-00-00';
+
+  const recentInterventions = healthLogs.filter(
+    (h) => h.dateStr >= cutoff30d && h.interventions.length > 0
+  );
+  if (recentInterventions.length > 0) {
+    lines.push('');
+    lines.push('三、近 30 天输血与升白/升板处置');
+    for (const item of recentInterventions) {
+      const names = item.interventions.map((i) => MEDICAL_INTERVENTION_LABELS[i]).join('、');
+      lines.push(
+        `- ${item.dateStr}：${names}${item.interventionNote ? `（${item.interventionNote}）` : ''}`
+      );
+    }
+  }
+
+  const recentSymptoms = healthLogs.filter(
+    (h) =>
+      h.dateStr >= cutoff14d &&
+      ((h.temperature !== null && h.temperature >= 37.3) ||
+        (h.diarrheaCount !== null && h.diarrheaCount > 0) ||
+        (h.rashSeverity && h.rashSeverity !== 'none') ||
+        h.mucosaPain ||
+        h.bleedingSign ||
+        h.nauseaVomiting ||
+        h.weightKg !== null)
+  );
+  if (recentSymptoms.length > 0) {
+    lines.push('');
+    lines.push('四、近 14 天体征与排异(GVHD)症状观察');
+    for (const item of recentSymptoms.slice(0, 8)) {
+      const parts: string[] = [];
+      if (item.temperature !== null) parts.push(`体温 ${item.temperature}℃`);
+      if (item.weightKg !== null) parts.push(`体重 ${item.weightKg}kg`);
+      if (item.diarrheaCount) parts.push(`腹泻 ${item.diarrheaCount} 次/日`);
+      if (item.rashSeverity && item.rashSeverity !== 'none') {
+        parts.push(RASH_SEVERITY_LABELS[item.rashSeverity]);
+      }
+      if (item.mucosaPain) parts.push('口腔溃疡/黏膜痛');
+      if (item.bleedingSign) parts.push('出血体征');
+      if (item.nauseaVomiting) parts.push('恶心呕吐');
+      if (item.note) parts.push(item.note);
+      lines.push(`- ${item.dateStr}：${parts.join('，')}`);
+    }
+  }
+
   const activeMeds = params.medications.filter((m) => m.active);
   lines.push('');
-  lines.push('三、当前在服药物');
+  lines.push(
+    recentInterventions.length > 0 && recentSymptoms.length > 0
+      ? '五、当前在服药物与近期调量'
+      : recentInterventions.length > 0 || recentSymptoms.length > 0
+        ? '四、当前在服药物与近期调量'
+        : '三、当前在服药物与近期调量'
+  );
   if (activeMeds.length === 0) {
     lines.push('- 暂无启用中的用药计划');
   } else {
     for (const med of activeMeds) {
+      const mealText =
+        med.mealTag && med.mealTag !== 'none' ? ` · ${MEDICATION_MEAL_TAG_LABELS[med.mealTag]}` : '';
       lines.push(
-        `- ${med.name}：${med.dosage} · ${med.frequencyLabel}（${med.timesOfDay.join(' / ')}）${med.note ? ` · ${med.note}` : ''}`
+        `- ${med.name}：${med.dosage} · ${formatMedicationScheduleSummary(med)}（${med.timesOfDay.join(' / ')}）${mealText}${med.note ? ` · ${med.note}` : ''}`
       );
+      const latestChange = med.doseHistory?.[0];
+      if (latestChange) {
+        lines.push(
+          `  ↳ 近期调量(${latestChange.dateStr})：由「${latestChange.previousSummary}」调为「${latestChange.nextSummary}」${latestChange.reason ? `（${latestChange.reason}）` : ''}`
+        );
+      }
     }
   }
 
