@@ -21,6 +21,10 @@ import {
   FormLabel,
   SelectDropdown,
 } from '@/components/FormFeedback';
+import {
+  type MedicationCelebrationData,
+  MedicationCelebrationModal,
+} from '@/components/MedicationCelebrationModal';
 import { ProfileSwitcher } from '@/components/ProfileSwitcher';
 import { useAppPalette } from '@/constants/palette';
 import {
@@ -146,6 +150,7 @@ export default function MedicationsScreen() {
   const [monthLogs, setMonthLogs] = useState<MedicationLog[]>([]);
   const [profiles, setProfiles] = useState<MemberProfile[]>([]);
   const [activeProfileId, setActiveProfileIdState] = useState<string>(DEFAULT_PROFILE_ID);
+  const [celebration, setCelebration] = useState<MedicationCelebrationData | null>(null);
 
   const todayStr = formatDateStr();
   const nowDate = new Date();
@@ -721,6 +726,32 @@ export default function MedicationsScreen() {
   ) => {
     await setDoseLogStatus(planId, dateStr, scheduledTime, status);
     await loadAll();
+    if (status === 'taken') {
+      const updatedPlans = await listMedications(activeProfileId);
+      const targetPlan = updatedPlans.find((p) => p.id === planId);
+      if (targetPlan) {
+        const logsForTargetDate =
+          dateStr === todayStr
+            ? await getLogsForDate(dateStr)
+            : await getLogsForDateRange(dateStr, dateStr);
+        const entriesForDate = buildDoseEntriesForDate(updatedPlans, logsForTargetDate, dateStr);
+        const takenCount = entriesForDate.filter((e) => e.status === 'taken').length;
+        const stockForecast = computeMedicationStockForecast(targetPlan, todayStr);
+        setCelebration({
+          key: Date.now(),
+          medicationName: targetPlan.name,
+          dosageText: formatSlotDosageText(targetPlan, scheduledTime),
+          timeStr: dateStr === todayStr ? scheduledTime : `${dateStr.slice(5)} ${scheduledTime}`,
+          takenCount,
+          totalCount: entriesForDate.length,
+          stockHint: stockForecast
+            ? stockForecast.isOutOfStock
+              ? `余药已为 0 ${stockForecast.unit}，记得补充哦`
+              : `剩余 ${stockForecast.remaining} ${stockForecast.unit} · 约可用 ${stockForecast.estimatedDaysLeft} 天`
+            : null,
+        });
+      }
+    }
   };
 
   const shiftMonth = (delta: number) => {
@@ -2114,6 +2145,8 @@ export default function MedicationsScreen() {
           </View>
         </KeyboardAvoidingView>
       </Modal>
+
+      <MedicationCelebrationModal data={celebration} onDismiss={() => setCelebration(null)} />
     </View>
   );
 }

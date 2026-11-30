@@ -48,6 +48,7 @@ src/
 │   ├── FlagBadge.tsx             # 指标异常徽标（normal / high ↑ / low ↓ + critical 重点警戒）
 │   ├── FormFeedback.tsx          # 表单校验与内嵌选择器：FormLabel (* 必填)、FieldErrorText、FormErrorSummary、SelectDropdown
 │   ├── MedicalDisclaimer.tsx     # 医疗免责声明卡片
+│   ├── MedicationCelebrationModal.tsx # 服药打卡完成居中庆祝动画弹窗（光环扩散、粒子动效与暖心鼓励文案）
 │   ├── PdfNativeBridge.tsx       # 原生端隐藏 WebView PDF.js 桥接：多页文本提取与前 3 页垂直画布拼接渲染
 │   ├── ProfileSwitcher.tsx         # 家庭成员档案横向切换栏与新建/编辑/删除成员弹窗
 │   └── VisitSummaryModal.tsx     # 一键复诊摘要预览、编辑、复制（expo-clipboard）与系统分享弹窗

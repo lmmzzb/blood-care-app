@@ -19,6 +19,10 @@ import {
 import { FlagBadge } from '@/components/FlagBadge';
 import { FieldErrorText, FormErrorSummary, FormLabel } from '@/components/FormFeedback';
 import { MedicalDisclaimer } from '@/components/MedicalDisclaimer';
+import {
+  type MedicationCelebrationData,
+  MedicationCelebrationModal,
+} from '@/components/MedicationCelebrationModal';
 import { ProfileSwitcher } from '@/components/ProfileSwitcher';
 import { VisitSummaryModal } from '@/components/VisitSummaryModal';
 import {
@@ -128,6 +132,7 @@ export default function HomeOverviewScreen() {
   const [profiles, setProfiles] = useState<MemberProfile[]>([]);
   const [activeProfileId, setActiveProfileIdState] = useState<string>(DEFAULT_PROFILE_ID);
   const [summaryOpen, setSummaryOpen] = useState(false);
+  const [celebration, setCelebration] = useState<MedicationCelebrationData | null>(null);
 
   // Add / Edit Event modal state
   const [eventModalVisible, setEventModalVisible] = useState(false);
@@ -198,7 +203,30 @@ export default function HomeOverviewScreen() {
   const handleToggleDose = async (slot: DoseSlot) => {
     const nextStatus: MedicationDoseStatus = slot.status === 'taken' ? 'none' : 'taken';
     await setDoseLogStatus(slot.plan.id, todayStr, slot.time, nextStatus);
+    const prevTaken = doseSlots.filter((s) => s.status === 'taken').length;
+    const totalCount = doseSlots.length;
     await loadOverview();
+    if (nextStatus === 'taken') {
+      const updatedPlan = (await listMedications(activeProfileId)).find(
+        (m) => m.id === slot.plan.id
+      );
+      const stockForecast = updatedPlan
+        ? computeMedicationStockForecast(updatedPlan, todayStr)
+        : null;
+      setCelebration({
+        key: Date.now(),
+        medicationName: slot.plan.name,
+        dosageText: formatSlotDosageText(slot.plan, slot.time),
+        timeStr: slot.time,
+        takenCount: Math.min(totalCount, prevTaken + 1),
+        totalCount,
+        stockHint: stockForecast
+          ? stockForecast.isOutOfStock
+            ? `余药已为 0 ${stockForecast.unit}，记得补充哦`
+            : `剩余 ${stockForecast.remaining} ${stockForecast.unit} · 约可用 ${stockForecast.estimatedDaysLeft} 天`
+          : null,
+      });
+    }
   };
 
   const openAddEventModal = () => {
@@ -537,135 +565,26 @@ export default function HomeOverviewScreen() {
         </View>
       )}
 
-      {/* Multi-item Recheck Schedule */}
+      {/* Today's Medication Summary (Elevated Top Position) */}
       <View style={styles.sectionHeaderRow}>
-        <Text style={[styles.sectionTitle, { color: palette.text }]}>定期复查计划</Text>
-        <Pressable onPress={() => router.push('/recheck-plans')}>
-          <Text style={[styles.linkText, { color: palette.primary }]}>
-            {activeRecheckPlans.length > 0 ? `管理 (${activeRecheckPlans.length}) →` : '管理计划 →'}
-          </Text>
-        </Pressable>
-      </View>
-
-      <View style={[styles.card, { backgroundColor: palette.card, borderColor: palette.border }]}>
-        {activeRecheckPlans.length === 0 ? (
-          <View style={styles.emptyInline}>
-            <Text style={[styles.emptyInlineText, { color: palette.textSecondary, flex: 1 }]}>
-              可分项目设置血常规、肝肾功、血药浓度、骨穿或门诊等不同周期复查提醒
-            </Text>
-            <Pressable
-              onPress={() => router.push('/recheck-plans')}
-              style={[styles.smallBtn, { backgroundColor: palette.primarySoft }]}>
-              <Text style={[styles.smallBtnText, { color: palette.primaryDark }]}>去设置</Text>
-            </Pressable>
-          </View>
-        ) : (
-          <View style={styles.slotList}>
-            {activeRecheckPlans.slice(0, 3).map((plan) => {
-              const stats = plan.nextDateStr
-                ? computeEventDayStats(plan.nextDateStr, todayStr)
-                : null;
-              const isOverdue = Boolean(stats && !stats.isFuture && !stats.isToday);
-              return (
-                <View
-                  key={plan.id}
-                  style={[
-                    styles.recheckRow,
-                    {
-                      backgroundColor: isOverdue ? palette.highSoft : palette.cardAlt,
-                      borderColor: isOverdue ? palette.high : palette.border,
-                    },
-                  ]}>
-                  <View style={{ flex: 1, gap: 3 }}>
-                    <View style={styles.recheckRowTop}>
-                      <View style={[styles.recheckCatTag, { backgroundColor: palette.primarySoft }]}>
-                        <Text style={{ fontSize: 10, fontWeight: '700', color: palette.primaryDark }}>
-                          {RECHECK_CATEGORY_LABELS[plan.category]}
-                        </Text>
-                      </View>
-                      <Text style={[styles.slotMedName, { color: palette.text }]} numberOfLines={1}>
-                        {plan.title}
-                      </Text>
-                    </View>
-                    <Text style={[styles.slotMeta, { color: palette.textSecondary }]}>
-                      {plan.nextDateStr ?? '未定日期'} ·{' '}
-                      {stats
-                        ? stats.isToday
-                          ? '今天复查'
-                          : isOverdue
-                            ? `逾期 ${stats.days} 天`
-                            : `还有 ${stats.days} 天`
-                        : '--'}
-                      {plan.mode === 'recurring' && plan.intervalDays
-                        ? ` · 每 ${plan.intervalDays} 天`
-                        : ' · 单次'}
-                    </Text>
-                    {plan.note ? (
-                      <Text style={{ fontSize: 11, color: palette.low }} numberOfLines={1}>
-                        注意：{plan.note}
-                      </Text>
-                    ) : null}
-                  </View>
-                  <Pressable
-                    onPress={() => void handleCompleteRecheckPlan(plan)}
-                    style={[
-                      styles.recheckDoneBtn,
-                      { backgroundColor: palette.normalSoft, borderColor: palette.normal },
-                    ]}>
-                    <Ionicons name="checkmark" size={14} color={palette.normal} />
-                    <Text style={{ fontSize: 11, fontWeight: '700', color: palette.normal }}>
-                      {plan.mode === 'recurring' ? '完成顺延' : '完成'}
-                    </Text>
-                  </Pressable>
-                </View>
-              );
-            })}
-            {activeRecheckPlans.length > 3 ? (
-              <Pressable
-                onPress={() => router.push('/recheck-plans')}
-                style={{ alignItems: 'center', paddingTop: 4 }}>
-                <Text style={{ fontSize: 12, fontWeight: '700', color: palette.primary }}>
-                  查看全部 {activeRecheckPlans.length} 项复查计划 →
-                </Text>
-              </Pressable>
-            ) : null}
-          </View>
-        )}
-      </View>
-
-      {/* Quick Actions */}
-      <Text style={[styles.sectionTitle, { color: palette.text }]}>快速记录检验单</Text>
-      <View style={styles.actionsGrid}>
-        {quickActions.map((act) => (
-          <Pressable
-            key={act.mode}
-            onPress={() => router.push({ pathname: '/import-report', params: { mode: act.mode } })}
-            style={({ pressed }) => [
-              styles.actionCard,
-              {
-                backgroundColor: palette.card,
-                borderColor: palette.border,
-                opacity: pressed ? 0.8 : 1,
-              },
-            ]}>
-            <View style={[styles.actionIconWrap, { backgroundColor: `${act.color}18` }]}>
-              <Ionicons name={act.icon} size={22} color={act.color} />
-            </View>
-            <Text style={[styles.actionLabel, { color: palette.text }]}>{act.label}</Text>
-            <Text style={[styles.actionSub, { color: palette.textMuted }]}>{act.sub}</Text>
-          </Pressable>
-        ))}
-      </View>
-
-      {/* Today's Medication Summary */}
-      <View style={styles.sectionHeaderRow}>
-        <Text style={[styles.sectionTitle, { color: palette.text }]}>今日用药打卡</Text>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+          <Ionicons name="medkit" size={17} color={palette.primary} />
+          <Text style={[styles.sectionTitle, { color: palette.text }]}>今日用药计划与打卡</Text>
+        </View>
         <Pressable onPress={() => router.push('/(tabs)/medications')}>
           <Text style={[styles.linkText, { color: palette.primary }]}>管理计划 →</Text>
         </Pressable>
       </View>
 
-      <View style={[styles.card, { backgroundColor: palette.card, borderColor: palette.border }]}>
+      <View
+        style={[
+          styles.card,
+          {
+            backgroundColor: palette.card,
+            borderColor: doseSlots.length > 0 ? palette.primarySoft : palette.border,
+            borderWidth: doseSlots.length > 0 ? 1.5 : 1,
+          },
+        ]}>
         {lowStockMedications.length > 0 ? (
           <Pressable
             onPress={() => router.push('/(tabs)/medications')}
@@ -796,6 +715,126 @@ export default function HomeOverviewScreen() {
             </View>
           </>
         )}
+      </View>
+
+      {/* Multi-item Recheck Schedule */}
+      <View style={styles.sectionHeaderRow}>
+        <Text style={[styles.sectionTitle, { color: palette.text }]}>定期复查计划</Text>
+        <Pressable onPress={() => router.push('/recheck-plans')}>
+          <Text style={[styles.linkText, { color: palette.primary }]}>
+            {activeRecheckPlans.length > 0 ? `管理 (${activeRecheckPlans.length}) →` : '管理计划 →'}
+          </Text>
+        </Pressable>
+      </View>
+
+      <View style={[styles.card, { backgroundColor: palette.card, borderColor: palette.border }]}>
+        {activeRecheckPlans.length === 0 ? (
+          <View style={styles.emptyInline}>
+            <Text style={[styles.emptyInlineText, { color: palette.textSecondary, flex: 1 }]}>
+              可分项目设置血常规、肝肾功、血药浓度、骨穿或门诊等不同周期复查提醒
+            </Text>
+            <Pressable
+              onPress={() => router.push('/recheck-plans')}
+              style={[styles.smallBtn, { backgroundColor: palette.primarySoft }]}>
+              <Text style={[styles.smallBtnText, { color: palette.primaryDark }]}>去设置</Text>
+            </Pressable>
+          </View>
+        ) : (
+          <View style={styles.slotList}>
+            {activeRecheckPlans.slice(0, 3).map((plan) => {
+              const stats = plan.nextDateStr
+                ? computeEventDayStats(plan.nextDateStr, todayStr)
+                : null;
+              const isOverdue = Boolean(stats && !stats.isFuture && !stats.isToday);
+              return (
+                <View
+                  key={plan.id}
+                  style={[
+                    styles.recheckRow,
+                    {
+                      backgroundColor: isOverdue ? palette.highSoft : palette.cardAlt,
+                      borderColor: isOverdue ? palette.high : palette.border,
+                    },
+                  ]}>
+                  <View style={{ flex: 1, gap: 3 }}>
+                    <View style={styles.recheckRowTop}>
+                      <View style={[styles.recheckCatTag, { backgroundColor: palette.primarySoft }]}>
+                        <Text style={{ fontSize: 10, fontWeight: '700', color: palette.primaryDark }}>
+                          {RECHECK_CATEGORY_LABELS[plan.category]}
+                        </Text>
+                      </View>
+                      <Text style={[styles.slotMedName, { color: palette.text }]} numberOfLines={1}>
+                        {plan.title}
+                      </Text>
+                    </View>
+                    <Text style={[styles.slotMeta, { color: palette.textSecondary }]}>
+                      {plan.nextDateStr ?? '未定日期'} ·{' '}
+                      {stats
+                        ? stats.isToday
+                          ? '今天复查'
+                          : isOverdue
+                            ? `逾期 ${stats.days} 天`
+                            : `还有 ${stats.days} 天`
+                        : '--'}
+                      {plan.mode === 'recurring' && plan.intervalDays
+                        ? ` · 每 ${plan.intervalDays} 天`
+                        : ' · 单次'}
+                    </Text>
+                    {plan.note ? (
+                      <Text style={{ fontSize: 11, color: palette.low }} numberOfLines={1}>
+                        注意：{plan.note}
+                      </Text>
+                    ) : null}
+                  </View>
+                  <Pressable
+                    onPress={() => void handleCompleteRecheckPlan(plan)}
+                    style={[
+                      styles.recheckDoneBtn,
+                      { backgroundColor: palette.normalSoft, borderColor: palette.normal },
+                    ]}>
+                    <Ionicons name="checkmark" size={14} color={palette.normal} />
+                    <Text style={{ fontSize: 11, fontWeight: '700', color: palette.normal }}>
+                      {plan.mode === 'recurring' ? '完成顺延' : '完成'}
+                    </Text>
+                  </Pressable>
+                </View>
+              );
+            })}
+            {activeRecheckPlans.length > 3 ? (
+              <Pressable
+                onPress={() => router.push('/recheck-plans')}
+                style={{ alignItems: 'center', paddingTop: 4 }}>
+                <Text style={{ fontSize: 12, fontWeight: '700', color: palette.primary }}>
+                  查看全部 {activeRecheckPlans.length} 项复查计划 →
+                </Text>
+              </Pressable>
+            ) : null}
+          </View>
+        )}
+      </View>
+
+      {/* Quick Actions */}
+      <Text style={[styles.sectionTitle, { color: palette.text }]}>快速记录检验单</Text>
+      <View style={styles.actionsGrid}>
+        {quickActions.map((act) => (
+          <Pressable
+            key={act.mode}
+            onPress={() => router.push({ pathname: '/import-report', params: { mode: act.mode } })}
+            style={({ pressed }) => [
+              styles.actionCard,
+              {
+                backgroundColor: palette.card,
+                borderColor: palette.border,
+                opacity: pressed ? 0.8 : 1,
+              },
+            ]}>
+            <View style={[styles.actionIconWrap, { backgroundColor: `${act.color}18` }]}>
+              <Ionicons name={act.icon} size={22} color={act.color} />
+            </View>
+            <Text style={[styles.actionLabel, { color: palette.text }]}>{act.label}</Text>
+            <Text style={[styles.actionSub, { color: palette.textMuted }]}>{act.sub}</Text>
+          </Pressable>
+        ))}
       </View>
 
       {/* Latest Report Card */}
@@ -936,6 +975,8 @@ export default function HomeOverviewScreen() {
         medications={medications}
         events={events}
       />
+
+      <MedicationCelebrationModal data={celebration} onDismiss={() => setCelebration(null)} />
 
       {/* Add / Edit Event Modal */}
       <Modal visible={eventModalVisible} animationType="slide" transparent>
