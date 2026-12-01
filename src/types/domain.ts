@@ -8,6 +8,9 @@ export type IndicatorCategory =
   | 'drug_level'
   | 'infection'
   | 'bone_marrow'
+  | 'mrd'
+  | 'gene'
+  | 'chimerism'
   | 'coagulation'
   | 'custom';
 
@@ -39,6 +42,9 @@ export type ReportType =
   | 'drug_level'
   | 'infection'
   | 'bone_marrow'
+  | 'mrd'
+  | 'gene'
+  | 'chimerism'
   | 'coagulation'
   | 'other';
 
@@ -226,6 +232,9 @@ export type RecheckCategory =
   | 'drug_level'
   | 'infection'
   | 'bone_marrow'
+  | 'mrd'
+  | 'gene'
+  | 'chimerism'
   | 'visit'
   | 'other';
 

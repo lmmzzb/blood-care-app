@@ -13,6 +13,9 @@ export const REPORT_TYPE_ORDER: ReportType[] = [
   'drug_level',
   'infection',
   'bone_marrow',
+  'mrd',
+  'gene',
+  'chimerism',
   'coagulation',
   'other',
 ];
@@ -22,7 +25,10 @@ export const REPORT_TYPE_LABELS: Record<ReportType, string> = {
   biochemistry: '肝肾功/电解质',
   drug_level: '血药浓度',
   infection: '病原/病毒',
-  bone_marrow: '骨穿/MRD/基因',
+  bone_marrow: '骨髓/外周血形态',
+  mrd: '流式MRD',
+  gene: '基因定量',
+  chimerism: '嵌合率(STR)',
   coagulation: '凝血功能',
   other: '综合/其他',
 };
@@ -33,6 +39,9 @@ export const REPORT_TYPE_BADGE_COLORS: Record<ReportType, { bg: string; text: st
   drug_level: { bg: '#EDE9FE', text: '#6D28D9' },
   infection: { bg: '#FEF3C7', text: '#B45309' },
   bone_marrow: { bg: '#FEE2E2', text: '#B91C1C' },
+  mrd: { bg: '#FFEDD5', text: '#C2410C' },
+  gene: { bg: '#E0E7FF', text: '#4338CA' },
+  chimerism: { bg: '#D1FAE5', text: '#047857' },
   coagulation: { bg: '#FCE7F3', text: '#BE185D' },
   other: { bg: '#F1F5F9', text: '#475569' },
 };
@@ -42,7 +51,10 @@ export const REPORT_TEMPLATE_CODES: Record<ReportType, string[]> = {
   biochemistry: ['ALT', 'AST', 'TBIL', 'DBIL', 'GGT', 'ALB', 'CREA', 'K', 'NA', 'MG'],
   drug_level: ['CSA_C0', 'FK506_C0', 'VORI_C0'],
   infection: ['CRP', 'PROCAL', 'IL6', 'CMV_DNA', 'EBV_DNA', 'G_TEST', 'GM_TEST'],
-  bone_marrow: ['BM_BLAST_PCT', 'MRD_FLOW', 'WT1_PCT', 'CHIMERISM_TOTAL', 'CHIMERISM_T'],
+  bone_marrow: ['BM_BLAST_PCT', 'PB_BLAST_PCT', 'BM_GE_RATIO', 'BM_MEG_COUNT'],
+  mrd: ['MRD_FLOW', 'MRD_CD34_PCT'],
+  gene: ['WT1_PCT', 'FLT3_ITD', 'BCR_ABL_PCT', 'RUNX1_RUNX1T1', 'NPM1_PCT'],
+  chimerism: ['CHIMERISM_TOTAL', 'CHIMERISM_T'],
   coagulation: ['PT', 'INR', 'APTT', 'FIB', 'D_DIMER'],
   other: ['WBC', 'NEUT_ABS', 'HGB', 'PLT', 'CRP', 'ALT', 'CREA'],
 };
@@ -55,12 +67,24 @@ export const KEY_CODES_BY_REPORT_TYPE: Record<ReportType, string[]> = {
   bone_marrow: [
     'BM_BLAST_PCT',
     'PB_BLAST_PCT',
-    'MRD_FLOW',
-    'WT1_PCT',
-    'BCR_ABL_PCT',
-    'CHIMERISM_TOTAL',
-    'CHIMERISM_T',
+    'BM_GRAN_PCT',
+    'BM_ERY_PCT',
+    'BM_LYMPH_PCT',
+    'BM_GE_RATIO',
+    'BM_MEG_COUNT',
   ],
+  mrd: ['MRD_FLOW', 'PB_MRD_FLOW', 'MRD_CD34_PCT'],
+  gene: [
+    'WT1_PCT',
+    'FLT3_ITD',
+    'BCR_ABL_PCT',
+    'RUNX1_RUNX1T1',
+    'CBFB_MYH11',
+    'PML_RARA',
+    'NPM1_PCT',
+    'KMT2A_MLL',
+  ],
+  chimerism: ['CHIMERISM_TOTAL', 'CHIMERISM_T', 'CHIMERISM_B', 'CHIMERISM_NK'],
   coagulation: ['PT', 'INR', 'APTT', 'FIB', 'D_DIMER'],
   other: [],
 };
@@ -75,6 +99,10 @@ export const TREATMENT_STAGE_PRESETS = [
   '维持治疗/结疗',
 ];
 
+export function isMajorHematologyReportType(t: ReportType): boolean {
+  return t === 'bone_marrow' || t === 'mrd' || t === 'gene' || t === 'chimerism';
+}
+
 export function normalizeReportType(raw?: string | null): ReportType {
   if (
     raw === 'blood_routine' ||
@@ -82,6 +110,9 @@ export function normalizeReportType(raw?: string | null): ReportType {
     raw === 'drug_level' ||
     raw === 'infection' ||
     raw === 'bone_marrow' ||
+    raw === 'mrd' ||
+    raw === 'gene' ||
+    raw === 'chimerism' ||
     raw === 'coagulation' ||
     raw === 'other'
   ) {
@@ -95,6 +126,9 @@ export function mapIndicatorCategoryToReportType(cat?: IndicatorCategory): Repor
   if (cat === 'drug_level') return 'drug_level';
   if (cat === 'infection') return 'infection';
   if (cat === 'bone_marrow') return 'bone_marrow';
+  if (cat === 'mrd') return 'mrd';
+  if (cat === 'gene') return 'gene';
+  if (cat === 'chimerism') return 'chimerism';
   if (cat === 'coagulation') return 'coagulation';
   if (cat === 'custom') return 'other';
   return 'blood_routine';
@@ -110,6 +144,9 @@ export const CATEGORY_ORDER: IndicatorCategory[] = [
   'drug_level',
   'infection',
   'bone_marrow',
+  'mrd',
+  'gene',
+  'chimerism',
   'coagulation',
   'custom',
 ];
@@ -123,7 +160,10 @@ export const CATEGORY_LABELS: Record<IndicatorCategory, string> = {
   electrolyte: '电解质（钾钠氯镁钙磷）',
   drug_level: '免疫抑制剂/抗真菌血药浓度',
   infection: '病原学/病毒定量与感染标志物',
-  bone_marrow: '骨髓形态/流式MRD/基因/嵌合率',
+  bone_marrow: '骨髓/外周血细胞形态',
+  mrd: '流式微小残留(MRD)',
+  gene: '白血病融合/突变基因定量',
+  chimerism: '移植供者嵌合率(STR)',
   coagulation: '凝血功能',
   custom: '自定义指标',
 };
@@ -932,24 +972,33 @@ export const CBC_INDICATORS: IndicatorDefinition[] = [
     precision: 2,
     description: '侵袭性肺曲霉菌病早期筛查重要标志物。',
   },
-  // Bone Marrow / Flow MRD / Molecular / Chimerism
+  // 1. Bone Marrow & Peripheral Blood Smear Morphology
   {
     code: 'BM_BLAST_PCT',
     nameCn: '骨髓原始细胞比例',
     nameEn: 'Bone Marrow Blast Percentage',
-    aliases: ['骨髓原始细胞比例', '骨髓原始细胞', '原幼细胞比例', '原始粒细胞比例', '原始淋巴细胞比例', 'BM-Blast%'],
+    aliases: [
+      '骨髓原始细胞比例',
+      '骨髓原幼细胞比例',
+      '骨髓原始细胞',
+      '原幼细胞比例',
+      '原始粒细胞比例',
+      '原始淋巴细胞比例',
+      '原始幼稚细胞比例',
+      'BM-Blast%',
+    ],
     unit: '%',
     refLow: 0,
     refHigh: 5.0,
     category: 'bone_marrow',
     precision: 2,
-    description: '骨髓形态学完全缓解(CR)的核心标准之一为原始细胞 < 5%。',
+    description: '骨髓细胞形态学涂片完全缓解(CR)的核心标准之一为原始细胞 < 5%。',
   },
   {
     code: 'PB_BLAST_PCT',
     nameCn: '外周血原始细胞比例',
     nameEn: 'Peripheral Blood Blast Percentage',
-    aliases: ['外周血原始细胞比例', '外周血原幼细胞', '外周血幼稚细胞比例', 'PB-Blast%'],
+    aliases: ['外周血原始细胞比例', '外周血原幼细胞', '外周血幼稚细胞比例', '外周血原始细胞', 'PB-Blast%'],
     unit: '%',
     refLow: 0,
     refHigh: 0,
@@ -958,64 +1007,310 @@ export const CBC_INDICATORS: IndicatorDefinition[] = [
     description: '正常及缓解期外周血涂片不应出现原始幼稚白血病细胞（应为 0%）。',
   },
   {
+    code: 'BM_GRAN_PCT',
+    nameCn: '骨髓粒系比例',
+    nameEn: 'Bone Marrow Granulocytic Series',
+    aliases: ['骨髓粒系比例', '粒细胞系统总计', '粒系总计', '粒系比例', '粒系占有核细胞'],
+    unit: '%',
+    refLow: 40.0,
+    refHigh: 60.0,
+    category: 'bone_marrow',
+    precision: 1,
+    description: '骨髓有核细胞中粒细胞系统总占比，反映粒系造血增生恢复情况。',
+  },
+  {
+    code: 'BM_ERY_PCT',
+    nameCn: '骨髓红系比例',
+    nameEn: 'Bone Marrow Erythroid Series',
+    aliases: ['骨髓红系比例', '红细胞系统总计', '有核红细胞总计', '红系总计', '红系比例'],
+    unit: '%',
+    refLow: 15.0,
+    refHigh: 25.0,
+    category: 'bone_marrow',
+    precision: 1,
+    description: '骨髓有核细胞中红细胞系统总占比，用于评估红系造血增生状态。',
+  },
+  {
+    code: 'BM_LYMPH_PCT',
+    nameCn: '骨髓淋巴细胞比例',
+    nameEn: 'Bone Marrow Lymphocyte Percentage',
+    aliases: ['骨髓淋巴细胞比例', '骨髓成熟淋巴细胞', '淋巴细胞系统总计', '骨髓淋系比例'],
+    unit: '%',
+    refLow: 10.0,
+    refHigh: 25.0,
+    category: 'bone_marrow',
+    precision: 1,
+    description: '骨髓涂片中淋巴细胞系统占比。',
+  },
+  {
+    code: 'BM_GE_RATIO',
+    nameCn: '骨髓粒红比(G:E)',
+    nameEn: 'Myeloid to Erythroid Ratio',
+    aliases: ['骨髓粒红比', '粒红比值', '粒红比', '粒:红', 'G/E'],
+    unit: ':1',
+    refLow: 2.0,
+    refHigh: 4.0,
+    category: 'bone_marrow',
+    precision: 2,
+    description: '骨髓粒细胞系与有核红细胞系比值，骨髓涂片评估三系增生平衡的常用指标。',
+  },
+  {
+    code: 'BM_MEG_COUNT',
+    nameCn: '全片巨核细胞数',
+    nameEn: 'Total Megakaryocyte Count',
+    aliases: ['全片巨核细胞数', '全片巨核细胞', '巨核细胞计数', '巨核细胞总数', '巨核细胞数'],
+    unit: '个',
+    refLow: 7,
+    refHigh: 35,
+    category: 'bone_marrow',
+    precision: 0,
+    description: '整张骨髓涂片巨核细胞计数，直接反映骨髓产板潜能及移植后巨核系植入恢复情况。',
+  },
+  // 2. Flow Cytometry Minimal Residual Disease (MRD)
+  {
     code: 'MRD_FLOW',
-    nameCn: '流式微小残留(MRD)',
-    nameEn: 'Flow Cytometry MRD',
-    aliases: ['流式微小残留', '微小残留病', '流式MRD', '多参数流式MRD', '异常表型细胞比例', 'MRD', 'MRD%'],
+    nameCn: '骨髓流式残留(MRD)',
+    nameEn: 'Bone Marrow Flow Cytometry MRD',
+    aliases: [
+      '骨髓流式微小残留',
+      '流式微小残留',
+      '微小残留病',
+      '骨髓流式MRD',
+      '流式MRD',
+      '多参数流式MRD',
+      '异常免疫表型细胞比例',
+      '异常表型细胞比例',
+      'MRD',
+      'MRD%',
+    ],
     unit: '%',
     refLow: 0,
     refHigh: 0.01,
-    category: 'bone_marrow',
+    category: 'mrd',
     precision: 4,
     description: '比普通涂片灵敏百倍的深度缓解指标，流式 MRD 阴性（常以 < 0.01% 即 10^-4 为界）提示复发风险低。',
   },
   {
+    code: 'PB_MRD_FLOW',
+    nameCn: '外周血流式残留(MRD)',
+    nameEn: 'Peripheral Blood Flow Cytometry MRD',
+    aliases: ['外周血流式微小残留', '外周血流式残留', '外周血流式MRD', '外周血微小残留', 'PB-MRD'],
+    unit: '%',
+    refLow: 0,
+    refHigh: 0.01,
+    category: 'mrd',
+    precision: 4,
+    description: '外周血多参数流式微小残留监测指标，缓解期应保持阴性（0%）。',
+  },
+  {
+    code: 'MRD_CD34_PCT',
+    nameCn: '流式CD34+细胞比例',
+    nameEn: 'Flow Cytometry CD34+ Cell Percentage',
+    aliases: ['流式CD34+细胞比例', 'CD34+细胞占有核细胞', 'CD34+原始细胞比例', 'CD34+细胞比例', 'CD34+%'],
+    unit: '%',
+    refLow: 0,
+    refHigh: 2.0,
+    category: 'mrd',
+    precision: 2,
+    description: '流式免疫分型报告中 CD34+ 造血干/祖细胞占有核细胞比例，需结合表型是否异常综合判读。',
+  },
+  // 3. Molecular Fusion / Mutation Gene Quantitative
+  {
     code: 'WT1_PCT',
     nameCn: 'WT1基因定量',
     nameEn: 'WT1 Gene Expression',
-    aliases: ['WT1基因定量', 'WT1/ABL', 'WT1表达量', 'WT1定量', 'WT1'],
+    aliases: ['WT1基因定量', 'WT1/ABL', 'WT1/ABL1', 'WT1表达量', 'WT1定量', 'WT1'],
     unit: '%',
     refLow: 0,
     refHigh: 0.6,
-    category: 'bone_marrow',
+    category: 'gene',
     precision: 4,
-    description: '泛白血病分子学监测标志物（各中心骨髓阴性阈值常在 0.5%~0.6% 以内），需关注动态连续上升趋势。',
+    description: '泛白血病分子学监测标志物（骨髓阴性阈值常在 0.5%~0.6% 以内，外周血常更低），需重点关注连续上升趋势。',
+  },
+  {
+    code: 'FLT3_ITD',
+    nameCn: 'FLT3-ITD基因定量',
+    nameEn: 'FLT3-ITD Quantitative / Allelic Ratio',
+    aliases: [
+      'FLT3-ITD基因定量',
+      'FLT3-ITD突变定量',
+      'FLT3-ITD定量',
+      'FLT3-ITD等位基因比率',
+      'FLT3-ITD突变负荷',
+      'FLT3-ITD比值',
+      'FLT3/ITD',
+      'FLT3-ITD',
+      'FLT3ITD',
+    ],
+    unit: '%',
+    refLow: 0,
+    refHigh: 0,
+    category: 'gene',
+    precision: 4,
+    description: 'AML 重要驱动突变与高敏残留监测指标，缓解及移植后应维持阴性(0%)，亦用于指导吉瑞替尼/索拉非尼等靶向维持治疗。',
   },
   {
     code: 'BCR_ABL_PCT',
     nameCn: 'BCR-ABL融合基因(IS)',
     nameEn: 'BCR-ABL1 IS Quantitative',
-    aliases: ['BCR-ABL融合基因', 'BCR::ABL1', 'BCR/ABL(IS)', 'BCR-ABL定量', 'BCR-ABL'],
+    aliases: [
+      'BCR-ABL融合基因',
+      'BCR::ABL1',
+      'BCR/ABL(IS)',
+      'BCR-ABL(P210)',
+      'BCR-ABL(P190)',
+      'BCR-ABL定量',
+      'BCR/ABL',
+      'BCR-ABL',
+    ],
     unit: '%',
     refLow: 0,
     refHigh: 0.0032,
-    category: 'bone_marrow',
+    category: 'gene',
     precision: 4,
     description: 'Ph+ ALL 及 CML 核心分子残留指标（≤ 0.1% 为 MMR，≤ 0.0032% 为 MR4.5 深度分子缓解）。',
   },
   {
+    code: 'RUNX1_RUNX1T1',
+    nameCn: 'AML1-ETO(RUNX1-RUNX1T1)',
+    nameEn: 'RUNX1-RUNX1T1 Quantitative',
+    aliases: [
+      'AML1-ETO融合基因',
+      'AML1-ETO定量',
+      'RUNX1-RUNX1T1定量',
+      'RUNX1::RUNX1T1',
+      'RUNX1-RUNX1T1',
+      'AML1/ETO',
+      'AML1-ETO',
+    ],
+    unit: '%',
+    refLow: 0,
+    refHigh: 0,
+    category: 'gene',
+    precision: 4,
+    description: 't(8;21) 急性髓系白血病核心融合基因定量监测指标，巩固及随访期应持续下降并维持低水平/转阴。',
+  },
+  {
+    code: 'CBFB_MYH11',
+    nameCn: 'CBFβ-MYH11融合基因',
+    nameEn: 'CBFB-MYH11 Quantitative',
+    aliases: [
+      'CBFβ-MYH11融合基因',
+      'CBFB-MYH11融合基因',
+      'CBFβ-MYH11定量',
+      'CBFB::MYH11',
+      'CBFβ/MYH11',
+      'CBFβ-MYH11',
+      'CBFB-MYH11',
+    ],
+    unit: '%',
+    refLow: 0,
+    refHigh: 0,
+    category: 'gene',
+    precision: 4,
+    description: 'inv(16) 急性髓系白血病核心融合基因定量指标，用于分子学微小残留动态追踪。',
+  },
+  {
+    code: 'PML_RARA',
+    nameCn: 'PML-RARα融合基因',
+    nameEn: 'PML-RARA Quantitative',
+    aliases: [
+      'PML-RARα融合基因',
+      'PML-RARA融合基因',
+      'PML-RARα定量',
+      'PML::RARA',
+      'PML/RARα',
+      'PML-RARα',
+      'PML-RARA',
+    ],
+    unit: '%',
+    refLow: 0,
+    refHigh: 0,
+    category: 'gene',
+    precision: 4,
+    description: '急性早幼粒细胞白血病(APL/M3)核心融合基因定量指标，缓解后应持续保持分子学阴性(0%)。',
+  },
+  {
+    code: 'NPM1_PCT',
+    nameCn: 'NPM1基因突变定量',
+    nameEn: 'NPM1 Mutation Quantitative',
+    aliases: ['NPM1基因突变定量', 'NPM1基因定量', 'NPM1突变定量', 'NPM1-A定量', 'NPM1定量', 'NPM1/ABL', 'NPM1'],
+    unit: '%',
+    refLow: 0,
+    refHigh: 0,
+    category: 'gene',
+    precision: 4,
+    description: '伴 NPM1 突变 AML 的高敏分子学微小残留核心监测指标。',
+  },
+  {
+    code: 'KMT2A_MLL',
+    nameCn: 'MLL(KMT2A)融合基因定量',
+    nameEn: 'KMT2A (MLL) Fusion Quantitative',
+    aliases: [
+      'MLL融合基因定量',
+      'KMT2A融合基因定量',
+      'MLL相关融合基因',
+      'KMT2A重排定量',
+      'MLL-AF9',
+      'MLL-AF4',
+      'MLL-PTD',
+      'KMT2A',
+    ],
+    unit: '%',
+    refLow: 0,
+    refHigh: 0,
+    category: 'gene',
+    precision: 4,
+    description: '11q23/KMT2A(MLL)重排白血病分子学残留定量指标，移植前后需密切随访。',
+  },
+  // 4. Post-Transplant Donor Chimerism (STR)
+  {
     code: 'CHIMERISM_TOTAL',
-    nameCn: '供者嵌合率(STR)',
+    nameCn: '供者总嵌合率(STR)',
     nameEn: 'Total Donor Chimerism',
-    aliases: ['供者嵌合率', '全血供者嵌合率', '骨髓供者嵌合率', 'STR嵌合率', '供体嵌合比例', '嵌合率'],
+    aliases: ['供者总嵌合率', '供者嵌合率', '全血供者嵌合率', '骨髓供者嵌合率', 'STR嵌合率', '供体嵌合比例', '嵌合率'],
     unit: '%',
     refLow: 95.0,
     refHigh: 100.0,
-    category: 'bone_marrow',
+    category: 'chimerism',
     precision: 2,
     description: '异基因移植植活核心指标：> 95%（理想为 99%~100% 完全供者嵌合），若进行性下降需高度警惕混合嵌合或复发。',
   },
   {
     code: 'CHIMERISM_T',
-    nameCn: 'T细胞供者嵌合率',
+    nameCn: 'T细胞供者嵌合率(CD3+)',
     nameEn: 'T-Cell Donor Chimerism',
-    aliases: ['T细胞供者嵌合率', 'CD3+T细胞嵌合率', 'T淋巴细胞嵌合率', 'T细胞嵌合率'],
+    aliases: ['T细胞供者嵌合率', 'CD3+T细胞嵌合率', 'CD3+细胞嵌合率', 'T淋巴细胞嵌合率', 'T细胞嵌合率'],
     unit: '%',
     refLow: 95.0,
     refHigh: 100.0,
-    category: 'bone_marrow',
+    category: 'chimerism',
     precision: 2,
-    description: '反映供者 T 淋巴细胞免疫占据比例，指导免疫抑制剂减量或供者淋巴细胞输注(DLI)。',
+    description: '反映供者 CD3+ T 淋巴细胞免疫占据比例，指导免疫抑制剂减停或供者淋巴细胞输注(DLI)。',
+  },
+  {
+    code: 'CHIMERISM_B',
+    nameCn: 'B细胞供者嵌合率(CD19+)',
+    nameEn: 'B-Cell Donor Chimerism',
+    aliases: ['B细胞供者嵌合率', 'CD19+B细胞嵌合率', 'CD19+细胞嵌合率', 'B淋巴细胞嵌合率', 'B细胞嵌合率'],
+    unit: '%',
+    refLow: 95.0,
+    refHigh: 100.0,
+    category: 'chimerism',
+    precision: 2,
+    description: '反映移植后供者 CD19+ B 淋巴细胞亚群嵌合状态。',
+  },
+  {
+    code: 'CHIMERISM_NK',
+    nameCn: 'NK细胞供者嵌合率(CD56+)',
+    nameEn: 'NK-Cell Donor Chimerism',
+    aliases: ['NK细胞供者嵌合率', 'CD56+NK细胞嵌合率', 'CD56+细胞嵌合率', 'NK细胞嵌合率'],
+    unit: '%',
+    refLow: 95.0,
+    refHigh: 100.0,
+    category: 'chimerism',
+    precision: 2,
+    description: '反映移植后供者 CD56+ NK 细胞亚群早期植入与嵌合水平。',
   },
   // Coagulation
   {
@@ -1252,6 +1547,9 @@ export function inferReportTypeFromValues(
     drug_level: 0,
     infection: 0,
     bone_marrow: 0,
+    mrd: 0,
+    gene: 0,
+    chimerism: 0,
     coagulation: 0,
     other: 0,
   };
@@ -1265,9 +1563,11 @@ export function inferReportTypeFromValues(
     }
   }
 
-  // Bone marrow or drug level markers are highly specific — even 1 marker alongside routine checks defines a specialized panel if dominant
   const classifiedTypes = (
     [
+      'mrd',
+      'gene',
+      'chimerism',
       'bone_marrow',
       'drug_level',
       'infection',
@@ -1281,15 +1581,11 @@ export function inferReportTypeFromValues(
     return classifiedTypes[0];
   }
   if (classifiedTypes.length > 1) {
-    if (counts.bone_marrow > 0 && counts.bone_marrow >= values.length * 0.4) {
-      return 'bone_marrow';
-    }
-    if (counts.drug_level > 0 && counts.drug_level >= values.length * 0.5) {
-      return 'drug_level';
-    }
     const sorted = [...classifiedTypes].sort((a, b) => counts[b] - counts[a]);
-    if (counts[sorted[0]] >= values.length * 0.65) {
-      return sorted[0];
+    const topType = sorted[0];
+    const secondType = sorted[1];
+    if (counts[topType] > counts[secondType] && counts[topType] >= values.length * 0.5) {
+      return topType;
     }
     return 'other';
   }

@@ -525,7 +525,28 @@ export default function SettingsScreen() {
             onPress={() => handleAppendRulePreset('bone_marrow')}
             style={[styles.presetChip, { borderColor: '#B91C1C', backgroundColor: '#FEE2E2' }]}>
             <Text style={{ fontSize: 11, fontWeight: '700', color: '#B91C1C' }}>
-              + 骨穿/MRD预设
+              + 骨髓形态预设
+            </Text>
+          </Pressable>
+          <Pressable
+            onPress={() => handleAppendRulePreset('mrd')}
+            style={[styles.presetChip, { borderColor: '#C2410C', backgroundColor: '#FFEDD5' }]}>
+            <Text style={{ fontSize: 11, fontWeight: '700', color: '#C2410C' }}>
+              + 流式MRD预设
+            </Text>
+          </Pressable>
+          <Pressable
+            onPress={() => handleAppendRulePreset('gene')}
+            style={[styles.presetChip, { borderColor: '#4338CA', backgroundColor: '#E0E7FF' }]}>
+            <Text style={{ fontSize: 11, fontWeight: '700', color: '#4338CA' }}>
+              + 基因定量预设
+            </Text>
+          </Pressable>
+          <Pressable
+            onPress={() => handleAppendRulePreset('chimerism')}
+            style={[styles.presetChip, { borderColor: '#047857', backgroundColor: '#D1FAE5' }]}>
+            <Text style={{ fontSize: 11, fontWeight: '700', color: '#047857' }}>
+              + 嵌合率预设
             </Text>
           </Pressable>
           <Pressable
@@ -558,7 +579,10 @@ export default function SettingsScreen() {
                   { key: 'biochemistry', label: '肝肾电解质' },
                   { key: 'drug_level', label: '血药浓度' },
                   { key: 'infection', label: '病原/病毒' },
-                  { key: 'bone_marrow', label: '骨穿/MRD' },
+                  { key: 'bone_marrow', label: '骨髓/外周血形态' },
+                  { key: 'mrd', label: '流式MRD' },
+                  { key: 'gene', label: '基因定量' },
+                  { key: 'chimerism', label: '嵌合率(STR)' },
                   { key: 'coagulation', label: '凝血功能' },
                   { key: 'other', label: '自定义' },
                 ] as const

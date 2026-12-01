@@ -49,7 +49,16 @@ const NON_INDICATOR_LINE_RE =
   /^(?:备注|注[：:]|说明|提示[：:]|地址|医院地址|联系电话|电话|检验者|审核者|核对者|采集时间|接收时间|检验时间|报告时间|标本号|住院号|床号|登记号|姓名|性别|年龄|科别|申请医师|就诊类型|序号\s*项目|项目名称)/;
 
 function collapseCjkSpaces(input: string): string {
-  return input.replace(/([\u4e00-\u9fa5])\s+(?=[\u4e00-\u9fa5])/g, '$1');
+  // Collapse single OCR/PDF CJK intra-word spaces (e.g. "白 细 胞"), preserving multi-space column gaps and qualitative result tokens
+  return input.replace(
+    /([\u4e00-\u9fa5]) (?=(?!未检出|阴性|阳性|未测)[\u4e00-\u9fa5])/g,
+    '$1'
+  );
+}
+
+function normalizeReportLine(line: string): string {
+  const preCollapsed = collapseCjkSpaces(line.replace(/\t+/g, '   ').replace(/\|/g, '   '));
+  return normalizeMarkdownLine(preCollapsed);
 }
 
 function normalizeMarkdownLine(line: string): string {
@@ -78,7 +87,7 @@ function extractReportDate(text: string): string {
 function extractHospitalName(text: string): string {
   const lines = text.split(/\r?\n/).slice(0, 20);
   for (const line of lines) {
-    const trimmed = collapseCjkSpaces(normalizeMarkdownLine(line));
+    const trimmed = normalizeReportLine(line);
     const hospMatch = trimmed.match(
       /[\u4e00-\u9fa5A-Za-z0-9()（）]{2,26}(?:医院|检验中心|医学检验|卫生服务中心|诊所)/
     );
@@ -94,9 +103,9 @@ function stripLeadingRowNumber(line: string): string {
 }
 
 function splitLabelAndRemainder(cleanLine: string): { labelPart: string; remainder: string } {
-  // Match label up to first result token (number, <limit,阴性, or placeholder like ----- / ——)
+  // Match label up to first result token (number, <limit, 阴性/未检出, or placeholder like ----- / ——)
   const m = cleanLine.match(
-    /^(.+?)\s+((?:(?:-{2,}|—{2,}|未测|N\/A)(?=\s|$)|(?:[<＜≤]|阴性\s*[(（]?[<＜]?)?\d+(?:\.\d+)?(?:e[+-]?\d+)?\b).*)$/i
+    /^(.+?)\s+((?:(?:-{2,}|—{2,}|未测|N\/A)(?=\s|$)|(?:未检出|阴性)(?=\s|[(（]|$)|(?:[<＜≤]|阴性\s*[(（]?[<＜]?)?\d+(?:\.\d+)?(?:e[+-]?\d+)?\b).*)$/i
   );
   if (m) {
     return { labelPart: m[1].trim(), remainder: m[2].trim() };
@@ -116,7 +125,7 @@ export function parseCbcTextToValues(rawText: string): {
   const hospitalName = extractHospitalName(rawText);
   const lines = rawText
     .split(/\r?\n/)
-    .map((l) => collapseCjkSpaces(normalizeMarkdownLine(l)))
+    .map((l) => normalizeReportLine(l))
     .filter(Boolean);
 
   const matchedByCode = new Map<string, ReportValueInput>();
@@ -150,10 +159,10 @@ export function parseCbcTextToValues(rawText: string): {
     const belowLimitMatch = valueSource.match(
       /^(?:阴性\s*[(（]?\s*)?[<＜](\d+(?:\.\d+)?(?:e[+-]?\d+)?)/i
     );
-    const isQualitativeUndetected = /^(?:未检出|阴性)(?:\s|$)/i.test(valueSource);
+    const isQualitativeUndetected = /^(?:未检出|阴性)(?:\s|[(（]|$)/i.test(valueSource);
 
-    // Extract reference range like 3.50-9.50, 3.5–9.5 or 3.5~9.5, or upper-bound "<500" / "≤0.05"
-    const rangeMatch = rangeSource.match(
+    // Extract reference range like 3.50-9.50, 3.5–9.5 or 3.5~9.5 from valueSource (avoiding numbers inside indicator names like (1-3)-β-D-葡聚糖)
+    const rangeMatch = valueSource.match(
       /(\d+(?:\.\d+)?(?:e[+-]?\d+)?)\s*[-~～\u2013]\s*(\d+(?:\.\d+)?(?:e[+-]?\d+)?)/i
     );
     let refLow = def.refLow;
@@ -236,9 +245,9 @@ const AI_JSON_SCHEMA_INSTRUCTION = `严格返回纯 JSON（不要输出 Markdown
   "hospitalName": "医院名称，若无则填空字符串",
   "indicators": [
     {
-      "code": "标准英文缩写代码，如 WBC, NEUT_PCT, LYMPH_PCT, MONO_PCT, EOS_PCT, BASO_PCT, NEUT_ABS, LYMPH_ABS, MONO_ABS, EOS_ABS, BASO_ABS, RBC, HGB, HCT, MCV, MCH, MCHC, RDW_CV, RDW_SD, RET_PCT, RET_ABS, FERR, PLT, MPV, PDW, PCT(血小板压积%), P_LCR, CRP, HS_CRP, ESR, SAA, ALT, AST, GGT, ALP, TBIL, DBIL, IBIL, TP, ALB, PA, LDH, CREA, UREA, UA, K, NA, CL, MG, CA, PHOS, CSA_C0, CSA_C2, FK506_C0, SIRO_C0, VORI_C0, POSA_C0, PROCAL(降钙素原ng/mL), IL6, CMV_DNA, EBV_DNA, BKV_DNA, G_TEST, GM_TEST, BM_BLAST_PCT, PB_BLAST_PCT, MRD_FLOW, WT1_PCT, BCR_ABL_PCT, CHIMERISM_TOTAL, CHIMERISM_T, PT, INR, APTT, FIB, D_DIMER，其它项目请保留化验单上的英文缩写",
+      "code": "标准英文缩写代码，如 WBC, NEUT_PCT, LYMPH_PCT, MONO_PCT, EOS_PCT, BASO_PCT, NEUT_ABS, LYMPH_ABS, MONO_ABS, EOS_ABS, BASO_ABS, RBC, HGB, HCT, MCV, MCH, MCHC, RDW_CV, RDW_SD, RET_PCT, RET_ABS, FERR, PLT, MPV, PDW, PCT(血小板压积%), P_LCR, CRP, HS_CRP, ESR, SAA, ALT, AST, GGT, ALP, TBIL, DBIL, IBIL, TP, ALB, PA, LDH, CREA, UREA, UA, K, NA, CL, MG, CA, PHOS, CSA_C0, CSA_C2, FK506_C0, SIRO_C0, VORI_C0, POSA_C0, PROCAL(降钙素原ng/mL), IL6, CMV_DNA, EBV_DNA, BKV_DNA, G_TEST, GM_TEST, BM_BLAST_PCT, PB_BLAST_PCT, BM_GRAN_PCT, BM_ERY_PCT, BM_LYMPH_PCT, BM_GE_RATIO, BM_MEG_COUNT, MRD_FLOW, PB_MRD_FLOW, MRD_CD34_PCT, WT1_PCT, FLT3_ITD, BCR_ABL_PCT, RUNX1_RUNX1T1, CBFB_MYH11, PML_RARA, NPM1_PCT, KMT2A_MLL, CHIMERISM_TOTAL, CHIMERISM_T, CHIMERISM_B, CHIMERISM_NK, PT, INR, APTT, FIB, D_DIMER，其它项目请保留化验单上的英文缩写",
       "name": "中文指标名称",
-      "value": 数值(number，若为<500或阴性未检出填0),
+      "value": 数值(number，若为<500、<0.01%或阴性/未检出填0),
       "unit": "单位",
       "refLow": 参考下限(number或null),
       "refHigh": 参考上限(number或null)
@@ -247,7 +256,7 @@ const AI_JSON_SCHEMA_INSTRUCTION = `严格返回纯 JSON（不要输出 Markdown
 }
 注意：只提取化验单上真实存在的结果（如遇到 ----- 或未测项请跳过；注意区分血小板压积 PCT(%) 与降钙素原 PROCAL(ng/mL)），不要臆造数据。`;
 
-const AI_SYSTEM_PROMPT = `你是专业的血液内科（含血常规、肝肾电解质、免疫抑制剂血药浓度、CMV/EBV病原学、骨髓形态/流式MRD/基因/嵌合率、凝血）检验报告结构化提取助手。
+const AI_SYSTEM_PROMPT = `你是专业的血液内科（含血常规、肝肾电解质、免疫抑制剂血药浓度、CMV/EBV病原学、骨髓/外周血细胞形态、流式MRD、白血病融合/突变基因定量如WT1/FLT3-ITD、移植供者嵌合率STR、凝血）检验报告结构化提取助手。
 请从用户提供的化验单文本或图片中提取检验信息，${AI_JSON_SCHEMA_INSTRUCTION}`;
 
 interface RawAIResponse {

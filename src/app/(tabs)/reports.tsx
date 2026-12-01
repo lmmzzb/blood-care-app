@@ -145,6 +145,9 @@ export default function ReportsScreen() {
       drug_level: 0,
       infection: 0,
       bone_marrow: 0,
+      mrd: 0,
+      gene: 0,
+      chimerism: 0,
       coagulation: 0,
       other: 0,
     };

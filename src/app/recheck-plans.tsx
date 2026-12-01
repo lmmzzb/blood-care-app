@@ -46,6 +46,9 @@ const CATEGORY_OPTIONS: RecheckCategory[] = [
   'drug_level',
   'infection',
   'bone_marrow',
+  'mrd',
+  'gene',
+  'chimerism',
   'visit',
   'other',
 ];
@@ -56,6 +59,9 @@ const CATEGORY_COLORS: Record<RecheckCategory, { bg: string; text: string }> = {
   drug_level: { bg: '#EDE9FE', text: '#6D28D9' },
   infection: { bg: '#FEF3C7', text: '#B45309' },
   bone_marrow: { bg: '#FEE2E2', text: '#B91C1C' },
+  mrd: { bg: '#FFEDD5', text: '#C2410C' },
+  gene: { bg: '#E0E7FF', text: '#4338CA' },
+  chimerism: { bg: '#D1FAE5', text: '#047857' },
   visit: { bg: '#DCFCE7', text: '#15803D' },
   other: { bg: '#F1F5F9', text: '#475569' },
 };

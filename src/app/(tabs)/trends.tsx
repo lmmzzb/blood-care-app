@@ -56,6 +56,9 @@ type TrendCategoryTab =
   | 'drug_level'
   | 'infection'
   | 'bone_marrow'
+  | 'mrd'
+  | 'gene'
+  | 'chimerism'
   | 'coagulation'
   | 'custom';
 
@@ -65,6 +68,9 @@ const TREND_CATEGORY_TABS: Array<{ key: TrendCategoryTab; label: string }> = [
   { key: 'drug_level', label: REPORT_TYPE_LABELS.drug_level },
   { key: 'infection', label: REPORT_TYPE_LABELS.infection },
   { key: 'bone_marrow', label: REPORT_TYPE_LABELS.bone_marrow },
+  { key: 'mrd', label: REPORT_TYPE_LABELS.mrd },
+  { key: 'gene', label: REPORT_TYPE_LABELS.gene },
+  { key: 'chimerism', label: REPORT_TYPE_LABELS.chimerism },
   { key: 'coagulation', label: REPORT_TYPE_LABELS.coagulation },
   { key: 'custom', label: '自定义指标' },
 ];
@@ -146,6 +152,9 @@ export default function TrendsScreen() {
         ...KEY_CODES_BY_REPORT_TYPE.drug_level,
         ...KEY_CODES_BY_REPORT_TYPE.infection,
         ...KEY_CODES_BY_REPORT_TYPE.bone_marrow,
+        ...KEY_CODES_BY_REPORT_TYPE.mrd,
+        ...KEY_CODES_BY_REPORT_TYPE.gene,
+        ...KEY_CODES_BY_REPORT_TYPE.chimerism,
         ...KEY_CODES_BY_REPORT_TYPE.coagulation,
         ...customs.map((c) => c.code),
       ]);

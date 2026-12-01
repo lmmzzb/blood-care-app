@@ -1,5 +1,6 @@
 import {
   computeFlag,
+  getIndicatorDef,
   inferReportTypeFromValues,
   normalizeReportType,
 } from '@/constants/cbcIndicators';
@@ -61,8 +62,21 @@ export const ALERT_RULE_PRESETS_BY_TYPE: Record<
   ],
   bone_marrow: [
     { code: 'BM_BLAST_PCT', minCritical: null, maxCritical: 5.0, enabled: true },
+    { code: 'PB_BLAST_PCT', minCritical: null, maxCritical: 0.5, enabled: true },
+    { code: 'BM_MEG_COUNT', minCritical: 3, maxCritical: null, enabled: true },
+  ],
+  mrd: [
     { code: 'MRD_FLOW', minCritical: null, maxCritical: 0.01, enabled: true },
+    { code: 'PB_MRD_FLOW', minCritical: null, maxCritical: 0.01, enabled: true },
+  ],
+  gene: [
+    { code: 'WT1_PCT', minCritical: null, maxCritical: 0.6, enabled: true },
+    { code: 'FLT3_ITD', minCritical: null, maxCritical: 0.01, enabled: true },
+    { code: 'BCR_ABL_PCT', minCritical: null, maxCritical: 0.1, enabled: true },
+  ],
+  chimerism: [
     { code: 'CHIMERISM_TOTAL', minCritical: 95.0, maxCritical: null, enabled: true },
+    { code: 'CHIMERISM_T', minCritical: 95.0, maxCritical: null, enabled: true },
   ],
   coagulation: [
     { code: 'PT', minCritical: null, maxCritical: 18, enabled: true },
@@ -141,6 +155,9 @@ const VALID_CUSTOM_CATEGORIES = new Set<IndicatorCategory>([
   'drug_level',
   'infection',
   'bone_marrow',
+  'mrd',
+  'gene',
+  'chimerism',
   'coagulation',
   'custom',
 ]);
@@ -264,7 +281,10 @@ export const RECHECK_CATEGORY_LABELS: Record<RecheckCategory, string> = {
   biochemistry: '生化/肝肾功',
   drug_level: '血药浓度',
   infection: '病原/病毒',
-  bone_marrow: '骨穿/MRD',
+  bone_marrow: '骨髓/外周血形态',
+  mrd: '流式MRD',
+  gene: '基因定量',
+  chimerism: '嵌合率(STR)',
   visit: '门诊复诊',
   other: '其他检查',
 };
@@ -315,13 +335,40 @@ export const RECHECK_PRESET_TEMPLATES: Array<{
     note: '伴发热或不适时提前复查',
   },
   {
-    title: '骨髓穿刺 / MRD / 嵌合率',
+    title: '骨髓穿刺形态复查',
     category: 'bone_marrow',
     mode: 'recurring',
     intervalDays: 30,
     remindTime: '08:30',
     advanceDays: 3,
-    note: '提前确认预约时间，携带近期血常规报告',
+    note: '提前确认预约时间，携带近期血常规与凝血结果',
+  },
+  {
+    title: '流式 MRD 残留复查',
+    category: 'mrd',
+    mode: 'recurring',
+    intervalDays: 30,
+    remindTime: '08:30',
+    advanceDays: 3,
+    note: '关注多参数流式微小残留是否维持阴性(<0.01%)',
+  },
+  {
+    title: '基因定量复查(外周血/骨髓)',
+    category: 'gene',
+    mode: 'recurring',
+    intervalDays: 30,
+    remindTime: '08:30',
+    advanceDays: 1,
+    note: '追踪 WT1、FLT3-ITD 等融合或突变基因定量变化',
+  },
+  {
+    title: '供者嵌合率(STR)复查',
+    category: 'chimerism',
+    mode: 'recurring',
+    intervalDays: 30,
+    remindTime: '08:30',
+    advanceDays: 1,
+    note: '监测全血/骨髓及 T 细胞供者嵌合比例',
   },
   {
     title: '血液科门诊复诊',
@@ -340,6 +387,9 @@ const VALID_RECHECK_CATEGORIES = new Set<RecheckCategory>([
   'drug_level',
   'infection',
   'bone_marrow',
+  'mrd',
+  'gene',
+  'chimerism',
   'visit',
   'other',
 ]);
@@ -971,12 +1021,27 @@ export function resolveSavedReportType(
   rawType: ReportType | string | undefined,
   values: Array<{ indicatorCode: string }>
 ): ReportType {
+  if (rawType === 'bone_marrow' && values.length > 0) {
+    const inferred = inferReportTypeFromValues(values);
+    if (inferred === 'mrd' || inferred === 'gene' || inferred === 'chimerism') {
+      const hasMarrowSmear = values.some(
+        (v) => getIndicatorDef(v.indicatorCode)?.category === 'bone_marrow'
+      );
+      if (!hasMarrowSmear) {
+        return inferred;
+      }
+    }
+    return 'bone_marrow';
+  }
   if (
     rawType === 'blood_routine' ||
     rawType === 'biochemistry' ||
     rawType === 'drug_level' ||
     rawType === 'infection' ||
     rawType === 'bone_marrow' ||
+    rawType === 'mrd' ||
+    rawType === 'gene' ||
+    rawType === 'chimerism' ||
     rawType === 'coagulation' ||
     rawType === 'other'
   ) {

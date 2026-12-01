@@ -35,6 +35,7 @@ import {
   customIndicatorToDefinition,
   getIndicatorDef,
   inferReportTypeFromValues,
+  isMajorHematologyReportType,
   mapIndicatorCategoryToReportType,
   normalizeReportType,
 } from '@/constants/cbcIndicators';
@@ -112,6 +113,9 @@ function mapReportTypeToDefaultIndicatorCategory(rType: ReportType): IndicatorCa
   if (rType === 'drug_level') return 'drug_level';
   if (rType === 'infection') return 'infection';
   if (rType === 'bone_marrow') return 'bone_marrow';
+  if (rType === 'mrd') return 'mrd';
+  if (rType === 'gene') return 'gene';
+  if (rType === 'chimerism') return 'chimerism';
   if (rType === 'coagulation') return 'coagulation';
   if (rType === 'other') return 'custom';
   return 'wbc';
@@ -136,7 +140,7 @@ export default function ImportReportScreen() {
   const [reportDate, setReportDate] = useState(formatDateStr());
   const [hospitalName, setHospitalName] = useState('');
   const [patientNote, setPatientNote] = useState('');
-  const [pinned, setPinned] = useState(initialReportType === 'bone_marrow');
+  const [pinned, setPinned] = useState(isMajorHematologyReportType(initialReportType));
   const [treatmentStage, setTreatmentStage] = useState('');
   const [attachments, setAttachments] = useState<string[]>([]);
   const [rows, setRows] = useState<EditableRow[]>(() =>
@@ -256,7 +260,7 @@ export default function ImportReportScreen() {
     if (result.values.length > 0) {
       setReportType(detectedType);
       setAutoDetectedType(detectedType);
-      if (!editId && detectedType === 'bone_marrow') {
+      if (!editId && isMajorHematologyReportType(detectedType)) {
         setPinned(true);
       }
     }
@@ -561,7 +565,7 @@ export default function ImportReportScreen() {
     if (filledRows.length === 0) {
       setReportType(nextType);
       setAutoDetectedType(null);
-      if (!editId && nextType === 'bone_marrow') {
+      if (!editId && isMajorHematologyReportType(nextType)) {
         setPinned(true);
       }
       if (rows.length > 0 || mode === 'manual') {
@@ -587,7 +591,7 @@ export default function ImportReportScreen() {
     );
     if (nonMatchingFilled.length === 0) {
       setReportType(nextType);
-      if (!editId && nextType === 'bone_marrow') {
+      if (!editId && isMajorHematologyReportType(nextType)) {
         setPinned(true);
       }
       const matchingAll = rows.filter((r) =>
@@ -686,6 +690,9 @@ export default function ImportReportScreen() {
       'drug_level',
       'infection',
       'bone_marrow',
+      'mrd',
+      'gene',
+      'chimerism',
     ]);
 
     if (!editId && recheckableTypes.has(reportType)) {
@@ -1662,7 +1669,7 @@ export default function ImportReportScreen() {
                       const kept = typeConflictPrompt.matchingRows;
                       setReportType(next);
                       setAutoDetectedType(null);
-                      if (!editId && next === 'bone_marrow') setPinned(true);
+                      if (!editId && isMajorHematologyReportType(next)) setPinned(true);
                       setRows(kept);
                       setSaveErrors({ invalidIndices: [] });
                       setStatusMessage(
@@ -1683,7 +1690,7 @@ export default function ImportReportScreen() {
                     const next = typeConflictPrompt.targetType;
                     setReportType(next);
                     setAutoDetectedType(null);
-                    if (!editId && next === 'bone_marrow') setPinned(true);
+                    if (!editId && isMajorHematologyReportType(next)) setPinned(true);
                     setSourceType('manual');
                     setSourceFileName(null);
                     setExtractedPreview('');
@@ -1721,7 +1728,7 @@ export default function ImportReportScreen() {
                     const next = typeConflictPrompt.targetType;
                     setReportType(next);
                     setAutoDetectedType(null);
-                    if (!editId && next === 'bone_marrow') setPinned(true);
+                    if (!editId && isMajorHematologyReportType(next)) setPinned(true);
                     setSourceFileName(null);
                     setExtractedPreview('');
                     setRows([]);
