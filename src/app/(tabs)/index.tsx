@@ -51,6 +51,7 @@ import {
   listMedications,
   listProfiles,
   listReports,
+  listRestingCycleMedications,
   normalizeProfileId,
   parseValidDateUtc,
   saveEvent,
@@ -126,6 +127,7 @@ export default function HomeOverviewScreen() {
   const [profiles, setProfiles] = useState<MemberProfile[]>([]);
   const [activeProfileId, setActiveProfileIdState] = useState<string>(DEFAULT_PROFILE_ID);
   const [celebration, setCelebration] = useState<MedicationCelebrationData | null>(null);
+  const [expandedMedTimes, setExpandedMedTimes] = useState<Record<string, boolean>>({});
 
   // Add / Edit Event modal state
   const [eventModalVisible, setEventModalVisible] = useState(false);
@@ -141,56 +143,59 @@ export default function HomeOverviewScreen() {
 
   const todayStr = formatDateStr();
 
-  const loadOverview = useCallback(async (overrideProfileId?: string) => {
-    try {
-      const [profileList, storedActiveId] = await Promise.all([
-        listProfiles(),
-        getActiveProfileId(),
-      ]);
-      const profId = normalizeProfileId(overrideProfileId ?? storedActiveId);
-      setProfiles(profileList);
-      setActiveProfileIdState(profId);
+  const loadOverview = useCallback(
+    async (overrideProfileId?: string) => {
+      try {
+        const [profileList, storedActiveId] = await Promise.all([
+          listProfiles(),
+          getActiveProfileId(),
+        ]);
+        const profId = normalizeProfileId(overrideProfileId ?? storedActiveId);
+        setProfiles(profileList);
+        setActiveProfileIdState(profId);
 
-      const [repList, medList, logs, eventList, hLogList, plans] = await Promise.all([
-        listReports(profId),
-        listMedications(profId),
-        getLogsForDate(todayStr),
-        listEvents(profId),
-        listHealthLogs(profId),
-        getRecheckPlans(),
-      ]);
-      setReportsCount(repList.length);
-      setMedications(medList);
-      setTodayLogsState(logs);
-      setEvents(eventList);
-      setHealthLogs(hLogList);
-      setAllRecheckPlans(plans);
-      setRecheckPlans(filterByProfile(plans, profId));
+        const [repList, medList, logs, eventList, hLogList, plans] = await Promise.all([
+          listReports(profId),
+          listMedications(profId),
+          getLogsForDate(todayStr),
+          listEvents(profId),
+          listHealthLogs(profId),
+          getRecheckPlans(),
+        ]);
+        setReportsCount(repList.length);
+        setMedications(medList);
+        setTodayLogsState(logs);
+        setEvents(eventList);
+        setHealthLogs(hLogList);
+        setAllRecheckPlans(plans);
+        setRecheckPlans(filterByProfile(plans, profId));
 
-      const logMap = new Map(
-        logs.map((l: MedicationLog) => [`${l.planId}_${l.scheduledTime}`, l.status])
-      );
-      const slots: DoseSlot[] = [];
-      for (const plan of medList.filter((m) => isMedicationScheduledOnDate(m, todayStr))) {
-        for (const t of plan.timesOfDay) {
-          slots.push({
-            plan,
-            time: t,
-            status: logMap.get(`${plan.id}_${t}`) ?? 'none',
-          });
+        const logMap = new Map(
+          logs.map((l: MedicationLog) => [`${l.planId}_${l.scheduledTime}`, l.status])
+        );
+        const slots: DoseSlot[] = [];
+        for (const plan of medList.filter((m) => isMedicationScheduledOnDate(m, todayStr))) {
+          for (const t of plan.timesOfDay) {
+            slots.push({
+              plan,
+              time: t,
+              status: logMap.get(`${plan.id}_${t}`) ?? 'none',
+            });
+          }
         }
+        slots.sort((a, b) => a.time.localeCompare(b.time));
+        setDoseSlots(slots);
+      } finally {
+        setLoading(false);
+        setRefreshing(false);
       }
-      slots.sort((a, b) => a.time.localeCompare(b.time));
-      setDoseSlots(slots);
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
-  }, [todayStr]);
+    },
+    [todayStr]
+  );
 
   useFocusEffect(
     useCallback(() => {
-      loadOverview();
+      void loadOverview();
     }, [loadOverview])
   );
 
@@ -221,6 +226,12 @@ export default function HomeOverviewScreen() {
           : null,
       });
     }
+  };
+
+  const handleSkipDose = async (slot: DoseSlot) => {
+    const nextStatus: MedicationDoseStatus = slot.status === 'skipped' ? 'none' : 'skipped';
+    await setDoseLogStatus(slot.plan.id, todayStr, slot.time, nextStatus);
+    await loadOverview();
   };
 
   const handleBatchCompleteHomeTimeGroup = async (timeStr: string, groupSlots: DoseSlot[]) => {
@@ -310,12 +321,12 @@ export default function HomeOverviewScreen() {
       await loadOverview();
     };
     if (Platform.OS === 'web') {
-      runDelete();
+      void runDelete();
       return;
     }
     Alert.alert('删除事件', `确定删除事件「${eventTitle}」吗？`, [
       { text: '取消', style: 'cancel' },
-      { text: '删除', style: 'destructive', onPress: runDelete },
+      { text: '删除', style: 'destructive', onPress: () => void runDelete() },
     ]);
   };
 
@@ -355,6 +366,7 @@ export default function HomeOverviewScreen() {
     todayLogs: todayLogsState,
     todayStr,
   });
+  const restingCycleMeds = listRestingCycleMedications(medications, todayStr);
   const groupedHomeSlots = (() => {
     const map = new Map<string, DoseSlot[]>();
     for (const s of doseSlots) {
@@ -440,20 +452,10 @@ export default function HomeOverviewScreen() {
           refreshing={refreshing}
           onRefresh={() => {
             setRefreshing(true);
-            loadOverview();
+            void loadOverview();
           }}
         />
       }>
-      {profiles.length > 0 && (
-        <ProfileSwitcher
-          profiles={profiles}
-          activeProfileId={activeProfileId}
-          onProfileChange={(nextId) => {
-            void loadOverview(nextId);
-          }}
-        />
-      )}
-
       {/* Companion Hero Banner */}
       <View style={[styles.heroCard, { backgroundColor: palette.primary }]}>
         <View style={styles.heroTop}>
@@ -461,13 +463,20 @@ export default function HomeOverviewScreen() {
             <Text style={styles.heroDate}>
               {todayStr} · {todayWeekday}
             </Text>
-            <Text style={styles.heroTitle}>
+            <Text style={styles.heroTitle} numberOfLines={1}>
               {timeGreeting}，{activeProfileName}
             </Text>
           </View>
-          <View style={styles.heroHeartBadge}>
-            <Ionicons name="sunny-outline" size={20} color="#FEF3C7" />
-          </View>
+          {profiles.length > 0 && (
+            <ProfileSwitcher
+              profiles={profiles}
+              activeProfileId={activeProfileId}
+              variant="hero_dropdown"
+              onProfileChange={(nextId) => {
+                void loadOverview(nextId);
+              }}
+            />
+          )}
         </View>
 
         <View style={styles.heroQuoteBox}>
@@ -510,7 +519,10 @@ export default function HomeOverviewScreen() {
         </View>
         <Pressable
           onPress={openAddEventModal}
-          style={[styles.smallAddBtn, { backgroundColor: '#FEF3C7', borderWidth: 1, borderColor: '#F59E0B' }]}>
+          style={[
+            styles.smallAddBtn,
+            { backgroundColor: '#FEF3C7', borderWidth: 1, borderColor: '#F59E0B' },
+          ]}>
           <Ionicons name="add" size={15} color="#B45309" />
           <Text style={[styles.smallBtnText, { color: '#B45309' }]}>记录里程碑</Text>
         </Pressable>
@@ -629,7 +641,7 @@ export default function HomeOverviewScreen() {
         </View>
       )}
 
-      {/* Today's Medication Summary (Elevated Top Position) */}
+      {/* Today's Medication Summary (Kept with auto-collapsing time groups, skip button & resting cycle notice) */}
       <View style={styles.sectionHeaderRow}>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
           <Ionicons name="medkit" size={17} color={palette.primary} />
@@ -711,7 +723,7 @@ export default function HomeOverviewScreen() {
                 {skippedCount > 0 ? `（跳过 ${skippedCount} 次）` : ''}
               </Text>
               <Text style={[styles.progressPct, { color: palette.primary }]}>
-                {Math.round((takenCount / doseSlots.length) * 100)}%
+                {Math.round(((takenCount + skippedCount) / doseSlots.length) * 100)}%
               </Text>
             </View>
             <View style={[styles.progressTrack, { backgroundColor: palette.cardAlt }]}>
@@ -720,50 +732,84 @@ export default function HomeOverviewScreen() {
                   styles.progressFill,
                   {
                     backgroundColor: palette.primary,
-                    width: `${Math.round((takenCount / doseSlots.length) * 100)}%`,
+                    width: `${Math.round(((takenCount + skippedCount) / doseSlots.length) * 100)}%`,
                   },
                 ]}
               />
             </View>
+
             <View style={styles.slotList}>
               {groupedHomeSlots.map((group) => {
                 const pendingInGroup = group.items.filter((i) => i.status === 'none').length;
+                const takenInGroup = group.items.filter((i) => i.status === 'taken').length;
+                const skippedInGroup = group.items.filter((i) => i.status === 'skipped').length;
+                const isGroupCompleted = pendingInGroup === 0;
+                const isExpanded = !isGroupCompleted || Boolean(expandedMedTimes[group.time]);
+
+                if (isGroupCompleted && !isExpanded) {
+                  return (
+                    <Pressable
+                      key={group.time}
+                      onPress={() =>
+                        setExpandedMedTimes((prev) => ({ ...prev, [group.time]: true }))
+                      }
+                      style={[
+                        styles.collapsedGroupRow,
+                        {
+                          backgroundColor: palette.normalSoft,
+                          borderColor: `${palette.normal}66`,
+                        },
+                      ]}>
+                      <Ionicons name="checkmark-circle" size={17} color={palette.normal} />
+                      <Text
+                        style={{ flex: 1, fontSize: 12, fontWeight: '700', color: palette.text }}
+                        numberOfLines={1}>
+                        {group.time} 时段 · 已完成 {takenInGroup} 项
+                        {skippedInGroup > 0 ? `（跳过 ${skippedInGroup} 项）` : ''}：
+                        {group.items.map((s) => s.plan.name).join('、')}
+                      </Text>
+                      <Text style={{ fontSize: 11, fontWeight: '700', color: palette.primaryDark }}>
+                        展开
+                      </Text>
+                    </Pressable>
+                  );
+                }
+
                 return (
                   <View key={group.time} style={{ gap: 6 }}>
-                    {group.items.length > 1 && (
-                      <View
-                        style={{
-                          flexDirection: 'row',
-                          alignItems: 'center',
-                          justifyContent: 'space-between',
-                          marginTop: 2,
-                        }}>
-                        <Text style={{ fontSize: 12, fontWeight: '800', color: palette.primaryDark }}>
-                          {group.time} 时段（{group.items.length - pendingInGroup}/{group.items.length}）
-                        </Text>
-                        {pendingInGroup > 0 && (
-                          <Pressable
-                            onPress={() =>
-                              void handleBatchCompleteHomeTimeGroup(group.time, group.items)
-                            }
-                            style={{
-                              flexDirection: 'row',
-                              alignItems: 'center',
-                              gap: 3,
-                              backgroundColor: palette.primarySurface,
-                              paddingHorizontal: 8,
-                              paddingVertical: 3,
-                              borderRadius: 999,
-                            }}>
-                            <Ionicons name="checkmark-done" size={13} color={palette.primaryDark} />
-                            <Text
-                              style={{ fontSize: 11, fontWeight: '700', color: palette.primaryDark }}>
-                              本档一键打卡
-                            </Text>
-                          </Pressable>
-                        )}
-                      </View>
-                    )}
+                    <View
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        marginTop: 2,
+                      }}>
+                      <Text style={{ fontSize: 12, fontWeight: '800', color: palette.primaryDark }}>
+                        {group.time} 时段（{group.items.length - pendingInGroup}/{group.items.length}）
+                      </Text>
+                      {pendingInGroup > 1 ? (
+                        <Pressable
+                          onPress={() =>
+                            void handleBatchCompleteHomeTimeGroup(group.time, group.items)
+                          }
+                          style={styles.batchCheckBtn}>
+                          <Ionicons name="checkmark-done" size={13} color={palette.primaryDark} />
+                          <Text
+                            style={{ fontSize: 11, fontWeight: '700', color: palette.primaryDark }}>
+                            本档一键打卡
+                          </Text>
+                        </Pressable>
+                      ) : isGroupCompleted ? (
+                        <Pressable
+                          onPress={() =>
+                            setExpandedMedTimes((prev) => ({ ...prev, [group.time]: false }))
+                          }>
+                          <Text style={{ fontSize: 11, fontWeight: '700', color: palette.textMuted }}>
+                            收起 ▲
+                          </Text>
+                        </Pressable>
+                      ) : null}
+                    </View>
 
                     {group.items.map((slot) => {
                       const isTaken = slot.status === 'taken';
@@ -773,10 +819,15 @@ export default function HomeOverviewScreen() {
                         slot.plan.mealTag && slot.plan.mealTag !== 'none'
                           ? MEDICATION_MEAL_TAG_LABELS[slot.plan.mealTag]
                           : null;
+                      const showMorningHoldTag =
+                        bloodDrawHoldWarning.shouldWarn &&
+                        Boolean(slot.plan.holdBeforeBloodDraw) &&
+                        slot.time < '11:30' &&
+                        slot.status === 'none';
+
                       return (
-                        <Pressable
+                        <View
                           key={`${slot.plan.id}_${slot.time}`}
-                          onPress={() => handleToggleDose(slot)}
                           style={[
                             styles.slotRow,
                             {
@@ -785,63 +836,121 @@ export default function HomeOverviewScreen() {
                                 : isSkipped
                                   ? palette.lowSoft
                                   : palette.cardAlt,
-                              borderColor: isTaken
-                                ? palette.normal
-                                : isSkipped
-                                  ? palette.low
-                                  : palette.border,
+                              borderColor: showMorningHoldTag
+                                ? '#F59E0B'
+                                : isTaken
+                                  ? palette.normal
+                                  : isSkipped
+                                    ? palette.low
+                                    : palette.border,
                             },
                           ]}>
-                          <Ionicons
-                            name={
-                              isTaken
-                                ? 'checkmark-circle'
-                                : isSkipped
-                                  ? 'remove-circle-outline'
-                                  : 'ellipse-outline'
-                            }
-                            size={22}
-                            color={
-                              isTaken ? palette.normal : isSkipped ? palette.low : palette.textMuted
-                            }
-                          />
-                          <View style={{ flex: 1 }}>
-                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
-                              <Text
+                          <Pressable
+                            onPress={() => void handleToggleDose(slot)}
+                            style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                            <Ionicons
+                              name={
+                                isTaken
+                                  ? 'checkmark-circle'
+                                  : isSkipped
+                                    ? 'remove-circle-outline'
+                                    : 'ellipse-outline'
+                              }
+                              size={22}
+                              color={
+                                isTaken
+                                  ? palette.normal
+                                  : isSkipped
+                                    ? palette.low
+                                    : palette.textMuted
+                              }
+                            />
+                            <View style={{ flex: 1 }}>
+                              <View
+                                style={{
+                                  flexDirection: 'row',
+                                  alignItems: 'center',
+                                  gap: 5,
+                                  flexWrap: 'wrap',
+                                }}>
+                                <Text
+                                  style={[
+                                    styles.slotMedName,
+                                    {
+                                      color: palette.text,
+                                      textDecorationLine: isTaken ? 'line-through' : 'none',
+                                    },
+                                  ]}>
+                                  {slot.plan.name}
+                                </Text>
+                                {mealLabel ? (
+                                  <Text
+                                    style={{ fontSize: 10, fontWeight: '700', color: palette.primary }}>
+                                    [{mealLabel}]
+                                  </Text>
+                                ) : null}
+                                {showMorningHoldTag ? (
+                                  <View
+                                    style={{
+                                      backgroundColor: '#FEF3C7',
+                                      paddingHorizontal: 5,
+                                      paddingVertical: 1,
+                                      borderRadius: 4,
+                                    }}>
+                                    <Text style={{ fontSize: 10, fontWeight: '800', color: '#B45309' }}>
+                                      抽血后再服
+                                    </Text>
+                                  </View>
+                                ) : null}
+                              </View>
+                              <Text style={[styles.slotMeta, { color: palette.textSecondary }]}>
+                                {formatSlotDosageText(slot.plan, slot.time)} ·{' '}
+                                {formatMedicationScheduleSummary(slot.plan)}
+                                {stockForecast
+                                  ? ` · 余 ${stockForecast.remaining}${stockForecast.unit}`
+                                  : ''}
+                              </Text>
+                            </View>
+                          </Pressable>
+
+                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                            {!isTaken && (
+                              <Pressable
+                                hitSlop={6}
+                                onPress={() => void handleSkipDose(slot)}
                                 style={[
-                                  styles.slotMedName,
+                                  styles.skipMiniBtn,
                                   {
-                                    color: palette.text,
-                                    textDecorationLine: isTaken ? 'line-through' : 'none',
+                                    backgroundColor: isSkipped ? '#FEF3C7' : palette.card,
+                                    borderColor: isSkipped ? '#F59E0B' : palette.border,
                                   },
                                 ]}>
-                                {slot.plan.name}
-                              </Text>
-                              {mealLabel ? (
-                                <Text style={{ fontSize: 10, fontWeight: '700', color: palette.primary }}>
-                                  [{mealLabel}]
+                                <Text
+                                  style={{
+                                    fontSize: 11,
+                                    fontWeight: '700',
+                                    color: isSkipped ? '#B45309' : palette.textMuted,
+                                  }}>
+                                  {isSkipped ? '取消跳过' : '跳过'}
                                 </Text>
-                              ) : null}
-                            </View>
-                            <Text style={[styles.slotMeta, { color: palette.textSecondary }]}>
-                              {slot.time} · {formatSlotDosageText(slot.plan, slot.time)} ·{' '}
-                              {formatMedicationScheduleSummary(slot.plan)}
-                              {stockForecast ? ` · 余 ${stockForecast.remaining}${stockForecast.unit}` : ''}
-                            </Text>
+                              </Pressable>
+                            )}
+                            <Pressable onPress={() => void handleToggleDose(slot)} hitSlop={6}>
+                              <Text
+                                style={{
+                                  fontSize: 12,
+                                  fontWeight: '700',
+                                  color: isTaken
+                                    ? palette.normal
+                                    : isSkipped
+                                      ? palette.textMuted
+                                      : palette.primary,
+                                }}>
+                                {isTaken ? '已服用' : '打卡'}
+                              </Text>
+                            </Pressable>
                           </View>
-                          <Text
-                            style={{
-                              fontSize: 12,
-                              fontWeight: '600',
-                              color: isTaken
-                                ? palette.normal
-                                : isSkipped
-                                  ? palette.low
-                                  : palette.primary,
-                            }}>
-                            {isTaken ? '已服用' : isSkipped ? '已跳过' : '点击打卡'}
-                          </Text>
-                        </Pressable>
+                        </View>
                       );
                     })}
                   </View>
@@ -849,6 +958,20 @@ export default function HomeOverviewScreen() {
               })}
             </View>
           </>
+        )}
+
+        {restingCycleMeds.length > 0 && (
+          <View
+            style={[
+              styles.restingCycleStrip,
+              { backgroundColor: palette.cardAlt, borderColor: palette.border },
+            ]}>
+            <Ionicons name="moon-outline" size={14} color={palette.primaryDark} />
+            <Text style={{ flex: 1, fontSize: 11, color: palette.textSecondary, lineHeight: 16 }}>
+              周期休药中：
+              {restingCycleMeds.map((r) => `${r.plan.name}（${r.phaseLabel}）`).join('；')}
+            </Text>
+          </View>
         )}
       </View>
 
@@ -1231,7 +1354,7 @@ export default function HomeOverviewScreen() {
               </View>
 
               <Pressable
-                onPress={handleSaveEvent}
+                onPress={() => void handleSaveEvent()}
                 style={[styles.modalSaveBtn, { backgroundColor: eventColor }]}>
                 <Text style={styles.modalSaveBtnText}>
                   {editingEventId ? '保存修改' : '添加里程碑'}
@@ -1272,14 +1395,6 @@ const styles = StyleSheet.create({
   },
   heroDate: { color: 'rgba(255,255,255,0.85)', fontSize: 12, fontWeight: '600' },
   heroTitle: { color: '#FFFFFF', fontSize: 21, fontWeight: '800', marginTop: 2 },
-  heroHeartBadge: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
-    backgroundColor: 'rgba(255,255,255,0.16)',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
   heroQuoteBox: {
     backgroundColor: 'rgba(255,255,255,0.13)',
     borderRadius: 12,
@@ -1309,28 +1424,6 @@ const styles = StyleSheet.create({
   },
   sectionTitle: { fontSize: 16, fontWeight: '700' },
   linkText: { fontSize: 13, fontWeight: '600' },
-  actionsGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 10,
-  },
-  actionCard: {
-    width: '48.5%',
-    borderRadius: 14,
-    borderWidth: 1,
-    padding: 14,
-    gap: 6,
-  },
-  actionIconWrap: {
-    width: 38,
-    height: 38,
-    borderRadius: 10,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 2,
-  },
-  actionLabel: { fontSize: 15, fontWeight: '700' },
-  actionSub: { fontSize: 12 },
   card: {
     borderRadius: 16,
     borderWidth: 1,
@@ -1351,45 +1444,50 @@ const styles = StyleSheet.create({
   progressTrack: { height: 7, borderRadius: 999, overflow: 'hidden' },
   progressFill: { height: '100%', borderRadius: 999 },
   slotList: { gap: 8 },
+  collapsedGroupRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 11,
+    paddingVertical: 9,
+    borderRadius: 11,
+    borderWidth: 1,
+  },
+  batchCheckBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    backgroundColor: '#CCFBF1',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 999,
+  },
   slotRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
-    padding: 12,
+    gap: 8,
+    paddingHorizontal: 11,
+    paddingVertical: 10,
     borderRadius: 12,
     borderWidth: 1,
   },
   slotMedName: { fontSize: 14, fontWeight: '700' },
   slotMeta: { fontSize: 12, marginTop: 2 },
-  reportTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  reportHosp: { fontSize: 15, fontWeight: '700' },
-  reportDate: { fontSize: 12, marginTop: 3 },
-  allNormalBox: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    padding: 10,
-    borderRadius: 10,
-  },
-  abnormalWrap: { gap: 8 },
-  abnormalHeaderRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
-    flexWrap: 'wrap',
-  },
-  abnormalHint: { fontSize: 12, fontWeight: '600' },
-  criticalPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    backgroundColor: '#DC2626',
-    paddingHorizontal: 8,
+  skipMiniBtn: {
+    borderWidth: 1,
+    borderRadius: 7,
+    paddingHorizontal: 7,
     paddingVertical: 3,
-    borderRadius: 999,
   },
-  criticalPillText: { color: '#FFFFFF', fontSize: 11, fontWeight: '700' },
+  restingCycleStrip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: 10,
+    borderWidth: 1,
+  },
   recheckRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1417,22 +1515,6 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     borderWidth: 1,
   },
-  abnormalGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  abnormalItem: {
-    width: '48.5%',
-    borderRadius: 10,
-    borderWidth: 1,
-    padding: 10,
-    gap: 4,
-  },
-  abnormalItemTop: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    gap: 4,
-  },
-  abnormalCode: { fontSize: 12, flex: 1 },
-  abnormalVal: { fontSize: 16, fontWeight: '800' },
   smallAddBtn: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1441,31 +1523,6 @@ const styles = StyleSheet.create({
     paddingVertical: 5,
     borderRadius: 999,
   },
-  eventRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    padding: 12,
-    borderRadius: 12,
-    borderWidth: 1,
-  },
-  eventIconWrap: {
-    width: 34,
-    height: 34,
-    borderRadius: 10,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  eventNote: { fontSize: 11, marginTop: 2 },
-  eventDaysPill: {
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 10,
-    alignItems: 'center',
-    minWidth: 74,
-  },
-  eventDaysPrefix: { fontSize: 10, fontWeight: '600' },
-  eventDaysNum: { fontSize: 15, fontWeight: '800' },
   milestoneEmptyCard: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1606,14 +1663,6 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
     fontSize: 14,
   },
-  previewBanner: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    padding: 10,
-    borderRadius: 10,
-    borderWidth: 1,
-  },
   modalSaveBtn: {
     marginTop: 8,
     paddingVertical: 14,
@@ -1626,19 +1675,4 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     alignItems: 'center',
   },
-  visitToolsRow: {
-    flexDirection: 'row',
-    gap: 10,
-  },
-  visitToolBtn: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-    paddingVertical: 10,
-    borderRadius: 12,
-    borderWidth: 1,
-  },
-  visitToolText: { fontSize: 13, fontWeight: '700' },
 });

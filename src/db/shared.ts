@@ -1292,6 +1292,21 @@ export function buildSeedData(): {
   return { reports, medications, logs: [] };
 }
 
+export function listRestingCycleMedications(
+  medications: MedicationPlan[],
+  todayStr: string = formatDateStr()
+): Array<{ plan: MedicationPlan; phaseLabel: string }> {
+  const result: Array<{ plan: MedicationPlan; phaseLabel: string }> = [];
+  for (const plan of medications) {
+    if (!plan.active || plan.scheduleType !== 'cycle_days') continue;
+    const phase = getMedicationCyclePhase(plan, todayStr);
+    if (phase && !phase.isTaking) {
+      result.push({ plan, phaseLabel: phase.label });
+    }
+  }
+  return result;
+}
+
 export interface StorageDriver {
   initDatabase(): Promise<void>;
   seedDemoData(): Promise<void>;

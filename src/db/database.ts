@@ -35,6 +35,7 @@ export {
   getMedicationCyclePhase,
   getMilestoneHighlightBadge,
   isMedicationScheduledOnDate,
+  listRestingCycleMedications,
   normalizeProfileId,
   parseValidDateUtc,
   resolveSavedReportType,
