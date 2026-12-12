@@ -6,6 +6,7 @@ import { StatusBar } from 'expo-status-bar';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState, Platform, Pressable, StyleSheet, Text, View, useColorScheme } from 'react-native';
 
+import { AppLaunchSplash } from '@/components/AppLaunchSplash';
 import { AppPalette } from '@/constants/palette';
 import { getBiometricLockEnabled, initDatabase } from '@/db/database';
 import { configureNotifications } from '@/services/notifications';
@@ -17,6 +18,8 @@ export default function RootLayout() {
   const palette = colorScheme === 'dark' ? AppPalette.dark : AppPalette.light;
   const [locked, setLocked] = useState(false);
   const [unlockHint, setUnlockHint] = useState<string | null>(null);
+  const [appReady, setAppReady] = useState(false);
+  const [showLaunchSplash, setShowLaunchSplash] = useState(true);
   const lockEnabledRef = useRef(false);
   const authenticatingRef = useRef(false);
   const lastAppStateRef = useRef<string>(AppState.currentState ?? 'active');
@@ -59,6 +62,7 @@ export default function RootLayout() {
       })
       .catch((err) => console.warn('DB init error:', err))
       .finally(() => {
+        setAppReady(true);
         SplashScreen.hideAsync().catch(() => undefined);
       });
   }, [promptUnlock]);
@@ -91,7 +95,7 @@ export default function RootLayout() {
 
   return (
     <ThemeProvider value={colorScheme === 'dark' ? DarkTheme : DefaultTheme}>
-      <StatusBar style={colorScheme === 'dark' ? 'light' : 'dark'} />
+      <StatusBar style={showLaunchSplash || colorScheme === 'dark' ? 'light' : 'dark'} />
       <View style={{ flex: 1 }}>
         <Stack
           screenOptions={{
@@ -139,6 +143,13 @@ export default function RootLayout() {
             }}
           />
         </Stack>
+
+        <AppLaunchSplash
+          visible={showLaunchSplash}
+          ready={appReady}
+          immediateDismiss={locked}
+          onFinish={() => setShowLaunchSplash(false)}
+        />
 
         {locked && Platform.OS !== 'web' && (
           <View style={[styles.lockOverlay, { backgroundColor: palette.background }]}>
