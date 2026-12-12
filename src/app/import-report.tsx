@@ -67,6 +67,8 @@ import {
   parseCbcTextToValues,
   parsePdfDocument,
   parseReportImageWithSettings,
+  type OcrProgressStage,
+  type OcrProgressUpdate,
 } from '@/services/pdfParser';
 import { MAX_REPORT_ATTACHMENTS, persistAttachmentImage } from '@/services/reportAttachments';
 import type {
@@ -156,10 +158,26 @@ export default function ImportReportScreen() {
   );
 
   const [parsing, setParsing] = useState(false);
+  const [progressPct, setProgressPct] = useState(0);
+  const [progressStage, setProgressStage] = useState<OcrProgressStage>('prepare');
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [extractedPreview, setExtractedPreview] = useState<string>('');
   const [showRawText, setShowRawText] = useState(false);
   const [aiEnabled, setAiEnabled] = useState(false);
+
+  const handleProgressUpdate = (update: OcrProgressUpdate) => {
+    if (typeof update === 'string') {
+      setStatusMessage(update);
+      return;
+    }
+    setStatusMessage(update.message);
+    if (typeof update.percent === 'number' && Number.isFinite(update.percent)) {
+      setProgressPct(Math.max(0, Math.min(100, Math.round(update.percent))));
+    }
+    if (update.stage) {
+      setProgressStage(update.stage);
+    }
+  };
 
   // Text paste modal
   const [textModalOpen, setTextModalOpen] = useState(mode === 'text');
@@ -295,6 +313,8 @@ export default function ImportReportScreen() {
       setSourceType('pdf');
       setSourceFileName(asset.name);
       setParsing(true);
+      setProgressPct(8);
+      setProgressStage('prepare');
       setStatusMessage('正在读取并解析 PDF 报告...');
 
       let bytes: Uint8Array;
@@ -311,7 +331,9 @@ export default function ImportReportScreen() {
 
       const aiSettings = await getAISettings();
       setAiEnabled(aiSettings.enabled);
-      const result = await parsePdfDocument(bytes, aiSettings, (msg) => setStatusMessage(msg));
+      const result = await parsePdfDocument(bytes, aiSettings, handleProgressUpdate);
+      setProgressPct(100);
+      setProgressStage('parse');
       applyParsedResult(result);
     } catch (err) {
       setStatusMessage(`PDF 读取失败：${err instanceof Error ? err.message : '未知错误'}`);
@@ -371,10 +393,12 @@ export default function ImportReportScreen() {
       }
 
       setParsing(true);
+      setProgressPct(10);
+      setProgressStage('prepare');
       setStatusMessage(
         aiSettings.enabled
           ? '正在调用外部 AI 视觉模型识别化验单图片...'
-          : '正在使用本地开源 OCR 离线识别化验单图片...'
+          : '正在准备本地开源 OCR 引擎...'
       );
       const parsed = await parseReportImageWithSettings(
         {
@@ -382,8 +406,10 @@ export default function ImportReportScreen() {
           mimeType: asset.mimeType ?? 'image/jpeg',
         },
         aiSettings,
-        (msg) => setStatusMessage(msg)
+        handleProgressUpdate
       );
+      setProgressPct(100);
+      setProgressStage('parse');
       applyParsedResult(parsed);
     } catch (err) {
       setStatusMessage(`图片识别失败：${err instanceof Error ? err.message : '未知错误'}`);
@@ -402,6 +428,8 @@ export default function ImportReportScreen() {
     setSourceType('text');
     setSourceFileName('文本粘贴解析');
     setParsing(true);
+    setProgressPct(35);
+    setProgressStage('parse');
     setStatusMessage('正在解析化验单文本...');
 
     try {
@@ -409,9 +437,13 @@ export default function ImportReportScreen() {
       setAiEnabled(aiSettings.enabled);
       if (aiSettings.enabled && aiSettings.apiKey.trim()) {
         try {
+          setProgressPct(55);
+          setProgressStage('recognize');
           setStatusMessage('正在调用外部 AI 模型解析文本...');
           const aiParsed = await callOpenAICompatibleParser(aiSettings, { text: clean });
           if (aiParsed.values.length > 0) {
+            setProgressPct(100);
+            setProgressStage('parse');
             applyParsedResult({ ...aiParsed, extractedText: clean });
             return;
           }
@@ -419,7 +451,10 @@ export default function ImportReportScreen() {
           // Fallback silently to local parser
         }
       }
+      setProgressPct(80);
+      setProgressStage('parse');
       const localParsed = parseCbcTextToValues(clean);
+      setProgressPct(100);
       applyParsedResult({ ...localParsed, extractedText: clean });
     } finally {
       setParsing(false);
@@ -873,10 +908,89 @@ export default function ImportReportScreen() {
         </View>
 
         {parsing && (
-          <View style={styles.parsingRow}>
-            <ActivityIndicator size="small" color={palette.primary} />
-            <Text style={{ fontSize: 13, color: palette.primary, fontWeight: '600' }}>
-              {statusMessage}
+          <View
+            style={[
+              styles.progressCard,
+              {
+                backgroundColor: palette.primarySurface,
+                borderColor: palette.primary + '55',
+              },
+            ]}>
+            <View style={styles.progressHeader}>
+              <View style={styles.progressTitleRow}>
+                <ActivityIndicator size="small" color={palette.primary} />
+                <Text style={[styles.progressTitle, { color: palette.primaryDark }]}>
+                  正在识别化验单
+                </Text>
+              </View>
+              <View style={[styles.progressPctBadge, { backgroundColor: palette.primary }]}>
+                <Text style={styles.progressPctText}>{progressPct}%</Text>
+              </View>
+            </View>
+
+            <View style={[styles.progressTrack, { backgroundColor: palette.border }]}>
+              <View
+                style={[
+                  styles.progressFill,
+                  {
+                    width: `${Math.max(5, progressPct)}%`,
+                    backgroundColor: palette.primary,
+                  },
+                ]}
+              />
+            </View>
+
+            <View style={styles.progressStageRow}>
+              {(
+                [
+                  { key: 'prepare', label: '准备' },
+                  { key: 'download', label: '模型' },
+                  { key: 'decode', label: '解码' },
+                  { key: 'recognize', label: '识别' },
+                  { key: 'parse', label: '提取' },
+                ] as const
+              ).map((step, idx, arr) => {
+                const activeIdx = arr.findIndex((item) => item.key === progressStage);
+                const isDone = activeIdx > idx;
+                const isCurrent = activeIdx === idx;
+                return (
+                  <View
+                    key={step.key}
+                    style={[
+                      styles.progressStageChip,
+                      {
+                        backgroundColor: isCurrent
+                          ? palette.primary
+                          : isDone
+                            ? palette.primary + '22'
+                            : palette.card,
+                        borderColor: isCurrent || isDone ? palette.primary : palette.border,
+                      },
+                    ]}>
+                    <Text
+                      style={{
+                        fontSize: 10,
+                        fontWeight: '700',
+                        color: isCurrent
+                          ? '#FFFFFF'
+                          : isDone
+                            ? palette.primaryDark
+                            : palette.textMuted,
+                      }}>
+                      {isDone ? `✓ ${step.label}` : step.label}
+                    </Text>
+                  </View>
+                );
+              })}
+            </View>
+
+            <Text style={[styles.progressMessage, { color: palette.primaryDark }]}>
+              {statusMessage || '正在处理中...'}
+            </Text>
+            <Text style={[styles.progressHint, { color: palette.textSecondary }]}>
+              {aiEnabled
+                ? '正在通过已启用的 AI 模型识别，请保持当前页面开启。'
+                : '离线识别首次将从国内镜像缓存约 23MB 轻量化模型，后续完全离线运行；请耐心等待。'}
             </Text>
           </View>
         )}
@@ -1869,6 +1983,66 @@ const styles = StyleSheet.create({
   },
   sourceBtnText: { fontSize: 13, fontWeight: '700' },
   parsingRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 4 },
+  progressCard: {
+    borderRadius: 12,
+    borderWidth: 1,
+    padding: 12,
+    gap: 8,
+  },
+  progressHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  progressTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  progressTitle: {
+    fontSize: 13,
+    fontWeight: '800',
+  },
+  progressPctBadge: {
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 999,
+  },
+  progressPctText: {
+    color: '#FFFFFF',
+    fontSize: 11,
+    fontWeight: '800',
+  },
+  progressTrack: {
+    height: 8,
+    borderRadius: 999,
+    overflow: 'hidden',
+  },
+  progressFill: {
+    height: '100%',
+    borderRadius: 999,
+  },
+  progressStageRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  progressStageChip: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  progressMessage: {
+    fontSize: 12,
+    fontWeight: '700',
+    lineHeight: 18,
+  },
+  progressHint: {
+    fontSize: 11,
+    lineHeight: 16,
+  },
   statusBox: { padding: 10, borderRadius: 10 },
   statusText: { fontSize: 12, lineHeight: 18 },
   rawPreview: {

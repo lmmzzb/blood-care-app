@@ -7,38 +7,103 @@ import {
 interface PdfJsTextItem {
   str?: string;
   transform?: number[];
+  width?: number;
 }
 
-function groupPdfJsItemsIntoLines(items: PdfJsTextItem[]): string[] {
-  const spans: Array<{ x: number; y: number; text: string }> = [];
-  for (const item of items) {
-    const text = item.str?.trim();
-    if (!text) continue;
-    const x = item.transform?.[4] ?? 0;
-    const y = item.transform?.[5] ?? 0;
-    spans.push({ x, y, text });
-  }
-  if (spans.length === 0) return [];
+interface PdfJsSpan {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  cx: number;
+  text: string;
+}
 
-  spans.sort((a, b) => b.y - a.y || a.x - b.x);
-  const rows: Array<Array<{ x: number; y: number; text: string }>> = [];
-  for (const span of spans) {
+function clusterPdfJsSpansToLines(spans: PdfJsSpan[], rowTol: number): string[] {
+  if (spans.length === 0) return [];
+  const sorted = [...spans].sort((a, b) => b.y - a.y || a.x - b.x);
+  const rows: Array<{ avgY: number; items: PdfJsSpan[] }> = [];
+  for (const span of sorted) {
     const lastRow = rows[rows.length - 1];
-    if (!lastRow || Math.abs(lastRow[0].y - span.y) > 4.5) {
-      rows.push([span]);
+    if (!lastRow || Math.abs(lastRow.avgY - span.y) > rowTol) {
+      rows.push({ avgY: span.y, items: [span] });
     } else {
-      lastRow.push(span);
+      lastRow.items.push(span);
+      lastRow.avgY =
+        lastRow.items.reduce((sum, it) => sum + it.y, 0) / lastRow.items.length;
     }
   }
 
   return rows.map((row) => {
-    row.sort((a, b) => a.x - b.x);
-    return row
-      .map((s) => s.text)
-      .join(' ')
-      .replace(/([\u4e00-\u9fa5])\s+(?=[\u4e00-\u9fa5])/g, '$1')
+    row.items.sort((a, b) => a.x - b.x);
+    let out = '';
+    for (let i = 0; i < row.items.length; i++) {
+      const cur = row.items[i];
+      if (i === 0) {
+        out = cur.text;
+      } else {
+        const prev = row.items[i - 1];
+        const gap = cur.x - (prev.x + prev.w);
+        out += gap > cur.h * 0.75 ? `   ${cur.text}` : ` ${cur.text}`;
+      }
+    }
+    return out
+      .replace(/([\u4e00-\u9fa5]) (?=(?!未检出|阴性|阳性|未测)[\u4e00-\u9fa5])/g, '$1')
       .trim();
   });
+}
+
+function groupPdfJsItemsIntoLines(items: PdfJsTextItem[]): string[] {
+  const spans: PdfJsSpan[] = [];
+  const heights: number[] = [];
+  let minX = Infinity;
+  let maxX = -Infinity;
+
+  for (const item of items) {
+    const text = item.str?.trim();
+    if (!text) continue;
+    const t = item.transform ?? [1, 0, 0, 1, 0, 0];
+    const x = t[4] ?? 0;
+    const y = t[5] ?? 0;
+    const h = Math.max(6, Math.hypot(t[0] ?? 0, t[1] ?? 0) || Math.abs(t[3] ?? 0) || 10);
+    const w = item.width ?? text.length * h * 0.55;
+    spans.push({ x, y, w, h, cx: x + w / 2, text });
+    heights.push(h);
+    if (x < minX) minX = x;
+    if (x + w > maxX) maxX = x + w;
+  }
+  if (spans.length === 0) return [];
+
+  heights.sort((a, b) => a - b);
+  const medianH = heights[Math.floor(heights.length / 2)] ?? 10;
+  const rowTol = Math.max(7, medianH * 0.72);
+  const rawLines = clusterPdfJsSpansToLines(spans, rowTol);
+
+  const totalW = maxX - minX;
+  if (totalW > 180 && spans.length >= 16) {
+    const splitX = minX + totalW * 0.48;
+    let twoColCount = 0;
+    for (const line of rawLines) {
+      if (
+        /(?:g\/L|U\/L|mmol\/L|[μu]\s*mol\/L|mg\/L|ml\/min|10\^\d+\/L|10E\d+\/L|%|\d+\.\d+\s*[-~]\s*\d+\.\d+)\s+(?:[\u4e00-\u9fa5]{2,}|(?:钾|钠|氯|镁)\s+\d)/i.test(
+          line
+        ) ||
+        /(?:实验项目|项目名称|序号).*?(?:实验项目|项目名称|序号)/.test(line)
+      ) {
+        twoColCount++;
+      }
+    }
+    if (twoColCount >= 3) {
+      const leftSpans = spans.filter((s) => s.cx < splitX);
+      const rightSpans = spans.filter((s) => s.cx >= splitX);
+      return [
+        ...clusterPdfJsSpansToLines(leftSpans, rowTol),
+        ...clusterPdfJsSpansToLines(rightSpans, rowTol),
+      ];
+    }
+  }
+
+  return rawLines;
 }
 
 export async function inspectPdfOnWeb(bytes: Uint8Array): Promise<WebPdfInspection | null> {

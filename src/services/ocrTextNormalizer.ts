@@ -22,6 +22,15 @@ export interface OcrOutputLike {
   detections?: readonly OcrDetectionLike[];
 }
 
+interface BoxSpan {
+  text: string;
+  xmin: number;
+  xmax: number;
+  centerX: number;
+  centerY: number;
+  height: number;
+}
+
 function decodeHtmlEntities(input: string): string {
   return input
     .replace(/&nbsp;/gi, ' ')
@@ -34,23 +43,41 @@ function decodeHtmlEntities(input: string): string {
 
 /**
  * Clean common OCR character confusions on Chinese medical lab reports
- * (e.g. `1O^9/L`, `10*9/L`, full-width punctuation).
+ * (e.g. `1O^9/L`, `10E9/L`, `10*9/L`, `μ mol/L`, full-width punctuation).
  */
 export function cleanOcrTextForLabReport(raw: string): string {
   return raw
     .replace(/\r\n?/g, '\n')
+    .replace(/1[Oo0]\s*[Ee]\s*(9|12)\s*\/\s*[Ll]/g, '10^$1/L')
     .replace(/1[Oo]\s*[\^*×]?\s*(9|12)\s*\/\s*[Ll]/g, '10^$1/L')
     .replace(/10\s*\*\s*(9|12)\s*\/\s*[Ll]/g, '10^$1/L')
+    .replace(/[μu]\s+mol\s*\/\s*[Ll]/gi, 'μmol/L')
     .replace(/[＜]/g, '<')
     .replace(/[＞]/g, '>')
-    .replace(/[：]/g, '：')
     .replace(/[ \t]+\n/g, '\n')
     .trim();
 }
 
+function isLikelyValueOrUnitCell(cell: string): boolean {
+  const t = cell.trim();
+  if (!t) return false;
+  if (/^[↑↓危HHLL*-]+$/i.test(t)) return true;
+  if (/^[<＜≤]?\d+(?:\.\d+)?(?:\s*[-~～\u2013]\s*\d+(?:\.\d+)?)?[↑↓]?$/.test(t)) return true;
+  if (/(?:g\/L|U\/L|mmol\/L|[μu]\s*mol\/L|mg\/L|ml\/min|10\^\d+\/L|10E\d+\/L|^%$)/i.test(t)) {
+    return true;
+  }
+  return false;
+}
+
+function isLikelyIndicatorNameCell(cell: string): boolean {
+  const t = cell.trim();
+  if (!t || isLikelyValueOrUnitCell(t)) return false;
+  return /[\u4e00-\u9fa5]{2,}|^(?:钾|钠|氯|镁)$/.test(t);
+}
+
 /**
  * Extract readable table rows from SLANet HTML (`<table><tr><td>...`).
- * Joins cells with triple spaces so column boundaries stay intact for `parseCbcTextToValues`.
+ * Automatically splits side-by-side 2-column lab report rows into two lines.
  */
 export function parseTableHtmlToLines(tableHtml: string): string[] {
   if (!tableHtml || !tableHtml.trim()) return [];
@@ -74,7 +101,25 @@ export function parseTableHtmlToLines(tableHtml: string): string[] {
       }
     }
 
-    if (cells.length > 0) {
+    if (cells.length === 0) continue;
+
+    // Detect 2-column side-by-side layout (e.g. left indicator+value+range+unit | right indicator+value+range+unit)
+    let splitIdx = -1;
+    if (cells.length >= 6) {
+      for (let i = 3; i <= cells.length - 2; i++) {
+        if (isLikelyValueOrUnitCell(cells[i - 1] ?? '') && isLikelyIndicatorNameCell(cells[i] ?? '')) {
+          splitIdx = i;
+          break;
+        }
+      }
+    }
+
+    if (splitIdx !== -1) {
+      const left = cells.slice(0, splitIdx).join('   ').trim();
+      const right = cells.slice(splitIdx).join('   ').trim();
+      if (left) lines.push(left);
+      if (right) lines.push(right);
+    } else {
       lines.push(cells.join('   '));
     }
   }
@@ -82,19 +127,34 @@ export function parseTableHtmlToLines(tableHtml: string): string[] {
   return lines;
 }
 
-/**
- * Reconstruct reading-order lines from OCR bounding quads by clustering boxes
- * with overlapping Y ranges and sorting each row left-to-right by X.
- */
-export function groupOcrDetectionsIntoLines(detections: readonly OcrDetectionLike[]): string[] {
-  interface BoxSpan {
-    text: string;
-    xmin: number;
-    xmax: number;
-    centerY: number;
-    height: number;
+function clusterSpansToLines(spans: BoxSpan[]): string[] {
+  if (spans.length === 0) return [];
+
+  const sortedHeights = spans.map((s) => s.height).sort((a, b) => a - b);
+  const medianHeight = sortedHeights[Math.floor(sortedHeights.length / 2)] ?? 16;
+  const rowTolerance = Math.max(8, medianHeight * 0.55);
+
+  const sorted = [...spans].sort((a, b) => a.centerY - b.centerY || a.xmin - b.xmin);
+
+  const rows: { avgY: number; items: BoxSpan[] }[] = [];
+  for (const span of sorted) {
+    const lastRow = rows[rows.length - 1];
+    if (!lastRow || Math.abs(span.centerY - lastRow.avgY) > rowTolerance) {
+      rows.push({ avgY: span.centerY, items: [span] });
+    } else {
+      lastRow.items.push(span);
+      lastRow.avgY =
+        lastRow.items.reduce((sum, item) => sum + item.centerY, 0) / lastRow.items.length;
+    }
   }
 
+  return rows.map((row) => {
+    row.items.sort((a, b) => a.xmin - b.xmin);
+    return row.items.map((item) => item.text).join('   ').trim();
+  });
+}
+
+function toBoxSpans(detections: readonly OcrDetectionLike[]): BoxSpan[] {
   const spans: BoxSpan[] = [];
   for (const det of detections) {
     const cleanText = det.text?.trim();
@@ -115,35 +175,55 @@ export function groupOcrDetectionsIntoLines(detections: readonly OcrDetectionLik
       text: cleanText,
       xmin,
       xmax,
+      centerX: (xmin + xmax) / 2,
       centerY: (ymin + ymax) / 2,
       height: Math.max(4, ymax - ymin),
     });
   }
+  return spans;
+}
 
+/**
+ * Reconstruct reading-order lines from OCR bounding quads by clustering boxes
+ * with overlapping Y ranges and sorting each row left-to-right by X.
+ * Automatically detects and separates side-by-side 2-column lab tables.
+ */
+export function groupOcrDetectionsIntoLines(detections: readonly OcrDetectionLike[]): string[] {
+  const spans = toBoxSpans(detections);
   if (spans.length === 0) return [];
 
-  const sortedHeights = spans.map((s) => s.height).sort((a, b) => a - b);
-  const medianHeight = sortedHeights[Math.floor(sortedHeights.length / 2)] ?? 16;
-  const rowTolerance = Math.max(8, medianHeight * 0.55);
+  let minX = Infinity;
+  let maxX = -Infinity;
+  for (const s of spans) {
+    if (s.xmin < minX) minX = s.xmin;
+    if (s.xmax > maxX) maxX = s.xmax;
+  }
 
-  spans.sort((a, b) => a.centerY - b.centerY || a.xmin - b.xmin);
+  // Check if the block/page is a 2-column side-by-side lab report
+  const totalW = maxX - minX;
+  if (totalW > 120 && spans.length >= 12) {
+    const splitX = minX + totalW * 0.48;
+    const rawRows = clusterSpansToLines(spans);
+    let twoColLikeCount = 0;
+    for (const rowText of rawRows) {
+      if (
+        /(?:g\/L|U\/L|mmol\/L|[μu]\s*mol\/L|mg\/L|ml\/min|10\^\d+\/L|10E\d+\/L|%|\d+\.\d+\s*[-~]\s*\d+\.\d+)\s+(?:[\u4e00-\u9fa5]{2,}|(?:钾|钠|氯|镁)\s+\d)/i.test(
+          rowText
+        ) ||
+        /(?:实验项目|项目名称|序号).*?(?:实验项目|项目名称|序号)/.test(rowText)
+      ) {
+        twoColLikeCount++;
+      }
+    }
 
-  const rows: { avgY: number; items: BoxSpan[] }[] = [];
-  for (const span of spans) {
-    const lastRow = rows[rows.length - 1];
-    if (!lastRow || Math.abs(span.centerY - lastRow.avgY) > rowTolerance) {
-      rows.push({ avgY: span.centerY, items: [span] });
-    } else {
-      lastRow.items.push(span);
-      lastRow.avgY =
-        lastRow.items.reduce((sum, item) => sum + item.centerY, 0) / lastRow.items.length;
+    if (twoColLikeCount >= 3) {
+      const leftSpans = spans.filter((s) => s.centerX < splitX);
+      const rightSpans = spans.filter((s) => s.centerX >= splitX);
+      return [...clusterSpansToLines(leftSpans), ...clusterSpansToLines(rightSpans)];
     }
   }
 
-  return rows.map((row) => {
-    row.items.sort((a, b) => a.xmin - b.xmin);
-    return row.items.map((item) => item.text).join('   ').trim();
-  });
+  return clusterSpansToLines(spans);
 }
 
 /**

@@ -1,4 +1,13 @@
-import type { LocalOcrInput, LocalOcrOutput, LocalOcrProgressCallback } from '@/services/ocrEngine';
+import type {
+  LocalOcrInput,
+  LocalOcrOutput,
+  LocalOcrProgressCallback,
+  OcrProgressDetail,
+  OcrProgressStage,
+  OcrProgressUpdate,
+} from '@/services/ocrEngine';
+
+export type { OcrProgressDetail, OcrProgressStage, OcrProgressUpdate };
 
 export async function recognizeImageWithLocalOcr(
   _input: LocalOcrInput,

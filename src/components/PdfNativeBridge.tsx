@@ -61,33 +61,87 @@ ${bundleJs}
 </script>
 <script>
 (function() {
+  function clusterSpansToLines(spans, rowTol) {
+    if (!spans.length) return [];
+    var sorted = spans.slice().sort(function(a, b) { return (b.y - a.y) || (a.x - b.x); });
+    var rows = [];
+    for (var j = 0; j < sorted.length; j++) {
+      var s = sorted[j];
+      var last = rows[rows.length - 1];
+      if (!last || Math.abs(last.avgY - s.y) > rowTol) {
+        rows.push({ avgY: s.y, items: [s] });
+      } else {
+        last.items.push(s);
+        var sumY = 0;
+        for (var k = 0; k < last.items.length; k++) sumY += last.items[k].y;
+        last.avgY = sumY / last.items.length;
+      }
+    }
+    return rows.map(function(row) {
+      row.items.sort(function(a, b) { return a.x - b.x; });
+      var out = '';
+      for (var m = 0; m < row.items.length; m++) {
+        var cur = row.items[m];
+        if (m === 0) {
+          out = cur.text;
+        } else {
+          var prev = row.items[m - 1];
+          var prevEnd = prev.x + (prev.w || 0);
+          var gap = cur.x - prevEnd;
+          if (gap > cur.h * 0.75) {
+            out += '   ' + cur.text;
+          } else {
+            out += ' ' + cur.text;
+          }
+        }
+      }
+      return out
+        .replace(/([\\u4e00-\\u9fa5]) (?=(?!未检出|阴性|阳性|未测)[\\u4e00-\\u9fa5])/g, '$1')
+        .trim();
+    });
+  }
+
   function groupItems(items) {
     var spans = [];
+    var heights = [];
+    var minX = Infinity;
+    var maxX = -Infinity;
     for (var i = 0; i < items.length; i++) {
       var item = items[i];
       var text = item.str ? item.str.trim() : '';
       if (!text) continue;
       var t = item.transform || [1,0,0,1,0,0];
-      spans.push({ x: t[4] || 0, y: t[5] || 0, text: text });
+      var x = t[4] || 0;
+      var y = t[5] || 0;
+      var h = Math.max(6, Math.hypot(t[0] || 0, t[1] || 0) || Math.abs(t[3] || 0) || 10);
+      var w = item.width || (text.length * h * 0.55);
+      spans.push({ x: x, y: y, w: w, h: h, cx: x + w / 2, text: text });
+      heights.push(h);
+      if (x < minX) minX = x;
+      if (x + w > maxX) maxX = x + w;
     }
     if (!spans.length) return [];
-    spans.sort(function(a, b) { return (b.y - a.y) || (a.x - b.x); });
-    var rows = [];
-    for (var j = 0; j < spans.length; j++) {
-      var s = spans[j];
-      var last = rows[rows.length - 1];
-      if (!last || Math.abs(last[0].y - s.y) > 4.5) {
-        rows.push([s]);
-      } else {
-        last.push(s);
+    heights.sort(function(a, b) { return a - b; });
+    var medianH = heights[Math.floor(heights.length / 2)] || 10;
+    var rowTol = Math.max(7, medianH * 0.72);
+    var rawLines = clusterSpansToLines(spans, rowTol);
+    var totalW = maxX - minX;
+    if (totalW > 180 && spans.length >= 16) {
+      var splitX = minX + totalW * 0.48;
+      var twoColCount = 0;
+      for (var li = 0; li < rawLines.length; li++) {
+        if (/(?:g\\/L|U\\/L|mmol\\/L|[μu]\\s*mol\\/L|mg\\/L|ml\\/min|10\\^\\d+\\/L|10E\\d+\\/L|%|\\d+\\.\\d+\\s*[-~]\\s*\\d+\\.\\d+)\\s+(?:[\\u4e00-\\u9fa5]{2,}|(?:钾|钠|氯|镁)\\s+\\d)/i.test(rawLines[li]) ||
+            /(?:实验项目|项目名称|序号).*?(?:实验项目|项目名称|序号)/.test(rawLines[li])) {
+          twoColCount++;
+        }
+      }
+      if (twoColCount >= 3) {
+        var leftSpans = spans.filter(function(s) { return s.cx < splitX; });
+        var rightSpans = spans.filter(function(s) { return s.cx >= splitX; });
+        return clusterSpansToLines(leftSpans, rowTol).concat(clusterSpansToLines(rightSpans, rowTol));
       }
     }
-    return rows.map(function(row) {
-      row.sort(function(a, b) { return a.x - b.x; });
-      return row.map(function(x) { return x.text; }).join(' ')
-        .replace(/([\\u4e00-\\u9fa5])\\s+(?=[\\u4e00-\\u9fa5])/g, '$1')
-        .trim();
-    });
+    return rawLines;
   }
 
   window.__renderPdf = async function(reqId, b64) {

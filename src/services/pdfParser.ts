@@ -8,6 +8,9 @@ import {
 import { formatDateStr } from '@/db/shared';
 import {
   type LocalOcrProgressCallback,
+  type OcrProgressDetail,
+  type OcrProgressStage,
+  type OcrProgressUpdate,
   recognizeImageWithLocalOcr,
 } from '@/services/ocrEngine';
 import {
@@ -20,7 +23,14 @@ import { inspectPdfOnWeb } from '@/services/pdfWebRenderer';
 import type { AISettings, CustomIndicatorDef, ReportValueInput } from '@/types/domain';
 
 export { inspectPdfBytes, uint8ToBase64 };
-export type { EmbeddedImageAsset, PdfInspectionResult };
+export type {
+  EmbeddedImageAsset,
+  LocalOcrProgressCallback,
+  OcrProgressDetail,
+  OcrProgressStage,
+  OcrProgressUpdate,
+  PdfInspectionResult,
+};
 
 export interface ParsedReportResult {
   reportDate: string;
@@ -83,9 +93,19 @@ function extractReportDate(text: string): string {
   );
   const match =
     labeledMatch ?? normalized.match(/(20\d{2})\s*[-/.年]\s*(\d{1,2})\s*[-/.月]\s*(\d{1,2})/);
-  if (!match) return formatDateStr();
-  const [, y, m, d] = match;
-  return `${y}-${m.padStart(2, '0')}-${d.padStart(2, '0')}`;
+  if (match) {
+    const [, y, m, d] = match;
+    return `${y}-${m.padStart(2, '0')}-${d.padStart(2, '0')}`;
+  }
+  // Fallback: hospital report serial numbers like "NO. 261129YLB00115" encode YYMMDD
+  const serialMatch = normalized.match(
+    /(?:NO\.?|样本编号)[：:\s]*(2[4-9])(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])[A-Z]{2,}\d+/i
+  );
+  if (serialMatch) {
+    const [, yy, mm, dd] = serialMatch;
+    return `20${yy}-${mm}-${dd}`;
+  }
+  return formatDateStr();
 }
 
 function extractHospitalName(text: string): string {
@@ -93,7 +113,7 @@ function extractHospitalName(text: string): string {
   for (const line of lines) {
     const trimmed = normalizeReportLine(line);
     const hospMatch = trimmed.match(
-      /[\u4e00-\u9fa5A-Za-z0-9()（）]{2,26}(?:医院|检验中心|医学检验|卫生服务中心|诊所)/
+      /[\u4e00-\u9fa5A-Za-z0-9()（）]{2,36}(?:医院|检验中心|医学检验|卫生服务中心|诊所)(?:[（(][\u4e00-\u9fa5A-Za-z0-9]{1,10}[）)]|[\u4e00-\u9fa5]{1,6}院区)?/
     );
     if (hospMatch) {
       return hospMatch[0];
@@ -103,21 +123,65 @@ function extractHospitalName(text: string): string {
 }
 
 function stripLeadingRowNumber(line: string): string {
-  return line.replace(/^\s*\d{1,2}(?:[.)、]|\s+(?=[\u4e00-\u9fa5A-Za-z]))\s*/, '').trim();
+  return line
+    .replace(/^\s*\d{1,2}(?:[.)、](?!\d)|\s+(?=[\u4e00-\u9fa5A-Za-z*]))\s*/, '')
+    .replace(/^\s*\*\s*/, '')
+    .trim();
+}
+
+function stripMutualRecognitionTag(label: string): string {
+  return label.replace(/\s*(?:【?(?:深圳|浙江)HR】?)\s*$/i, '').trim();
+}
+
+function splitDualColumnLineIfNeeded(line: string): string[] {
+  // Split side-by-side 2-column rows when a unit/range/number is followed by another CJK indicator name
+  const m = line.match(
+    /^(.+?(?:g\/L|U\/L|mmol\/L|μmol\/L|umol\/L|mg\/L|mL\/min(?:\/1\.73m\^?2)?|10\^\d+\/L|10E\d+\/L|%|(?:\d+(?:\.\d+)?\s*[-~～\u2013]\s*\d+(?:\.\d+)?))(?:\s*[↑↓])?)\s+((?:[\u4e00-\u9fa5][\u4e00-\u9fa5A-Za-z0-9()（）\/:\-]{1,30}|钾|钠|氯|镁)\s+(?:[<＜≤]?\d+(?:\.\d+)?|-{2,}|未检出|阴性).*)$/i
+  );
+  if (m && m[1] && m[2]) {
+    return [m[1].trim(), ...splitDualColumnLineIfNeeded(m[2].trim())];
+  }
+  return [line];
 }
 
 function splitLabelAndRemainder(cleanLine: string): { labelPart: string; remainder: string } {
-  // Match label up to first result token (number, <limit, 阴性/未检出, or placeholder like ----- / ——)
+  // Match label up to optional mutual-recognition tag (e.g. 深圳HR) and first result token
   const m = cleanLine.match(
-    /^(.+?)\s+((?:(?:-{2,}|—{2,}|未测|N\/A)(?=\s|$)|(?:未检出|阴性)(?=\s|[(（]|$)|(?:[<＜≤]|阴性\s*[(（]?[<＜]?)?\d+(?:\.\d+)?(?:e[+-]?\d+)?\b).*)$/i
+    /^(.+?)(?:\s+【?(?:深圳|浙江)HR】?)?\s+((?:(?:-{2,}|—{2,}|未测|N\/A)(?=\s|$)|(?:未检出|阴性)(?=\s|[(（]|$)|(?:[<＜≤]|阴性\s*[(（]?[<＜]?)?\d+(?:\.\d+)?(?:e[+-]?\d+)?\b).*)$/i
   );
   if (m) {
-    return { labelPart: m[1].trim(), remainder: m[2].trim() };
+    return { labelPart: stripMutualRecognitionTag(m[1].trim()), remainder: m[2].trim() };
   }
   // Fallback: label ends before trailing spaces + unit/number
   const labelOnly = cleanLine.replace(/\s+[<＜≤]?\d+(?:\.\d+)?.*$/, '').trim();
   const remainder = cleanLine.slice(labelOnly.length).trim();
-  return { labelPart: labelOnly || cleanLine, remainder };
+  return { labelPart: stripMutualRecognitionTag(labelOnly || cleanLine), remainder };
+}
+
+function matchBareLeukocyteByUnit(
+  labelPart: string,
+  context: string,
+  matchedByCode: ReadonlyMap<string, ReportValueInput>
+) {
+  const isAbsUnit = /10\s*[\^Ee]\s*9\s*\/\s*L?\b|10\s*[⁹]\s*\/\s*L?\b/i.test(context);
+  const isPctUnit = /%/.test(context);
+  const cleanLabel = labelPart.replace(/\s+/g, '');
+  const map: Record<string, { abs: string; pct: string }> = {
+    中性粒细胞: { abs: 'NEUT_ABS', pct: 'NEUT_PCT' },
+    淋巴细胞: { abs: 'LYMPH_ABS', pct: 'LYMPH_PCT' },
+    单核细胞: { abs: 'MONO_ABS', pct: 'MONO_PCT' },
+    嗜酸性粒细胞: { abs: 'EOS_ABS', pct: 'EOS_PCT' },
+    嗜碱性粒细胞: { abs: 'BASO_ABS', pct: 'BASO_PCT' },
+  };
+  const target = map[cleanLabel];
+  if (!target) return undefined;
+  if (isAbsUnit) return getIndicatorDef(target.abs);
+  if (isPctUnit) return getIndicatorDef(target.pct);
+  // If percentage variant already matched earlier in this report and current context isn't '%', map to absolute count
+  if (matchedByCode.has(target.pct) && !matchedByCode.has(target.abs)) {
+    return getIndicatorDef(target.abs);
+  }
+  return undefined;
 }
 
 export function parseCbcTextToValues(rawText: string): {
@@ -130,7 +194,8 @@ export function parseCbcTextToValues(rawText: string): {
   const lines = rawText
     .split(/\r?\n/)
     .map((l) => normalizeReportLine(l))
-    .filter(Boolean);
+    .filter(Boolean)
+    .flatMap((l) => splitDualColumnLineIfNeeded(l));
 
   const matchedByCode = new Map<string, ReportValueInput>();
 
@@ -141,19 +206,60 @@ export function parseCbcTextToValues(rawText: string): {
     const cleanLine = stripLeadingRowNumber(line);
     const { labelPart, remainder } = splitLabelAndRemainder(cleanLine);
 
-    // Determine effective value/range window (handle wrapped next line when current line has only the label)
-    let valueSource = remainder;
-    let rangeSource = cleanLine;
-    if (!valueSource && idx + 1 < lines.length) {
-      const nextClean = stripLeadingRowNumber(lines[idx + 1]);
-      if (!matchIndicatorByName(splitLabelAndRemainder(nextClean).labelPart, undefined, nextClean)) {
-        valueSource = nextClean;
-        rangeSource = `${cleanLine} ${nextClean}`;
+    // Collect up to 3 subsequent non-indicator lines when value/range/unit were split onto adjacent lines
+    const lookaheadParts: string[] = [];
+    let consumedUntil = idx;
+    const isLikelyUnitOrRangeOnly = (txt: string) =>
+      /^(?:10\s*[\^Ee]\s*\d+\s*\/?\s*[A-Za-z]*|[μu]?\s*mol\/L|g\/L|mg\/L|U\/L|fL|pg|%|mL\/min|\d+(?:\.\d+)?\s*[-~～\u2013]\s*\d+(?:\.\d+)?|[↑↓])$/i.test(
+        txt.trim()
+      );
+
+    const hasNumericResult = (txt: string) => {
+      if (!txt) return false;
+      const withoutRangeAndUnits = txt
+        .replace(/(\d+(?:\.\d+)?)\s*[-~～\u2013]\s*(\d+(?:\.\d+)?)/g, ' ')
+        .replace(/\b10\s*[\^Ee]\s*(?:9|12)(?:\s*\/\s*[A-Za-z]+)?\b/gi, ' ');
+      return /\d+(?:\.\d+)?|未检出|阴性|-{2,}|—{2,}/.test(withoutRangeAndUnits);
+    };
+
+    if (!remainder || !hasNumericResult(remainder)) {
+      for (let offset = 1; offset <= 3 && idx + offset < lines.length; offset++) {
+        const candRaw = lines[idx + offset];
+        if (NON_INDICATOR_LINE_RE.test(candRaw)) break;
+        const candClean = stripLeadingRowNumber(candRaw);
+        const candSplit = splitLabelAndRemainder(candClean);
+        const candIsIndicator =
+          !isLikelyUnitOrRangeOnly(candClean) &&
+          Boolean(
+            matchBareLeukocyteByUnit(candSplit.labelPart, candClean, matchedByCode) ??
+              matchIndicatorByName(candSplit.labelPart, undefined, candClean)
+          );
+        if (candIsIndicator) break;
+        lookaheadParts.push(candClean);
+        consumedUntil = idx + offset;
+        const combined = [remainder, ...lookaheadParts].filter(Boolean).join(' ');
+        if (hasNumericResult(combined) && /(\d+(?:\.\d+)?)\s*[-~～\u2013]\s*(\d+(?:\.\d+)?)/.test(combined)) {
+          // Peek one more line if unit like 10E9/L sits immediately after
+          if (idx + offset + 1 < lines.length && isLikelyUnitOrRangeOnly(lines[idx + offset + 1])) {
+            lookaheadParts.push(stripLeadingRowNumber(lines[idx + offset + 1]));
+            consumedUntil = idx + offset + 1;
+          }
+          break;
+        }
       }
     }
 
-    const def = matchIndicatorByName(labelPart, undefined, rangeSource);
+    const valueSource = [remainder, ...lookaheadParts].filter(Boolean).join(' ').trim();
+    const rangeSource = [cleanLine, ...lookaheadParts].filter(Boolean).join(' ').trim();
+
+    const def =
+      matchBareLeukocyteByUnit(labelPart, rangeSource, matchedByCode) ??
+      matchIndicatorByName(labelPart, undefined, rangeSource);
     if (!def || matchedByCode.has(def.code)) continue;
+
+    if (consumedUntil > idx && valueSource) {
+      idx = consumedUntil;
+    }
 
     if (!valueSource || /^(?:-{2,}|—{2,}|未测|N\/A|\/)(?:\s|$)/i.test(valueSource)) {
       continue;
@@ -212,9 +318,10 @@ export function parseCbcTextToValues(rawText: string): {
       continue;
     }
 
-    // Remove power-of-ten unit tokens like 10^9/L, 10⁹/L or superscript-split "10 9 /L" before parsing numeric value
+    // Remove power-of-ten unit tokens like 10^9/L, 10E9/L, 10E9, 10⁹/L or superscript-split "10 9 /L" before parsing numeric value
     const sanitized = textWithoutRange
-      .replace(/10\s*\^\s*\d+\s*\/\s*[A-Za-z]+/gi, ' ')
+      .replace(/\b10\s*[\^Ee]\s*(?:9|12)(?:\s*\/\s*[A-Za-z]+)?\b/gi, ' ')
+      .replace(/10\s*[\^Ee]\s*\d+\s*\/\s*[A-Za-z]+/gi, ' ')
       .replace(/10\s*[⁰¹²³⁴⁵⁶⁷⁸⁹]+\s*\/\s*[A-Za-z]+/gi, ' ')
       .replace(/10\s+(?:9|12)\s*\/\s*L\b/gi, ' ')
       .replace(/×\s*10(?:\^\d+|[⁰¹²³⁴⁵⁶⁷⁸⁹]+)\s*\/\s*[A-Za-z]+/gi, ' ');
@@ -457,10 +564,19 @@ export async function parseReportImageWithSettings(
       };
     }
 
-    onProgress?.('正在调用外部 AI 视觉模型识别化验单图片...');
+    onProgress?.({
+      stage: 'recognize',
+      percent: 45,
+      message: '正在调用外部 AI 视觉模型识别化验单图片...',
+    });
     const aiResult = await callOpenAICompatibleParser(aiSettings, {
       imageBase64: input.base64,
       mimeType: input.mimeType ?? 'image/jpeg',
+    });
+    onProgress?.({
+      stage: 'parse',
+      percent: 96,
+      message: '正在整理 AI 识别结果...',
     });
     return {
       ...aiResult,
@@ -507,6 +623,12 @@ export async function parsePdfDocument(
   let extractedText = inspected.extractedText;
   let embeddedImage: EmbeddedImageAsset | null = inspected.embeddedImage;
 
+  onProgress?.({
+    stage: 'prepare',
+    percent: 12,
+    message: '正在解析 PDF 内嵌文本层...',
+  });
+
   const tryExtractFromText = async (
     text: string
   ): Promise<{
@@ -520,7 +642,11 @@ export async function parsePdfDocument(
     if (aiSettings.enabled) {
       if (aiSettings.apiKey.trim()) {
         try {
-          onProgress?.('正在调用外部 AI 模型解析 PDF 文本...');
+          onProgress?.({
+            stage: 'recognize',
+            percent: 55,
+            message: '正在调用外部 AI 模型解析 PDF 文本...',
+          });
           const aiResult = await callOpenAICompatibleParser(aiSettings, { text });
           if (aiResult.values.length > 0) {
             return {
@@ -565,6 +691,11 @@ export async function parsePdfDocument(
   // Case 1.5 (Web & Native WebView): Fallback to PDF.js for encrypted/CMap/vector-outlined/multi-page PDFs
   let usedWebRender = false;
   let renderedPageCount = 1;
+  onProgress?.({
+    stage: 'decode',
+    percent: 24,
+    message: '正在渲染 PDF 页面并检查文字排版...',
+  });
   const webInspection = await inspectPdfOnWeb(bytes).catch(() => null);
   if (webInspection) {
     if (webInspection.extractedText.length >= 20) {
@@ -604,7 +735,11 @@ export async function parsePdfDocument(
         };
       }
 
-      onProgress?.('正在调用外部 AI 视觉模型识别扫描 PDF...');
+      onProgress?.({
+        stage: 'recognize',
+        percent: 50,
+        message: '正在调用外部 AI 视觉模型识别扫描 PDF...',
+      });
       const aiResult = await callOpenAICompatibleParser(aiSettings, {
         imageBase64: embeddedImage.base64,
         mimeType: embeddedImage.mimeType,
