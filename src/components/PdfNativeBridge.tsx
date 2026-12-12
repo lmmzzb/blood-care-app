@@ -3,7 +3,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 
-import { uint8ToBase64 } from '@/services/pdfInspector';
+import { base64ToUint8, uint8ToBase64 } from '@/services/pdfInspector';
 import {
   type WebPdfInspection,
   registerNativePdfRenderer,
@@ -31,24 +31,6 @@ interface RenderRequest {
 }
 
 let cachedBundleJs: string | null = null;
-
-function base64ToUint8(b64: string): Uint8Array {
-  const lookup = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
-  const clean = b64.replace(/=+$/, '');
-  const len = Math.floor((clean.length * 3) / 4);
-  const bytes = new Uint8Array(len);
-  let p = 0;
-  for (let i = 0; i < clean.length; i += 4) {
-    const e1 = lookup.indexOf(clean[i]);
-    const e2 = lookup.indexOf(clean[i + 1]);
-    const e3 = i + 2 < clean.length ? lookup.indexOf(clean[i + 2]) : 0;
-    const e4 = i + 3 < clean.length ? lookup.indexOf(clean[i + 3]) : 0;
-    bytes[p++] = (e1 << 2) | (e2 >> 4);
-    if (i + 2 < clean.length) bytes[p++] = ((e2 & 15) << 4) | (e3 >> 2);
-    if (i + 3 < clean.length) bytes[p++] = ((e3 & 3) << 6) | e4;
-  }
-  return bytes;
-}
 
 function getPdfJsBundleScript(): string {
   if (!cachedBundleJs) {
