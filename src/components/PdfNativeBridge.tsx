@@ -5,7 +5,9 @@ import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 
 import { base64ToUint8, uint8ToBase64 } from '@/services/pdfInspector';
 import {
+  type DecodedRgbaImage,
   type WebPdfInspection,
+  registerNativeImageDecoder,
   registerNativePdfRenderer,
 } from '@/services/pdfWebRenderer';
 import { PDFJS_BUNDLE_DEFLATE_BASE64 } from '@/services/pdfjsWebViewPayload';
@@ -25,10 +27,9 @@ interface NativeWebViewProps {
 
 const TypedWebView = WebView as unknown as React.ComponentType<NativeWebViewProps>;
 
-interface RenderRequest {
-  id: number;
-  pdfBase64: string;
-}
+type RenderRequest =
+  | { kind: 'pdf'; id: number; pdfBase64: string }
+  | { kind: 'image'; id: number; imageBase64: string; mimeType: string; maxDimension: number };
 
 let cachedBundleJs: string | null = null;
 
@@ -216,29 +217,108 @@ ${bundleJs}
 </html>`;
 }
 
+function buildImageDecodeHtml(): string {
+  return `<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8" /></head>
+<body>
+<canvas id="imgc"></canvas>
+<script>
+(function() {
+  function uint8ToB64(bytes) {
+    var chunks = [];
+    for (var i = 0; i < bytes.length; i += 0x8000) {
+      var sub = bytes.subarray(i, i + 0x8000);
+      chunks.push(String.fromCharCode.apply(null, sub));
+    }
+    return btoa(chunks.join(''));
+  }
+
+  window.__decodeImage = function(reqId, b64, mimeType, maxDimension) {
+    var img = new Image();
+    img.onload = function() {
+      try {
+        var w = img.naturalWidth || img.width;
+        var h = img.naturalHeight || img.height;
+        if (!w || !h) {
+          window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'error', id: reqId, message: 'empty image' }));
+          return;
+        }
+        var scale = Math.min(1, (maxDimension || 1600) / Math.max(w, h));
+        var tw = Math.max(1, Math.round(w * scale));
+        var th = Math.max(1, Math.round(h * scale));
+        var canvas = document.getElementById('imgc');
+        canvas.width = tw;
+        canvas.height = th;
+        var ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0, tw, th);
+        var imageData = ctx.getImageData(0, 0, tw, th);
+        var rgbaB64 = uint8ToB64(new Uint8Array(imageData.data.buffer));
+        window.ReactNativeWebView.postMessage(JSON.stringify({
+          type: 'image_result',
+          id: reqId,
+          width: tw,
+          height: th,
+          rgbaBase64: rgbaB64
+        }));
+      } catch (err) {
+        window.ReactNativeWebView.postMessage(JSON.stringify({
+          type: 'error',
+          id: reqId,
+          message: String(err && err.message ? err.message : err)
+        }));
+      }
+    };
+    img.onerror = function() {
+      window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'error', id: reqId, message: 'image load failed' }));
+    };
+    img.src = 'data:' + (mimeType || 'image/jpeg') + ';base64,' + b64;
+  };
+})();
+</script>
+</body>
+</html>`;
+}
+
 export function PdfNativeBridge(): React.ReactElement | null {
   const webViewRef = useRef<WebViewHandle | null>(null);
-  const resolverRef = useRef<{
-    id: number;
-    resolve: (res: WebPdfInspection | null) => void;
-    timer: ReturnType<typeof setTimeout>;
-  } | null>(null);
+  const resolverRef = useRef<
+    | {
+        kind: 'pdf';
+        id: number;
+        resolve: (res: WebPdfInspection | null) => void;
+        timer: ReturnType<typeof setTimeout>;
+      }
+    | {
+        kind: 'image';
+        id: number;
+        resolve: (res: DecodedRgbaImage | null) => void;
+        timer: ReturnType<typeof setTimeout>;
+      }
+    | null
+  >(null);
   const reqSeqRef = useRef(0);
   const [activeRequest, setActiveRequest] = useState<RenderRequest | null>(null);
 
   const html = useMemo(() => {
     if (!activeRequest) return '';
-    return buildBridgeHtml(getPdfJsBundleScript());
+    return activeRequest.kind === 'pdf'
+      ? buildBridgeHtml(getPdfJsBundleScript())
+      : buildImageDecodeHtml();
   }, [activeRequest]);
 
   useEffect(() => {
+    const clearPending = () => {
+      if (resolverRef.current) {
+        clearTimeout(resolverRef.current.timer);
+        resolverRef.current.resolve(null);
+        resolverRef.current = null;
+      }
+    };
+
     registerNativePdfRenderer((bytes: Uint8Array) => {
       return new Promise<WebPdfInspection | null>((resolve) => {
-        if (resolverRef.current) {
-          clearTimeout(resolverRef.current.timer);
-          resolverRef.current.resolve(null);
-        }
-
+        clearPending();
         const id = ++reqSeqRef.current;
         const timer = setTimeout(() => {
           if (resolverRef.current?.id === id) {
@@ -248,38 +328,61 @@ export function PdfNativeBridge(): React.ReactElement | null {
           }
         }, 20000);
 
-        resolverRef.current = { id, resolve, timer };
-        setActiveRequest({ id, pdfBase64: uint8ToBase64(bytes) });
+        resolverRef.current = { kind: 'pdf', id, resolve, timer };
+        setActiveRequest({ kind: 'pdf', id, pdfBase64: uint8ToBase64(bytes) });
+      });
+    });
+
+    registerNativeImageDecoder((base64: string, mimeType: string, maxDimension = 1600) => {
+      return new Promise<DecodedRgbaImage | null>((resolve) => {
+        clearPending();
+        const id = ++reqSeqRef.current;
+        const timer = setTimeout(() => {
+          if (resolverRef.current?.id === id) {
+            resolverRef.current = null;
+            setActiveRequest(null);
+            resolve(null);
+          }
+        }, 15000);
+
+        resolverRef.current = { kind: 'image', id, resolve, timer };
+        setActiveRequest({ kind: 'image', id, imageBase64: base64, mimeType, maxDimension });
       });
     });
 
     return () => {
       registerNativePdfRenderer(null);
-      if (resolverRef.current) {
-        clearTimeout(resolverRef.current.timer);
-        resolverRef.current.resolve(null);
-        resolverRef.current = null;
-      }
+      registerNativeImageDecoder(null);
+      clearPending();
     };
   }, []);
 
   if (!activeRequest) return null;
 
   const handleLoadEnd = () => {
-    webViewRef.current?.injectJavaScript(
-      `window.__renderPdf(${JSON.stringify(activeRequest.id)}, ${JSON.stringify(activeRequest.pdfBase64)}); true;`
-    );
+    if (activeRequest.kind === 'pdf') {
+      webViewRef.current?.injectJavaScript(
+        `window.__renderPdf(${JSON.stringify(activeRequest.id)}, ${JSON.stringify(activeRequest.pdfBase64)}); true;`
+      );
+    } else {
+      webViewRef.current?.injectJavaScript(
+        `window.__decodeImage(${JSON.stringify(activeRequest.id)}, ${JSON.stringify(activeRequest.imageBase64)}, ${JSON.stringify(activeRequest.mimeType)}, ${JSON.stringify(activeRequest.maxDimension)}); true;`
+      );
+    }
   };
 
   const handleMessage = (event: WebViewMessageEvent) => {
     try {
       const msg = JSON.parse(event.nativeEvent.data) as {
-        type: 'result' | 'error';
+        type: 'result' | 'image_result' | 'error';
         id: number;
         extractedText?: string;
         renderedImageBase64?: string | null;
         renderedMimeType?: 'image/jpeg' | 'image/png';
         renderedPageCount?: number;
+        width?: number;
+        height?: number;
+        rgbaBase64?: string;
       };
       const pending = resolverRef.current;
       if (!pending || pending.id !== msg.id) return;
@@ -288,12 +391,24 @@ export function PdfNativeBridge(): React.ReactElement | null {
       resolverRef.current = null;
       setActiveRequest(null);
 
-      if (msg.type === 'result') {
+      if (pending.kind === 'pdf' && msg.type === 'result') {
         pending.resolve({
           extractedText: msg.extractedText ?? '',
           renderedImageBase64: msg.renderedImageBase64 ?? null,
           renderedMimeType: msg.renderedMimeType ?? 'image/jpeg',
           renderedPageCount: msg.renderedPageCount,
+        });
+      } else if (
+        pending.kind === 'image' &&
+        msg.type === 'image_result' &&
+        msg.width &&
+        msg.height &&
+        msg.rgbaBase64
+      ) {
+        pending.resolve({
+          width: msg.width,
+          height: msg.height,
+          rgba: base64ToUint8(msg.rgbaBase64),
         });
       } else {
         pending.resolve(null);

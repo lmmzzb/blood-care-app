@@ -1,4 +1,5 @@
 import {
+  type DecodedRgbaImage,
   type WebPdfInspection,
   computeStitchedCanvasLayout,
 } from '@/services/pdfWebRenderer';
@@ -136,4 +137,47 @@ export async function inspectPdfOnWeb(bytes: Uint8Array): Promise<WebPdfInspecti
   } finally {
     await pdf.destroy().catch(() => undefined);
   }
+}
+
+export async function decodeImageToRgbaOnNative(
+  base64: string,
+  mimeType: string,
+  maxDimension = 1600
+): Promise<DecodedRgbaImage | null> {
+  if (typeof document === 'undefined' || !base64) return null;
+  return new Promise<DecodedRgbaImage | null>((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const w = img.naturalWidth || img.width;
+        const h = img.naturalHeight || img.height;
+        if (!w || !h) {
+          resolve(null);
+          return;
+        }
+        const scale = Math.min(1, maxDimension / Math.max(w, h));
+        const tw = Math.max(1, Math.round(w * scale));
+        const th = Math.max(1, Math.round(h * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = tw;
+        canvas.height = th;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(null);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, tw, th);
+        const imageData = ctx.getImageData(0, 0, tw, th);
+        resolve({
+          width: tw,
+          height: th,
+          rgba: new Uint8Array(imageData.data.buffer),
+        });
+      } catch {
+        resolve(null);
+      }
+    };
+    img.onerror = () => resolve(null);
+    img.src = `data:${mimeType || 'image/jpeg'};base64,${base64}`;
+  });
 }

@@ -200,11 +200,36 @@ export function filterByProfile<T extends { profileId?: string }>(
 }
 
 export const DEFAULT_AI_SETTINGS: AISettings = {
+  enabled: false,
   providerName: 'OpenAI 兼容接口',
   apiBaseUrl: 'https://api.openai.com/v1',
   apiKey: '',
   modelName: 'gpt-4o-mini',
 };
+
+export function normalizeAISettings(raw: unknown): AISettings {
+  if (!raw || typeof raw !== 'object') {
+    return { ...DEFAULT_AI_SETTINGS };
+  }
+  const obj = raw as Partial<AISettings>;
+  const apiKey = typeof obj.apiKey === 'string' ? obj.apiKey : DEFAULT_AI_SETTINGS.apiKey;
+  return {
+    enabled: typeof obj.enabled === 'boolean' ? obj.enabled : Boolean(apiKey.trim()),
+    providerName:
+      typeof obj.providerName === 'string' && obj.providerName
+        ? obj.providerName
+        : DEFAULT_AI_SETTINGS.providerName,
+    apiBaseUrl:
+      typeof obj.apiBaseUrl === 'string' && obj.apiBaseUrl
+        ? obj.apiBaseUrl
+        : DEFAULT_AI_SETTINGS.apiBaseUrl,
+    apiKey,
+    modelName:
+      typeof obj.modelName === 'string' && obj.modelName
+        ? obj.modelName
+        : DEFAULT_AI_SETTINGS.modelName,
+  };
+}
 
 export const DEFAULT_INDICATOR_ALERT_RULES: IndicatorAlertRule[] = [
   { code: 'WBC', minCritical: 1.0, maxCritical: 30.0, enabled: true },

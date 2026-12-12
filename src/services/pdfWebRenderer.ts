@@ -72,15 +72,40 @@ export function computeStitchedCanvasLayout(
   };
 }
 
+export interface DecodedRgbaImage {
+  width: number;
+  height: number;
+  rgba: Uint8Array;
+}
+
 export type NativePdfRendererFn = (bytes: Uint8Array) => Promise<WebPdfInspection | null>;
+export type NativeImageDecoderFn = (
+  base64: string,
+  mimeType: string,
+  maxDimension?: number
+) => Promise<DecodedRgbaImage | null>;
 
 let nativeRenderer: NativePdfRendererFn | null = null;
+let nativeImageDecoder: NativeImageDecoderFn | null = null;
 
 export function registerNativePdfRenderer(fn: NativePdfRendererFn | null): void {
   nativeRenderer = fn;
 }
 
+export function registerNativeImageDecoder(fn: NativeImageDecoderFn | null): void {
+  nativeImageDecoder = fn;
+}
+
 export async function inspectPdfOnWeb(bytes: Uint8Array): Promise<WebPdfInspection | null> {
   if (!nativeRenderer) return null;
   return nativeRenderer(bytes);
+}
+
+export async function decodeImageToRgbaOnNative(
+  base64: string,
+  mimeType: string,
+  maxDimension = 1600
+): Promise<DecodedRgbaImage | null> {
+  if (!nativeImageDecoder) return null;
+  return nativeImageDecoder(base64, mimeType, maxDimension);
 }

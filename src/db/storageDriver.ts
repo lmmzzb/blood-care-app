@@ -3,6 +3,7 @@ import * as SQLite from 'expo-sqlite';
 import { computeFlag } from '@/constants/cbcIndicators';
 import {
   DEFAULT_AI_SETTINGS,
+  normalizeAISettings,
   DEFAULT_EVENT_COLOR,
   DEFAULT_EVENT_ICON,
   DEFAULT_INDICATOR_ALERT_RULES,
@@ -1146,11 +1147,11 @@ export const storageDriver: StorageDriver = {
     const row = await db.getFirstAsync<{ value: string }>(
       `SELECT value FROM app_settings WHERE key = 'ai_settings'`
     );
-    if (!row) return DEFAULT_AI_SETTINGS;
+    if (!row) return { ...DEFAULT_AI_SETTINGS };
     try {
-      return { ...DEFAULT_AI_SETTINGS, ...JSON.parse(row.value) };
+      return normalizeAISettings(JSON.parse(row.value));
     } catch {
-      return DEFAULT_AI_SETTINGS;
+      return { ...DEFAULT_AI_SETTINGS };
     }
   },
 

@@ -69,20 +69,23 @@ function toAlertRuleDrafts(rules: IndicatorAlertRule[]): AlertRuleDraft[] {
   }));
 }
 
-const AI_PRESETS: Array<AISettings> = [
+const AI_PRESETS: AISettings[] = [
   {
+    enabled: true,
     providerName: 'OpenAI 视觉/文本',
     apiBaseUrl: 'https://api.openai.com/v1',
     apiKey: '',
     modelName: 'gpt-4o-mini',
   },
   {
+    enabled: true,
     providerName: '通义千问 Qwen-VL',
     apiBaseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
     apiKey: '',
     modelName: 'qwen-vl-max-latest',
   },
   {
+    enabled: true,
     providerName: 'DeepSeek (纯文本PDF)',
     apiBaseUrl: 'https://api.deepseek.com/v1',
     apiKey: '',
@@ -173,7 +176,26 @@ export default function SettingsScreen() {
 
   const handleSaveAI = async () => {
     await saveAISettings(settings);
-    setMessage('AI 接口配置已保存到本地数据库。');
+    setMessage(
+      settings.enabled
+        ? 'AI 接口配置已保存（当前导入报告将优先走外部 AI 接口）。'
+        : '配置已保存（当前外部 AI 已关闭，导入报告将走本地开源 OCR）。'
+    );
+  };
+
+  const handleToggleAIEnabled = async (nextEnabled: boolean) => {
+    const nextSettings: AISettings = { ...settings, enabled: nextEnabled };
+    setSettings(nextSettings);
+    await saveAISettings(nextSettings);
+    if (nextEnabled) {
+      setMessage(
+        nextSettings.apiKey.trim()
+          ? '已开启外部 AI 识别：导入报告将优先调用下方配置的 AI 接口。'
+          : '已开启外部 AI 识别，请确保下方已填写并保存有效的 API Key。'
+      );
+    } else {
+      setMessage('已关闭外部 AI 识别：照片与扫描件 PDF 将切换为本地开源 OCR 离线识别。');
+    }
   };
 
   const handleSaveAlertRules = async () => {
@@ -317,10 +339,57 @@ export default function SettingsScreen() {
 
       {/* AI OCR / LLM Configuration */}
       <View style={[styles.card, { backgroundColor: palette.card, borderColor: palette.border }]}>
-        <Text style={[styles.cardTitle, { color: palette.text }]}>AI 识别接口配置（可选）</Text>
-        <Text style={[styles.cardSub, { color: palette.textSecondary }]}>
-          电子文本 PDF 可离线直接提取；若医院报告为扫描件或照片，配置兼容 OpenAI 格式的视觉大模型即可自动识别。密钥仅保存在本机。
-        </Text>
+        <View style={styles.cardHeaderRow}>
+          <View style={{ flex: 1 }}>
+            <Text style={[styles.cardTitle, { color: palette.text }]}>报告识别引擎与 AI 接口</Text>
+            <Text style={[styles.cardSub, { color: palette.textSecondary, marginTop: 2 }]}>
+              开启后优先调用下方外部 AI 大模型；关闭则完全走本地开源 OCR（端侧离线，无需 API Key）。
+            </Text>
+          </View>
+          <View
+            style={[
+              styles.engineBadge,
+              {
+                backgroundColor: settings.enabled ? palette.infoSoft : palette.primarySurface,
+                borderColor: settings.enabled ? palette.info : palette.primary,
+              },
+            ]}>
+            <Text
+              style={{
+                fontSize: 11,
+                fontWeight: '800',
+                color: settings.enabled ? palette.info : palette.primaryDark,
+              }}>
+              {settings.enabled ? 'AI 模式' : '本地 OCR'}
+            </Text>
+          </View>
+        </View>
+
+        <View
+          style={[
+            styles.toggleBox,
+            {
+              backgroundColor: palette.cardAlt,
+              borderColor: settings.enabled ? palette.info : palette.primary,
+            },
+          ]}>
+          <View style={{ flex: 1, gap: 2 }}>
+            <Text style={{ fontSize: 14, fontWeight: '700', color: palette.text }}>
+              开启外部 AI 接口识别
+            </Text>
+            <Text style={{ fontSize: 12, lineHeight: 17, color: palette.textSecondary }}>
+              {settings.enabled
+                ? '已开启：图片、扫描件 PDF 与文本将优先发送到下方配置的 AI 接口识别。'
+                : '已关闭：图片与扫描件 PDF 将使用本地开源 OCR（@react-native-ocr/core）+ 本地规则解析。'}
+            </Text>
+          </View>
+          <Switch
+            value={settings.enabled}
+            onValueChange={handleToggleAIEnabled}
+            trackColor={{ false: palette.border, true: palette.primarySoft }}
+            thumbColor={settings.enabled ? palette.primary : '#F8FAFC'}
+          />
+        </View>
 
         <View style={styles.presetRow}>
           {AI_PRESETS.map((preset) => (
@@ -329,6 +398,7 @@ export default function SettingsScreen() {
               onPress={() =>
                 setSettings((prev) => ({
                   ...preset,
+                  enabled: prev.enabled,
                   apiKey: prev.apiKey,
                 }))
               }
@@ -775,6 +845,20 @@ const styles = StyleSheet.create({
   cardHeaderRow: { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', gap: 10 },
   cardTitle: { fontSize: 16, fontWeight: '800' },
   cardSub: { fontSize: 12, lineHeight: 18 },
+  engineBadge: {
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  toggleBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    padding: 12,
+    borderRadius: 12,
+    borderWidth: 1,
+  },
   ruleRow: { borderRadius: 12, borderWidth: 1, padding: 12, gap: 10 },
   ruleTop: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   ruleName: { fontSize: 14, fontWeight: '700' },

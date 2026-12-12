@@ -1,5 +1,6 @@
 import {
   DEFAULT_AI_SETTINGS,
+  normalizeAISettings,
   DEFAULT_EVENT_COLOR,
   DEFAULT_EVENT_ICON,
   DEFAULT_INDICATOR_ALERT_RULES,
@@ -460,11 +461,11 @@ export const storageDriver: StorageDriver = {
   getAISettings: async (): Promise<AISettings> => {
     await initDatabase();
     const raw = readWebStore().settings.ai_settings;
-    if (!raw) return DEFAULT_AI_SETTINGS;
+    if (!raw) return { ...DEFAULT_AI_SETTINGS };
     try {
-      return { ...DEFAULT_AI_SETTINGS, ...JSON.parse(raw) };
+      return normalizeAISettings(JSON.parse(raw));
     } catch {
-      return DEFAULT_AI_SETTINGS;
+      return { ...DEFAULT_AI_SETTINGS };
     }
   },
 

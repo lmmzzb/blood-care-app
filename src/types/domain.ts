@@ -167,6 +167,7 @@ export interface MedicationLog {
 }
 
 export interface AISettings {
+  enabled: boolean;
   providerName: string;
   apiBaseUrl: string;
   apiKey: string;

@@ -7,6 +7,10 @@ import {
 } from '@/constants/cbcIndicators';
 import { formatDateStr } from '@/db/shared';
 import {
+  type LocalOcrProgressCallback,
+  recognizeImageWithLocalOcr,
+} from '@/services/ocrEngine';
+import {
   type EmbeddedImageAsset,
   type PdfInspectionResult,
   inspectPdfBytes,
@@ -23,7 +27,7 @@ export interface ParsedReportResult {
   hospitalName: string;
   values: ReportValueInput[];
   extractedText: string;
-  parseMethod: 'ai_vision' | 'ai_text' | 'local_text';
+  parseMethod: 'ai_vision' | 'ai_text' | 'local_text' | 'local_ocr';
   warning?: string;
 }
 
@@ -435,9 +439,69 @@ export async function callOpenAICompatibleParser(
   return normalizeAiJsonOutput(content);
 }
 
+export async function parseReportImageWithSettings(
+  input: { base64: string; mimeType?: string },
+  aiSettings: AISettings,
+  onProgress?: LocalOcrProgressCallback
+): Promise<ParsedReportResult> {
+  if (aiSettings.enabled) {
+    if (!aiSettings.apiKey.trim()) {
+      return {
+        reportDate: formatDateStr(),
+        hospitalName: '',
+        values: [],
+        extractedText: '',
+        parseMethod: 'ai_vision',
+        warning:
+          '已开启外部 AI 接口识别，但尚未填写 API Key。请前往「设置」填写 API Key，或关闭 AI 开关改用本地开源 OCR。',
+      };
+    }
+
+    onProgress?.('正在调用外部 AI 视觉模型识别化验单图片...');
+    const aiResult = await callOpenAICompatibleParser(aiSettings, {
+      imageBase64: input.base64,
+      mimeType: input.mimeType ?? 'image/jpeg',
+    });
+    return {
+      ...aiResult,
+      extractedText: '（通过外部 AI 视觉模型从图片中识别）',
+      parseMethod: 'ai_vision',
+    };
+  }
+
+  const ocrOut = await recognizeImageWithLocalOcr(
+    {
+      base64: input.base64,
+      mimeType: input.mimeType ?? 'image/jpeg',
+    },
+    onProgress
+  );
+
+  let parsed = parseCbcTextToValues(ocrOut.text);
+  let usedText = ocrOut.text;
+  if (parsed.values.length === 0 && ocrOut.fallbackText && ocrOut.fallbackText !== ocrOut.text) {
+    const fallbackParsed = parseCbcTextToValues(ocrOut.fallbackText);
+    if (fallbackParsed.values.length > 0) {
+      parsed = fallbackParsed;
+      usedText = ocrOut.fallbackText;
+    }
+  }
+
+  return {
+    ...parsed,
+    extractedText: usedText,
+    parseMethod: 'local_ocr',
+    warning:
+      parsed.values.length === 0
+        ? `已通过本地开源 OCR 识别出 ${ocrOut.detectionCount} 处文字块，但未能自动匹配到标准指标。请展开下方识别文本核对，或前往「设置」开启 AI 识别。`
+        : undefined,
+  };
+}
+
 export async function parsePdfDocument(
   bytes: Uint8Array,
-  aiSettings: AISettings
+  aiSettings: AISettings,
+  onProgress?: LocalOcrProgressCallback
 ): Promise<ParsedReportResult> {
   const inspected = inspectPdfBytes(bytes);
   let extractedText = inspected.extractedText;
@@ -453,20 +517,25 @@ export async function parsePdfDocument(
     if (text.length < 20) return { result: null };
     let warning: string | undefined;
 
-    if (aiSettings.apiKey.trim()) {
-      try {
-        const aiResult = await callOpenAICompatibleParser(aiSettings, { text });
-        if (aiResult.values.length > 0) {
-          return {
-            result: {
-              ...aiResult,
-              extractedText: text,
-              parseMethod: 'ai_text',
-            },
-          };
+    if (aiSettings.enabled) {
+      if (aiSettings.apiKey.trim()) {
+        try {
+          onProgress?.('正在调用外部 AI 模型解析 PDF 文本...');
+          const aiResult = await callOpenAICompatibleParser(aiSettings, { text });
+          if (aiResult.values.length > 0) {
+            return {
+              result: {
+                ...aiResult,
+                extractedText: text,
+                parseMethod: 'ai_text',
+              },
+            };
+          }
+        } catch (err) {
+          warning = `外部 AI 解析失败，已自动降级为本地规则解析（${err instanceof Error ? err.message : '网络异常'}）`;
         }
-      } catch (err) {
-        warning = `AI 解析失败，已自动降级为本地规则解析（${err instanceof Error ? err.message : '网络异常'}）`;
+      } else {
+        warning = '已开启外部 AI 识别但尚未填写 API Key，已自动使用本地规则解析。';
       }
     }
 
@@ -517,40 +586,67 @@ export async function parsePdfDocument(
     }
   }
 
-  // Case 2: Scanned / bitmap / browser-rendered vector PDF -> AI Vision
+  // Case 2: Scanned / bitmap / browser-rendered vector PDF -> AI Vision (if enabled) or Local OCR (if AI disabled)
   if (embeddedImage) {
-    if (!aiSettings.apiKey.trim()) {
+    if (aiSettings.enabled) {
+      if (!aiSettings.apiKey.trim()) {
+        return {
+          reportDate: partialMeta?.reportDate ?? formatDateStr(),
+          hospitalName: partialMeta?.hospitalName ?? '',
+          values: [],
+          extractedText,
+          parseMethod: 'ai_vision',
+          warning: usedWebRender
+            ? renderedPageCount > 1
+              ? `检测到该多页 PDF 无可直接提取的文本层，已在本地将前 ${renderedPageCount} 页拼接为图像。当前已开启 AI 识别但尚未填写 API Key，请前往「设置」填写，或关闭 AI 开关改用本地开源 OCR。`
+              : '检测到该 PDF 无可直接提取的文本层（可能是扫描件或文字转曲防篡改报告），已在本地渲染为图像。当前已开启 AI 识别但尚未填写 API Key，请前往「设置」填写，或关闭 AI 开关改用本地开源 OCR。'
+            : '检测到该 PDF 为扫描件或图片型报告。当前已开启 AI 识别但尚未填写 API Key，请前往「设置」填写，或关闭 AI 开关改用本地开源 OCR。',
+        };
+      }
+
+      onProgress?.('正在调用外部 AI 视觉模型识别扫描 PDF...');
+      const aiResult = await callOpenAICompatibleParser(aiSettings, {
+        imageBase64: embeddedImage.base64,
+        mimeType: embeddedImage.mimeType,
+      });
+      return {
+        reportDate: aiResult.reportDate || partialMeta?.reportDate || formatDateStr(),
+        hospitalName: aiResult.hospitalName || partialMeta?.hospitalName || '',
+        values: aiResult.values,
+        extractedText:
+          extractedText ||
+          (usedWebRender
+            ? renderedPageCount > 1
+              ? `（已本地将 PDF 前 ${renderedPageCount} 页垂直拼接并调用 AI 视觉模型识别）`
+              : '（已本地渲染 PDF 页面并调用 AI 视觉模型识别）'
+            : '（通过 AI 视觉模型从扫描件 PDF 图像中提取）'),
+        parseMethod: 'ai_vision',
+      };
+    }
+
+    // AI disabled -> run open-source on-device OCR
+    try {
+      const ocrResult = await parseReportImageWithSettings(
+        { base64: embeddedImage.base64, mimeType: embeddedImage.mimeType },
+        aiSettings,
+        onProgress
+      );
+      return {
+        ...ocrResult,
+        reportDate: ocrResult.reportDate || partialMeta?.reportDate || formatDateStr(),
+        hospitalName: ocrResult.hospitalName || partialMeta?.hospitalName || '',
+        extractedText: ocrResult.extractedText || extractedText,
+      };
+    } catch (err) {
       return {
         reportDate: partialMeta?.reportDate ?? formatDateStr(),
         hospitalName: partialMeta?.hospitalName ?? '',
         values: [],
         extractedText,
-        parseMethod: 'ai_vision',
-        warning: usedWebRender
-          ? renderedPageCount > 1
-            ? `检测到该多页 PDF 无可直接提取的文本层，已在本地将前 ${renderedPageCount} 页拼接为图像。请前往「设置」配置支持视觉的多模态 AI API Key 后重新导入，或先手动录入。`
-            : '检测到该 PDF 无可直接提取的文本层（可能是扫描件或文字转曲防篡改报告），已在本地渲染为图像。请前往「设置」配置支持视觉的多模态 AI API Key 后重新导入，或先手动录入。'
-          : '检测到该 PDF 为扫描件或图片型报告，需要前往「设置」配置支持视觉的多模态 AI API Key 才能自动识别，或先在下方手动录入。',
+        parseMethod: 'local_ocr',
+        warning: err instanceof Error ? err.message : '本地 OCR 识别扫描 PDF 失败，请稍后重试。',
       };
     }
-
-    const aiResult = await callOpenAICompatibleParser(aiSettings, {
-      imageBase64: embeddedImage.base64,
-      mimeType: embeddedImage.mimeType,
-    });
-    return {
-      reportDate: aiResult.reportDate || partialMeta?.reportDate || formatDateStr(),
-      hospitalName: aiResult.hospitalName || partialMeta?.hospitalName || '',
-      values: aiResult.values,
-      extractedText:
-        extractedText ||
-        (usedWebRender
-          ? renderedPageCount > 1
-            ? `（已本地将 PDF 前 ${renderedPageCount} 页垂直拼接并调用 AI 视觉模型识别）`
-            : '（已本地渲染 PDF 页面并调用 AI 视觉模型识别）'
-          : '（通过 AI 视觉模型从扫描件 PDF 图像中提取）'),
-      parseMethod: 'ai_vision',
-    };
   }
 
   if (extractedText.length >= 20) {

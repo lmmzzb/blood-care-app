@@ -3,8 +3,8 @@ import * as DocumentPicker from 'expo-document-picker';
 import { File } from 'expo-file-system';
 import { Image } from 'expo-image';
 import * as ImagePicker from 'expo-image-picker';
-import { useLocalSearchParams, useRouter } from 'expo-router';
-import React, { useEffect, useState } from 'react';
+import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -66,6 +66,7 @@ import {
   createEmptyIndicatorRow,
   parseCbcTextToValues,
   parsePdfDocument,
+  parseReportImageWithSettings,
 } from '@/services/pdfParser';
 import { MAX_REPORT_ATTACHMENTS, persistAttachmentImage } from '@/services/reportAttachments';
 import type {
@@ -158,6 +159,7 @@ export default function ImportReportScreen() {
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [extractedPreview, setExtractedPreview] = useState<string>('');
   const [showRawText, setShowRawText] = useState(false);
+  const [aiEnabled, setAiEnabled] = useState(false);
 
   // Text paste modal
   const [textModalOpen, setTextModalOpen] = useState(mode === 'text');
@@ -195,6 +197,12 @@ export default function ImportReportScreen() {
     values?: string;
     invalidIndices: number[];
   }>({ invalidIndices: [] });
+
+  useFocusEffect(
+    useCallback(() => {
+      getAISettings().then((s) => setAiEnabled(s.enabled));
+    }, [])
+  );
 
   useEffect(() => {
     if (mode === 'text' && !editId) setTextModalOpen(true);
@@ -302,7 +310,8 @@ export default function ImportReportScreen() {
       }
 
       const aiSettings = await getAISettings();
-      const result = await parsePdfDocument(bytes, aiSettings);
+      setAiEnabled(aiSettings.enabled);
+      const result = await parsePdfDocument(bytes, aiSettings, (msg) => setStatusMessage(msg));
       applyParsedResult(result);
     } catch (err) {
       setStatusMessage(`PDF 读取失败：${err instanceof Error ? err.message : '未知错误'}`);
@@ -354,28 +363,28 @@ export default function ImportReportScreen() {
       }
 
       const aiSettings = await getAISettings();
-      if (!aiSettings.apiKey.trim()) {
-        setStatusMessage(
-          '已将化验单原图留档至本报告。自动识图需要配置视觉 AI API Key（前往「设置」填写），当前可先对照原图手动录入指标。'
-        );
-        return;
-      }
+      setAiEnabled(aiSettings.enabled);
 
       if (!base64Data) {
-        setStatusMessage('无法读取图片 Base64 数据，请重试。');
+        setStatusMessage('已将化验单原图留档至本报告，但未能读取图片像素数据，请重试或手动录入。');
         return;
       }
 
       setParsing(true);
-      setStatusMessage('正在调用 AI 视觉模型识别化验单图片...');
-      const parsed = await callOpenAICompatibleParser(aiSettings, {
-        imageBase64: base64Data,
-        mimeType: asset.mimeType ?? 'image/jpeg',
-      });
-      applyParsedResult({
-        ...parsed,
-        extractedText: '（通过 AI 视觉模型从图片中识别）',
-      });
+      setStatusMessage(
+        aiSettings.enabled
+          ? '正在调用外部 AI 视觉模型识别化验单图片...'
+          : '正在使用本地开源 OCR 离线识别化验单图片...'
+      );
+      const parsed = await parseReportImageWithSettings(
+        {
+          base64: base64Data,
+          mimeType: asset.mimeType ?? 'image/jpeg',
+        },
+        aiSettings,
+        (msg) => setStatusMessage(msg)
+      );
+      applyParsedResult(parsed);
     } catch (err) {
       setStatusMessage(`图片识别失败：${err instanceof Error ? err.message : '未知错误'}`);
     } finally {
@@ -397,8 +406,10 @@ export default function ImportReportScreen() {
 
     try {
       const aiSettings = await getAISettings();
-      if (aiSettings.apiKey.trim()) {
+      setAiEnabled(aiSettings.enabled);
+      if (aiSettings.enabled && aiSettings.apiKey.trim()) {
         try {
+          setStatusMessage('正在调用外部 AI 模型解析文本...');
           const aiParsed = await callOpenAICompatibleParser(aiSettings, { text: clean });
           if (aiParsed.values.length > 0) {
             applyParsedResult({ ...aiParsed, extractedText: clean });
@@ -806,7 +817,27 @@ export default function ImportReportScreen() {
       <PdfNativeBridge />
       {/* Import Source Triggers */}
       <View style={[styles.card, { backgroundColor: palette.card, borderColor: palette.border }]}>
-        <Text style={[styles.cardTitle, { color: palette.text }]}>1. 选择报告导入方式</Text>
+        <View style={styles.sectionHeaderRow}>
+          <Text style={[styles.cardTitle, { color: palette.text }]}>1. 选择报告导入方式</Text>
+          <Pressable
+            onPress={() => router.push('/settings')}
+            style={[
+              styles.engineModePill,
+              {
+                backgroundColor: aiEnabled ? palette.infoSoft : palette.primarySurface,
+                borderColor: aiEnabled ? palette.info : palette.primary,
+              },
+            ]}>
+            <Text
+              style={{
+                fontSize: 11,
+                fontWeight: '700',
+                color: aiEnabled ? palette.info : palette.primaryDark,
+              }}>
+              {aiEnabled ? 'AI 模式 · 切换' : '本地 OCR · 切换'}
+            </Text>
+          </Pressable>
+        </View>
         <View style={styles.btnGrid}>
           <View style={styles.btnRow}>
             <Pressable
@@ -858,7 +889,7 @@ export default function ImportReportScreen() {
             {statusMessage.includes('设置') && (
               <Pressable onPress={() => router.push('/settings')} style={{ marginTop: 6 }}>
                 <Text style={{ color: palette.primary, fontWeight: '700', fontSize: 13 }}>
-                  前往配置 AI API Key →
+                  前往「设置」调整识别配置 →
                 </Text>
               </Pressable>
             )}
@@ -1941,5 +1972,17 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingVertical: 12,
     borderBottomWidth: 1,
+  },
+  sectionHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  engineModePill: {
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 999,
+    borderWidth: 1,
   },
 });
