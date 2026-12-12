@@ -7,10 +7,11 @@ import {
   Platform,
   Pressable,
   StyleSheet,
-  Text,
   View,
   useColorScheme,
 } from 'react-native';
+
+import { Text } from '@/components/AppText';
 
 interface AppLaunchSplashProps {
   visible: boolean;

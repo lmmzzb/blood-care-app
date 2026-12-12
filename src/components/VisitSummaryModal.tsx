@@ -9,12 +9,12 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
-  Text,
-  TextInput,
   View,
   Share,
 } from 'react-native';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
+
+import { Text, TextInput } from '@/components/AppText';
 
 import { KeyboardModalContainer } from '@/components/KeyboardModalContainer';
 

@@ -7,9 +7,10 @@ import {
   Platform,
   Pressable,
   StyleSheet,
-  Text,
   View,
 } from 'react-native';
+
+import { Text } from '@/components/AppText';
 
 import { useAppPalette } from '@/constants/palette';
 

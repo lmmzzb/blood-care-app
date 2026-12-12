@@ -4,9 +4,10 @@ import * as LocalAuthentication from 'expo-local-authentication';
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { AppState, Platform, Pressable, StyleSheet, Text, View, useColorScheme } from 'react-native';
+import { AppState, Platform, Pressable, StyleSheet, View, useColorScheme } from 'react-native';
 
 import { AppLaunchSplash } from '@/components/AppLaunchSplash';
+import { Text } from '@/components/AppText';
 import { AppPalette } from '@/constants/palette';
 import { getBiometricLockEnabled, initDatabase } from '@/db/database';
 import { configureNotifications } from '@/services/notifications';
@@ -102,6 +103,7 @@ export default function RootLayout() {
             headerStyle: { backgroundColor: palette.card },
             headerTintColor: palette.text,
             headerShadowVisible: false,
+            headerTitleStyle: Platform.OS === 'android' ? { fontSize: 17, fontWeight: '700' } : undefined,
             contentStyle: { backgroundColor: palette.background },
           }}>
           <Stack.Screen name="(tabs)" options={{ headerShown: false }} />

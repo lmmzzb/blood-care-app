@@ -11,10 +11,10 @@ import {
   ScrollView,
   StyleSheet,
   Switch,
-  Text,
-  TextInput,
   View,
 } from 'react-native';
+
+import { Text, TextInput } from '@/components/AppText';
 
 import { FieldErrorText, FormErrorSummary, FormLabel } from '@/components/FormFeedback';
 import { KeyboardModalContainer } from '@/components/KeyboardModalContainer';
@@ -1612,7 +1612,7 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   iconChoiceItem: {
-    width: '23%',
+    width: '22.8%',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 4,

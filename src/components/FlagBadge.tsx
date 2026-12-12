@@ -1,5 +1,7 @@
 import React from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, View } from 'react-native';
+
+import { Text } from '@/components/AppText';
 
 import { useAppPalette } from '@/constants/palette';
 import type { AbnormalFlag } from '@/types/domain';

@@ -15,10 +15,10 @@ import {
   ScrollView,
   StyleSheet,
   Switch,
-  Text,
-  TextInput,
   View,
 } from 'react-native';
+
+import { Text, TextInput } from '@/components/AppText';
 
 import { FlagBadge } from '@/components/FlagBadge';
 import { FieldErrorText, FormErrorSummary, FormLabel } from '@/components/FormFeedback';
@@ -808,33 +808,37 @@ export default function ImportReportScreen() {
       <View style={[styles.card, { backgroundColor: palette.card, borderColor: palette.border }]}>
         <Text style={[styles.cardTitle, { color: palette.text }]}>1. 选择报告导入方式</Text>
         <View style={styles.btnGrid}>
-          <Pressable
-            onPress={handlePickPdf}
-            style={[styles.sourceBtn, { backgroundColor: palette.primarySurface, borderColor: palette.primary }]}>
-            <Ionicons name="document-attach-outline" size={20} color={palette.primary} />
-            <Text style={[styles.sourceBtnText, { color: palette.primaryDark }]}>选择 PDF 文件</Text>
-          </Pressable>
+          <View style={styles.btnRow}>
+            <Pressable
+              onPress={handlePickPdf}
+              style={[styles.sourceBtn, { backgroundColor: palette.primarySurface, borderColor: palette.primary }]}>
+              <Ionicons name="document-attach-outline" size={20} color={palette.primary} />
+              <Text style={[styles.sourceBtnText, { color: palette.primaryDark }]}>选择 PDF 文件</Text>
+            </Pressable>
 
-          <Pressable
-            onPress={() => handlePickImage(false)}
-            style={[styles.sourceBtn, { backgroundColor: palette.cardAlt, borderColor: palette.border }]}>
-            <Ionicons name="images-outline" size={20} color={palette.info} />
-            <Text style={[styles.sourceBtnText, { color: palette.text }]}>相册选图</Text>
-          </Pressable>
+            <Pressable
+              onPress={() => handlePickImage(false)}
+              style={[styles.sourceBtn, { backgroundColor: palette.cardAlt, borderColor: palette.border }]}>
+              <Ionicons name="images-outline" size={20} color={palette.info} />
+              <Text style={[styles.sourceBtnText, { color: palette.text }]}>相册选图</Text>
+            </Pressable>
+          </View>
 
-          <Pressable
-            onPress={() => handlePickImage(true)}
-            style={[styles.sourceBtn, { backgroundColor: palette.cardAlt, borderColor: palette.border }]}>
-            <Ionicons name="camera-outline" size={20} color={palette.info} />
-            <Text style={[styles.sourceBtnText, { color: palette.text }]}>拍照识单</Text>
-          </Pressable>
+          <View style={styles.btnRow}>
+            <Pressable
+              onPress={() => handlePickImage(true)}
+              style={[styles.sourceBtn, { backgroundColor: palette.cardAlt, borderColor: palette.border }]}>
+              <Ionicons name="camera-outline" size={20} color={palette.info} />
+              <Text style={[styles.sourceBtnText, { color: palette.text }]}>拍照识单</Text>
+            </Pressable>
 
-          <Pressable
-            onPress={() => setTextModalOpen(true)}
-            style={[styles.sourceBtn, { backgroundColor: palette.cardAlt, borderColor: palette.border }]}>
-            <Ionicons name="clipboard-outline" size={20} color="#7C3AED" />
-            <Text style={[styles.sourceBtnText, { color: palette.text }]}>粘贴文本 / 示例</Text>
-          </Pressable>
+            <Pressable
+              onPress={() => setTextModalOpen(true)}
+              style={[styles.sourceBtn, { backgroundColor: palette.cardAlt, borderColor: palette.border }]}>
+              <Ionicons name="clipboard-outline" size={20} color="#7C3AED" />
+              <Text style={[styles.sourceBtnText, { color: palette.text }]}>粘贴文本 / 示例</Text>
+            </Pressable>
+          </View>
         </View>
 
         {parsing && (
@@ -1819,9 +1823,11 @@ const styles = StyleSheet.create({
   content: { padding: 16, gap: 14, paddingBottom: 38 },
   card: { borderRadius: 16, borderWidth: 1, padding: 14, gap: 10 },
   cardTitle: { fontSize: 15, fontWeight: '800' },
-  btnGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  btnGrid: { gap: 8 },
+  btnRow: { flexDirection: 'row', gap: 8 },
   sourceBtn: {
-    width: '48.7%',
+    flex: 1,
+    minWidth: 0,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',

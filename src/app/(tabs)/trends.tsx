@@ -5,9 +5,10 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
-  Text,
   View,
 } from 'react-native';
+
+import { Text } from '@/components/AppText';
 
 import { BloodTrendChart, type TrendMilestone } from '@/components/BloodTrendChart';
 import { FlagBadge } from '@/components/FlagBadge';
@@ -465,56 +466,60 @@ export default function TrendsScreen() {
           {/* Summary Stats */}
           {stats && (
             <View style={styles.statsGrid}>
-              <View style={[styles.statCard, { backgroundColor: palette.card, borderColor: palette.border }]}>
-                <Text style={[styles.statLabel, { color: palette.textMuted }]}>最新数值</Text>
-                <Text style={[styles.statValue, { color: palette.text }]}>
-                  {formatIndicatorValue(stats.latest.value, selectedCode)}
-                </Text>
-                <Text style={[styles.statUnit, { color: palette.textSecondary }]}>
-                  {stats.latest.unit}
-                </Text>
+              <View style={styles.statsRow}>
+                <View style={[styles.statCard, { backgroundColor: palette.card, borderColor: palette.border }]}>
+                  <Text style={[styles.statLabel, { color: palette.textMuted }]}>最新数值</Text>
+                  <Text style={[styles.statValue, { color: palette.text }]}>
+                    {formatIndicatorValue(stats.latest.value, selectedCode)}
+                  </Text>
+                  <Text style={[styles.statUnit, { color: palette.textSecondary }]}>
+                    {stats.latest.unit}
+                  </Text>
+                </View>
+                <View style={[styles.statCard, { backgroundColor: palette.card, borderColor: palette.border }]}>
+                  <Text style={[styles.statLabel, { color: palette.textMuted }]}>历史最高</Text>
+                  <Text style={[styles.statValue, { color: palette.text }]}>
+                    {formatIndicatorValue(stats.max, selectedCode)}
+                  </Text>
+                  <Text style={[styles.statUnit, { color: palette.textSecondary }]}>
+                    {stats.latest.unit}
+                  </Text>
+                </View>
               </View>
-              <View style={[styles.statCard, { backgroundColor: palette.card, borderColor: palette.border }]}>
-                <Text style={[styles.statLabel, { color: palette.textMuted }]}>历史最高</Text>
-                <Text style={[styles.statValue, { color: palette.text }]}>
-                  {formatIndicatorValue(stats.max, selectedCode)}
-                </Text>
-                <Text style={[styles.statUnit, { color: palette.textSecondary }]}>
-                  {stats.latest.unit}
-                </Text>
-              </View>
-              <View style={[styles.statCard, { backgroundColor: palette.card, borderColor: palette.border }]}>
-                <Text style={[styles.statLabel, { color: palette.textMuted }]}>历史最低</Text>
-                <Text style={[styles.statValue, { color: palette.text }]}>
-                  {formatIndicatorValue(stats.min, selectedCode)}
-                </Text>
-                <Text style={[styles.statUnit, { color: palette.textSecondary }]}>
-                  {stats.latest.unit}
-                </Text>
-              </View>
-              <View style={[styles.statCard, { backgroundColor: palette.card, borderColor: palette.border }]}>
-                <Text style={[styles.statLabel, { color: palette.textMuted }]}>较上次变化</Text>
-                <Text
-                  style={[
-                    styles.statValue,
-                    {
-                      color:
-                        stats.diff === null
-                          ? palette.textMuted
-                          : stats.diff > 0
-                            ? palette.high
-                            : stats.diff < 0
-                              ? palette.primary
-                              : palette.text,
-                    },
-                  ]}>
-                  {stats.diff === null
-                    ? '--'
-                    : `${stats.diff > 0 ? '+' : ''}${formatIndicatorValue(stats.diff, selectedCode)}`}
-                </Text>
-                <Text style={[styles.statUnit, { color: palette.textSecondary }]}>
-                  {stats.diff === null ? '仅1条记录' : stats.latest.unit}
-                </Text>
+              <View style={styles.statsRow}>
+                <View style={[styles.statCard, { backgroundColor: palette.card, borderColor: palette.border }]}>
+                  <Text style={[styles.statLabel, { color: palette.textMuted }]}>历史最低</Text>
+                  <Text style={[styles.statValue, { color: palette.text }]}>
+                    {formatIndicatorValue(stats.min, selectedCode)}
+                  </Text>
+                  <Text style={[styles.statUnit, { color: palette.textSecondary }]}>
+                    {stats.latest.unit}
+                  </Text>
+                </View>
+                <View style={[styles.statCard, { backgroundColor: palette.card, borderColor: palette.border }]}>
+                  <Text style={[styles.statLabel, { color: palette.textMuted }]}>较上次变化</Text>
+                  <Text
+                    style={[
+                      styles.statValue,
+                      {
+                        color:
+                          stats.diff === null
+                            ? palette.textMuted
+                            : stats.diff > 0
+                              ? palette.high
+                              : stats.diff < 0
+                                ? palette.primary
+                                : palette.text,
+                      },
+                    ]}>
+                    {stats.diff === null
+                      ? '--'
+                      : `${stats.diff > 0 ? '+' : ''}${formatIndicatorValue(stats.diff, selectedCode)}`}
+                  </Text>
+                  <Text style={[styles.statUnit, { color: palette.textSecondary }]}>
+                    {stats.diff === null ? '仅1条记录' : stats.latest.unit}
+                  </Text>
+                </View>
               </View>
             </View>
           )}
@@ -552,7 +557,7 @@ export default function TrendsScreen() {
                       styles.historyRow,
                       idx > 0 && { borderTopWidth: 1, borderTopColor: palette.border },
                     ]}>
-                    <View style={{ flex: 1 }}>
+                    <View style={{ flex: 1, minWidth: 0 }}>
                       <Text style={[styles.historyDate, { color: palette.text }]}>
                         {pt.reportDate}
                       </Text>
@@ -637,12 +642,15 @@ const styles = StyleSheet.create({
     borderWidth: 1,
   },
   statsGrid: {
+    gap: 8,
+  },
+  statsRow: {
     flexDirection: 'row',
-    flexWrap: 'wrap',
     gap: 8,
   },
   statCard: {
-    width: '48.8%',
+    flex: 1,
+    minWidth: 0,
     borderRadius: 14,
     borderWidth: 1,
     padding: 12,
@@ -658,7 +666,7 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   infoHeader: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  infoTitle: { fontSize: 14, fontWeight: '700' },
+  infoTitle: { flex: 1, fontSize: 14, fontWeight: '700' },
   infoBody: { fontSize: 13, lineHeight: 20 },
   historyCard: {
     borderRadius: 14,

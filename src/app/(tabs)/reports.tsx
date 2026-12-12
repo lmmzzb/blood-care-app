@@ -6,10 +6,10 @@ import {
   ScrollView,
   SectionList,
   StyleSheet,
-  Text,
-  TextInput,
   View,
 } from 'react-native';
+
+import { Text, TextInput } from '@/components/AppText';
 
 import { FlagBadge } from '@/components/FlagBadge';
 import { ProfileSwitcher } from '@/components/ProfileSwitcher';

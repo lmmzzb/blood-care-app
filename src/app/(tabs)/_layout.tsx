@@ -1,7 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import { Tabs, useRouter } from 'expo-router';
 import React from 'react';
-import { Pressable } from 'react-native';
+import { Platform, Pressable } from 'react-native';
 
 import { useAppPalette } from '@/constants/palette';
 
@@ -23,6 +23,8 @@ export default function TabsLayout() {
       screenOptions={{
         tabBarActiveTintColor: palette.primary,
         tabBarInactiveTintColor: palette.textMuted,
+        tabBarAllowFontScaling: Platform.OS !== 'android',
+        tabBarLabelStyle: Platform.OS === 'android' ? { fontSize: 10.5, fontWeight: '600' } : undefined,
         tabBarStyle: {
           backgroundColor: palette.card,
           borderTopColor: palette.border,
@@ -31,6 +33,8 @@ export default function TabsLayout() {
           backgroundColor: palette.card,
         },
         headerTintColor: palette.text,
+        headerTitleAllowFontScaling: Platform.OS !== 'android',
+        headerTitleStyle: Platform.OS === 'android' ? { fontSize: 17, fontWeight: '700' } : undefined,
         headerShadowVisible: false,
         headerRight,
       }}>

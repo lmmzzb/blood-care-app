@@ -7,11 +7,11 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
-  Text,
-  TextInput,
   View,
   useWindowDimensions,
 } from 'react-native';
+
+import { Text, TextInput } from '@/components/AppText';
 
 import { FieldErrorText, FormErrorSummary, FormLabel } from '@/components/FormFeedback';
 import { KeyboardModalContainer } from '@/components/KeyboardModalContainer';

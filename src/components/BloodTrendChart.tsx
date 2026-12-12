@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { LayoutChangeEvent, Pressable, StyleSheet, Text, View } from 'react-native';
+import { LayoutChangeEvent, Pressable, StyleSheet, View } from 'react-native';
+
+import { Text } from '@/components/AppText';
 import Svg, {
   Circle,
   Defs,
@@ -101,11 +103,12 @@ export function BloodTrendChart({
   }
 
   const height = compact ? 152 : 238;
-  const padLeft = 46;
-  const padRight = 22;
+  const innerWidth = Math.max(140, chartWidth - 2);
+  const padLeft = 48;
+  const padRight = 26;
   const padTop = compact ? 22 : 28;
   const padBottom = compact ? 28 : 38;
-  const plotW = Math.max(140, chartWidth - padLeft - padRight);
+  const plotW = Math.max(140, innerWidth - padLeft - padRight);
   const plotH = height - padTop - padBottom;
 
   const latestPoint = points[points.length - 1];
@@ -285,7 +288,7 @@ export function BloodTrendChart({
         },
       ]}>
       <View style={styles.headerRow}>
-        <View style={{ flex: 1 }}>
+        <View style={{ flex: 1, minWidth: 0 }}>
           <Text style={[styles.title, compact && { fontSize: 14 }, { color: palette.text }]}>
             {indicatorName} {compact ? `(${indicatorCode})` : '趋势'}
           </Text>
@@ -343,8 +346,8 @@ export function BloodTrendChart({
         )}
       </View>
 
-      <View style={{ position: 'relative', width: chartWidth, height }}>
-        <Svg width={chartWidth} height={height}>
+      <View style={{ position: 'relative', width: innerWidth, height }}>
+        <Svg width={innerWidth} height={height}>
           <Defs>
             <LinearGradient id={`trendGrad_${indicatorCode}`} x1="0" y1="0" x2="0" y2="1">
               <Stop offset="0" stopColor={palette.primary} stopOpacity="0.22" />
@@ -727,6 +730,7 @@ const styles = StyleSheet.create({
   legendRow: {
     flexDirection: 'row',
     alignItems: 'center',
+    flexShrink: 0,
     gap: 5,
     marginTop: 2,
   },
@@ -760,6 +764,7 @@ const styles = StyleSheet.create({
   },
   selectedLeft: {
     flex: 1,
+    minWidth: 0,
     gap: 2,
   },
   selectedDate: {
