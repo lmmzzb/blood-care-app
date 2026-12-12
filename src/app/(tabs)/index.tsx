@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect, useRouter } from 'expo-router';
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -17,6 +17,7 @@ import {
 } from 'react-native';
 
 import { FieldErrorText, FormErrorSummary, FormLabel } from '@/components/FormFeedback';
+import { KeyboardModalContainer } from '@/components/KeyboardModalContainer';
 import { MedicalDisclaimer } from '@/components/MedicalDisclaimer';
 import {
   type MedicationCelebrationData,
@@ -130,6 +131,7 @@ export default function HomeOverviewScreen() {
   const [expandedMedTimes, setExpandedMedTimes] = useState<Record<string, boolean>>({});
 
   // Add / Edit Event modal state
+  const eventModalScrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const [eventModalVisible, setEventModalVisible] = useState(false);
   const [editingEventId, setEditingEventId] = useState<string | null>(null);
   const [editingEventCreatedAt, setEditingEventCreatedAt] = useState<string | undefined>(undefined);
@@ -1123,14 +1125,18 @@ export default function HomeOverviewScreen() {
       <MedicationCelebrationModal data={celebration} onDismiss={() => setCelebration(null)} />
 
       {/* Add / Edit Event Modal */}
-      <Modal visible={eventModalVisible} animationType="slide" transparent>
-        <View style={styles.modalOverlay}>
+      <Modal
+        visible={eventModalVisible}
+        animationType="slide"
+        transparent
+        onRequestClose={() => setEventModalVisible(false)}>
+        <KeyboardModalContainer onBackdropPress={() => setEventModalVisible(false)}>
           <View style={[styles.modalCard, { backgroundColor: palette.card }]}>
             <View style={styles.modalHeader}>
               <Text style={[styles.modalTitle, { color: palette.text }]}>
                 {editingEventId ? '编辑事件记录' : '添加事件记录'}
               </Text>
-              <Pressable onPress={() => setEventModalVisible(false)}>
+              <Pressable onPress={() => setEventModalVisible(false)} hitSlop={8}>
                 <Ionicons name="close" size={24} color={palette.textSecondary} />
               </Pressable>
             </View>
@@ -1139,7 +1145,12 @@ export default function HomeOverviewScreen() {
               errors={Object.values(eventFormErrors).filter((v): v is string => Boolean(v))}
             />
 
-            <ScrollView contentContainerStyle={styles.modalBody}>
+            <ScrollView
+              ref={eventModalScrollRef}
+              contentContainerStyle={styles.modalBody}
+              keyboardShouldPersistTaps="handled"
+              keyboardDismissMode="on-drag"
+              showsVerticalScrollIndicator={false}>
               {/* Live Milestone Preview */}
               <View
                 style={[
@@ -1298,6 +1309,11 @@ export default function HomeOverviewScreen() {
                     setEventDate(t);
                     setEventFormErrors((p) => ({ ...p, eventDate: undefined }));
                   }}
+                  onFocus={() => {
+                    setTimeout(() => {
+                      eventModalScrollRef.current?.scrollToEnd({ animated: true });
+                    }, 180);
+                  }}
                   placeholder="2026-08-11"
                   placeholderTextColor={palette.textMuted}
                   style={[
@@ -1327,6 +1343,11 @@ export default function HomeOverviewScreen() {
               <TextInput
                 value={eventNote}
                 onChangeText={setEventNote}
+                onFocus={() => {
+                  setTimeout(() => {
+                    eventModalScrollRef.current?.scrollToEnd({ animated: true });
+                  }, 180);
+                }}
                 placeholder="写一句鼓励自己的话，或记录医院/治疗阶段"
                 placeholderTextColor={palette.textMuted}
                 style={[styles.input, { color: palette.text, borderColor: palette.border }]}
@@ -1372,7 +1393,7 @@ export default function HomeOverviewScreen() {
               ) : null}
             </ScrollView>
           </View>
-        </View>
+        </KeyboardModalContainer>
       </Modal>
     </ScrollView>
   );
@@ -1626,11 +1647,6 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     borderWidth: 1,
     marginTop: 2,
-  },
-  modalOverlay: {
-    flex: 1,
-    backgroundColor: 'rgba(15, 23, 42, 0.5)',
-    justifyContent: 'flex-end',
   },
   modalCard: {
     borderTopLeftRadius: 22,

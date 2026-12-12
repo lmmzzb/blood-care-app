@@ -7,6 +7,7 @@ import { useFocusEffect, useRouter } from 'expo-router';
 import React, { useCallback, useState } from 'react';
 import {
   Alert,
+  KeyboardAvoidingView,
   Platform,
   Pressable,
   ScrollView,
@@ -296,9 +297,15 @@ export default function SettingsScreen() {
   };
 
   return (
-    <ScrollView
-      style={[styles.container, { backgroundColor: palette.background }]}
-      contentContainerStyle={styles.content}>
+    <KeyboardAvoidingView
+      style={{ flex: 1 }}
+      behavior={Platform.OS === 'android' ? 'height' : undefined}>
+      <ScrollView
+        style={[styles.container, { backgroundColor: palette.background }]}
+        contentContainerStyle={styles.content}
+        automaticallyAdjustKeyboardInsets
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag">
       {message ? (
         <View style={[styles.banner, { backgroundColor: palette.primarySurface, borderColor: palette.primary }]}>
           <Ionicons name="checkmark-circle-outline" size={18} color={palette.primary} />
@@ -749,6 +756,7 @@ export default function SettingsScreen() {
 
       <MedicalDisclaimer />
     </ScrollView>
+    </KeyboardAvoidingView>
   );
 }
 

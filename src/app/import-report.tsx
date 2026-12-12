@@ -8,6 +8,7 @@ import React, { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  KeyboardAvoidingView,
   Modal,
   Platform,
   Pressable,
@@ -21,6 +22,7 @@ import {
 
 import { FlagBadge } from '@/components/FlagBadge';
 import { FieldErrorText, FormErrorSummary, FormLabel } from '@/components/FormFeedback';
+import { KeyboardModalContainer } from '@/components/KeyboardModalContainer';
 import { PdfNativeBridge } from '@/components/PdfNativeBridge';
 import {
   CATEGORY_LABELS,
@@ -792,9 +794,15 @@ export default function ImportReportScreen() {
   });
 
   return (
-    <ScrollView
-      style={[styles.container, { backgroundColor: palette.background }]}
-      contentContainerStyle={styles.content}>
+    <KeyboardAvoidingView
+      style={{ flex: 1 }}
+      behavior={Platform.OS === 'android' ? 'height' : undefined}>
+      <ScrollView
+        style={[styles.container, { backgroundColor: palette.background }]}
+        contentContainerStyle={styles.content}
+        automaticallyAdjustKeyboardInsets
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag">
       <PdfNativeBridge />
       {/* Import Source Triggers */}
       <View style={[styles.card, { backgroundColor: palette.card, borderColor: palette.border }]}>
@@ -1295,56 +1303,69 @@ export default function ImportReportScreen() {
       </Pressable>
 
       {/* Paste Text Modal */}
-      <Modal visible={textModalOpen} animationType="slide" transparent>
-        <View style={styles.modalOverlay}>
-          <View style={[styles.modalCard, { backgroundColor: palette.card }]}>
+      <Modal
+        visible={textModalOpen}
+        animationType="slide"
+        transparent
+        onRequestClose={() => setTextModalOpen(false)}>
+        <KeyboardModalContainer onBackdropPress={() => setTextModalOpen(false)}>
+          <View style={[styles.modalCard, { backgroundColor: palette.card, maxHeight: '88%' }]}>
             <View style={styles.modalHeader}>
               <Text style={[styles.modalTitle, { color: palette.text }]}>粘贴化验单文本识别</Text>
-              <Pressable onPress={() => setTextModalOpen(false)}>
+              <Pressable onPress={() => setTextModalOpen(false)} hitSlop={8}>
                 <Ionicons name="close" size={24} color={palette.textSecondary} />
               </Pressable>
             </View>
-            <Text style={{ fontSize: 12, color: palette.textSecondary, marginBottom: 8 }}>
-              可从医院小程序、公众号或 PDF 复制检验报告文字粘贴到下方自动提取：
-            </Text>
-            <TextInput
-              value={pastedText}
-              onChangeText={setPastedText}
-              multiline
-              placeholder="粘贴血常规、肝肾功或凝血化验单文字..."
-              placeholderTextColor={palette.textMuted}
-              style={[
-                styles.pasteBox,
-                { color: palette.text, borderColor: palette.border, backgroundColor: palette.cardAlt },
-              ]}
-            />
-            <View style={styles.modalBtnRow}>
-              <Pressable
-                onPress={() => setPastedText(SAMPLE_HOSPITAL_REPORT_TEXT)}
-                style={[styles.secondaryBtn, { borderColor: palette.primary }]}>
-                <Text style={{ color: palette.primary, fontWeight: '700', fontSize: 13 }}>
-                  填入示例化验单
-                </Text>
-              </Pressable>
-              <Pressable
-                onPress={() => handleParseText(pastedText)}
-                style={[styles.primaryModalBtn, { backgroundColor: palette.primary }]}>
-                <Text style={{ color: '#FFFFFF', fontWeight: '800', fontSize: 14 }}>
-                  立即解析
-                </Text>
-              </Pressable>
-            </View>
+            <ScrollView
+              keyboardShouldPersistTaps="handled"
+              keyboardDismissMode="on-drag"
+              showsVerticalScrollIndicator={false}>
+              <Text style={{ fontSize: 12, color: palette.textSecondary, marginBottom: 8 }}>
+                可从医院小程序、公众号或 PDF 复制检验报告文字粘贴到下方自动提取：
+              </Text>
+              <TextInput
+                value={pastedText}
+                onChangeText={setPastedText}
+                multiline
+                placeholder="粘贴血常规、肝肾功或凝血化验单文字..."
+                placeholderTextColor={palette.textMuted}
+                style={[
+                  styles.pasteBox,
+                  { color: palette.text, borderColor: palette.border, backgroundColor: palette.cardAlt },
+                ]}
+              />
+              <View style={styles.modalBtnRow}>
+                <Pressable
+                  onPress={() => setPastedText(SAMPLE_HOSPITAL_REPORT_TEXT)}
+                  style={[styles.secondaryBtn, { borderColor: palette.primary }]}>
+                  <Text style={{ color: palette.primary, fontWeight: '700', fontSize: 13 }}>
+                    填入示例化验单
+                  </Text>
+                </Pressable>
+                <Pressable
+                  onPress={() => handleParseText(pastedText)}
+                  style={[styles.primaryModalBtn, { backgroundColor: palette.primary }]}>
+                  <Text style={{ color: '#FFFFFF', fontWeight: '800', fontSize: 14 }}>
+                    立即解析
+                  </Text>
+                </Pressable>
+              </View>
+            </ScrollView>
           </View>
-        </View>
+        </KeyboardModalContainer>
       </Modal>
 
       {/* Add Indicator Picker Modal */}
-      <Modal visible={pickerOpen} animationType="slide" transparent>
-        <View style={styles.modalOverlay}>
+      <Modal
+        visible={pickerOpen}
+        animationType="slide"
+        transparent
+        onRequestClose={() => setPickerOpen(false)}>
+        <KeyboardModalContainer onBackdropPress={() => setPickerOpen(false)}>
           <View style={[styles.modalCard, { backgroundColor: palette.card, maxHeight: '85%' }]}>
             <View style={styles.modalHeader}>
               <Text style={[styles.modalTitle, { color: palette.text }]}>选择或新建化验指标</Text>
-              <Pressable onPress={() => setPickerOpen(false)}>
+              <Pressable onPress={() => setPickerOpen(false)} hitSlop={8}>
                 <Ionicons name="close" size={24} color={palette.textSecondary} />
               </Pressable>
             </View>
@@ -1460,6 +1481,10 @@ export default function ImportReportScreen() {
               </ScrollView>
             </View>
 
+            <ScrollView
+              keyboardShouldPersistTaps="handled"
+              keyboardDismissMode="on-drag"
+              showsVerticalScrollIndicator={false}>
             {customCreateOpen && (
               <View
                 style={[
@@ -1584,7 +1609,6 @@ export default function ImportReportScreen() {
               </View>
             )}
 
-            <ScrollView>
               {filteredIndicators.length === 0 ? (
                 <Text style={{ color: palette.textMuted, padding: 16, textAlign: 'center' }}>
                   没有匹配的指标，可点击右上角「自定义」新建指标
@@ -1610,7 +1634,7 @@ export default function ImportReportScreen() {
               )}
             </ScrollView>
           </View>
-        </View>
+        </KeyboardModalContainer>
       </Modal>
 
       {/* Category Switch Conflict Resolution Modal */}
@@ -1786,6 +1810,7 @@ export default function ImportReportScreen() {
         </View>
       </Modal>
     </ScrollView>
+    </KeyboardAvoidingView>
   );
 }
 

@@ -775,6 +775,9 @@ export default function ReportsScreen() {
         ListHeaderComponent={listHeader}
         stickySectionHeadersEnabled={false}
         contentContainerStyle={styles.listContent}
+        automaticallyAdjustKeyboardInsets
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
         ListEmptyComponent={
           <View style={[styles.emptyBox, { backgroundColor: palette.card, borderColor: palette.border }]}>
             <Ionicons name="document-text-outline" size={38} color={palette.textMuted} />

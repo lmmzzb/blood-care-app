@@ -2,16 +2,17 @@ import { Ionicons } from '@expo/vector-icons';
 import * as Clipboard from 'expo-clipboard';
 import React, { useEffect, useState } from 'react';
 import {
-  KeyboardAvoidingView,
   Modal,
-  Platform,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
   View,
   Share,
 } from 'react-native';
+
+import { KeyboardModalContainer } from '@/components/KeyboardModalContainer';
 
 import { useAppPalette } from '@/constants/palette';
 import { buildVisitSummaryText } from '@/services/visitSummary';
@@ -60,10 +61,7 @@ export function VisitSummaryModal({
 
   return (
     <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
-      <KeyboardAvoidingView
-        style={styles.overlay}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-        <Pressable style={styles.backdrop} onPress={onClose} />
+      <KeyboardModalContainer onBackdropPress={onClose}>
         <View style={[styles.card, { backgroundColor: palette.card }]}>
           <View style={styles.header}>
             <View style={{ flex: 1 }}>
@@ -81,75 +79,73 @@ export function VisitSummaryModal({
             </Pressable>
           </View>
 
-          <TextInput
-            value={summaryText}
-            onChangeText={setSummaryText}
-            multiline
-            style={[
-              styles.editor,
-              {
-                color: palette.text,
-                borderColor: palette.border,
-                backgroundColor: palette.cardAlt,
-              },
-            ]}
-          />
-
-          <View style={styles.btnRow}>
-            <Pressable
-              onPress={handleCopy}
+          <ScrollView
+            keyboardShouldPersistTaps="handled"
+            keyboardDismissMode="on-drag"
+            showsVerticalScrollIndicator={false}
+            contentContainerStyle={{ gap: 12 }}>
+            <TextInput
+              value={summaryText}
+              onChangeText={setSummaryText}
+              multiline
               style={[
-                styles.actionBtn,
+                styles.editor,
                 {
-                  backgroundColor: copied ? palette.normalSoft : palette.primarySoft,
-                  borderColor: copied ? palette.normal : palette.primary,
+                  color: palette.text,
+                  borderColor: palette.border,
+                  backgroundColor: palette.cardAlt,
                 },
-              ]}>
-              <Ionicons
-                name={copied ? 'checkmark-circle-outline' : 'copy-outline'}
-                size={18}
-                color={copied ? palette.normal : palette.primaryDark}
-              />
-              <Text
-                style={{
-                  fontSize: 14,
-                  fontWeight: '700',
-                  color: copied ? palette.normal : palette.primaryDark,
-                }}>
-                {copied ? '已复制到剪贴板' : '复制摘要'}
+              ]}
+            />
+
+            <View style={styles.btnRow}>
+              <Pressable
+                onPress={handleCopy}
+                style={[
+                  styles.actionBtn,
+                  {
+                    backgroundColor: copied ? palette.normalSoft : palette.primarySoft,
+                    borderColor: copied ? palette.normal : palette.primary,
+                  },
+                ]}>
+                <Ionicons
+                  name={copied ? 'checkmark-circle-outline' : 'copy-outline'}
+                  size={18}
+                  color={copied ? palette.normal : palette.primaryDark}
+                />
+                <Text
+                  style={{
+                    fontSize: 14,
+                    fontWeight: '700',
+                    color: copied ? palette.normal : palette.primaryDark,
+                  }}>
+                  {copied ? '已复制到剪贴板' : '复制摘要'}
+                </Text>
+              </Pressable>
+
+              <Pressable
+                onPress={handleShare}
+                style={[styles.shareBtn, { backgroundColor: palette.primary }]}>
+                <Ionicons name="share-outline" size={18} color="#FFFFFF" />
+                <Text style={{ fontSize: 14, fontWeight: '800', color: '#FFFFFF' }}>系统分享</Text>
+              </Pressable>
+            </View>
+
+            <Pressable
+              onPress={onClose}
+              style={[styles.closeFooterBtn, { backgroundColor: palette.cardAlt }]}>
+              <Text style={{ fontSize: 14, fontWeight: '700', color: palette.textSecondary }}>
+                关闭
               </Text>
             </Pressable>
-
-            <Pressable
-              onPress={handleShare}
-              style={[styles.shareBtn, { backgroundColor: palette.primary }]}>
-              <Ionicons name="share-outline" size={18} color="#FFFFFF" />
-              <Text style={{ fontSize: 14, fontWeight: '800', color: '#FFFFFF' }}>系统分享</Text>
-            </Pressable>
-          </View>
-
-          <Pressable
-            onPress={onClose}
-            style={[styles.closeFooterBtn, { backgroundColor: palette.cardAlt }]}>
-            <Text style={{ fontSize: 14, fontWeight: '700', color: palette.textSecondary }}>
-              关闭
-            </Text>
-          </Pressable>
+          </ScrollView>
         </View>
-      </KeyboardAvoidingView>
+      </KeyboardModalContainer>
     </Modal>
   );
 }
 
 const styles = StyleSheet.create({
-  overlay: {
-    flex: 1,
-    backgroundColor: 'rgba(15, 23, 42, 0.5)',
-    justifyContent: 'flex-end',
-  },
-  backdrop: {
-    flex: 1,
-  },
   card: {
     borderTopLeftRadius: 22,
     borderTopRightRadius: 22,

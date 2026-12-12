@@ -3,6 +3,7 @@ import { useFocusEffect } from 'expo-router';
 import React, { useCallback, useMemo, useState } from 'react';
 import {
   Alert,
+  KeyboardAvoidingView,
   Platform,
   Pressable,
   ScrollView,
@@ -258,9 +259,15 @@ export default function CareLogsScreen() {
   };
 
   return (
-    <ScrollView
-      style={[styles.container, { backgroundColor: palette.background }]}
-      contentContainerStyle={styles.content}>
+    <KeyboardAvoidingView
+      style={{ flex: 1 }}
+      behavior={Platform.OS === 'android' ? 'height' : undefined}>
+      <ScrollView
+        style={[styles.container, { backgroundColor: palette.background }]}
+        contentContainerStyle={styles.content}
+        automaticallyAdjustKeyboardInsets
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag">
       {profiles.length > 0 && (
         <ProfileSwitcher
           profiles={profiles}
@@ -752,6 +759,7 @@ export default function CareLogsScreen() {
 
       <MedicalDisclaimer />
     </ScrollView>
+    </KeyboardAvoidingView>
   );
 }
 

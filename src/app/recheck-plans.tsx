@@ -3,7 +3,6 @@ import { useFocusEffect } from 'expo-router';
 import React, { useCallback, useMemo, useRef, useState } from 'react';
 import {
   Alert,
-  KeyboardAvoidingView,
   Modal,
   Platform,
   Pressable,
@@ -16,6 +15,7 @@ import {
 } from 'react-native';
 
 import { FieldErrorText, FormErrorSummary, FormLabel } from '@/components/FormFeedback';
+import { KeyboardModalContainer } from '@/components/KeyboardModalContainer';
 import { ProfileSwitcher } from '@/components/ProfileSwitcher';
 import { useAppPalette } from '@/constants/palette';
 import {
@@ -548,10 +548,7 @@ export default function RecheckPlansScreen() {
         animationType="slide"
         transparent
         onRequestClose={() => setModalOpen(false)}>
-        <KeyboardAvoidingView
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-          style={styles.modalOverlay}>
-          <Pressable style={StyleSheet.absoluteFill} onPress={() => setModalOpen(false)} />
+        <KeyboardModalContainer onBackdropPress={() => setModalOpen(false)}>
           <View style={[styles.modalCard, { backgroundColor: palette.card }]}>
             <View style={styles.modalHeader}>
               <Text style={[styles.modalTitle, { color: palette.text }]}>
@@ -570,6 +567,8 @@ export default function RecheckPlansScreen() {
               ref={modalScrollRef}
               style={styles.modalBody}
               contentContainerStyle={{ gap: 10, paddingBottom: 12 }}
+              keyboardShouldPersistTaps="handled"
+              keyboardDismissMode="on-drag"
               showsVerticalScrollIndicator={false}>
               {!editingId ? (
                 <View style={{ gap: 6 }}>
@@ -885,7 +884,7 @@ export default function RecheckPlansScreen() {
               </Pressable>
             </View>
           </View>
-        </KeyboardAvoidingView>
+        </KeyboardModalContainer>
       </Modal>
     </View>
   );
@@ -952,11 +951,6 @@ const styles = StyleSheet.create({
     paddingVertical: 7,
     borderRadius: 8,
     borderWidth: 1,
-  },
-  modalOverlay: {
-    flex: 1,
-    backgroundColor: 'rgba(15, 23, 42, 0.5)',
-    justifyContent: 'flex-end',
   },
   modalCard: {
     borderTopLeftRadius: 22,

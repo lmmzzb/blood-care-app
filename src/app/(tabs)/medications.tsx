@@ -3,7 +3,6 @@ import { useFocusEffect } from 'expo-router';
 import React, { useCallback, useMemo, useRef, useState } from 'react';
 import {
   Alert,
-  KeyboardAvoidingView,
   Modal,
   Platform,
   Pressable,
@@ -21,6 +20,7 @@ import {
   FormLabel,
   SelectDropdown,
 } from '@/components/FormFeedback';
+import { KeyboardModalContainer } from '@/components/KeyboardModalContainer';
 import {
   type MedicationCelebrationData,
   MedicationCelebrationModal,
@@ -1786,10 +1786,7 @@ export default function MedicationsScreen() {
         animationType="slide"
         transparent
         onRequestClose={() => setModalVisible(false)}>
-        <KeyboardAvoidingView
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-          style={styles.modalOverlay}>
-          <Pressable style={StyleSheet.absoluteFill} onPress={() => setModalVisible(false)} />
+        <KeyboardModalContainer onBackdropPress={() => setModalVisible(false)}>
           <View style={[styles.modalCard, { backgroundColor: palette.card }]}>
             <View style={styles.modalHeader}>
               <Text style={[styles.modalTitle, { color: palette.text }]}>
@@ -1805,6 +1802,8 @@ export default function MedicationsScreen() {
             <ScrollView
               ref={medModalScrollRef}
               contentContainerStyle={styles.modalBody}
+              keyboardShouldPersistTaps="handled"
+              keyboardDismissMode="on-drag"
               showsVerticalScrollIndicator={false}>
               <FormLabel label="药品名称" required />
               <TextInput
@@ -2491,7 +2490,7 @@ export default function MedicationsScreen() {
               </Pressable>
             </ScrollView>
           </View>
-        </KeyboardAvoidingView>
+        </KeyboardModalContainer>
       </Modal>
 
       {/* Quick Stock Refill / Calibrate Modal */}
@@ -2500,11 +2499,10 @@ export default function MedicationsScreen() {
         animationType="fade"
         transparent
         onRequestClose={() => setStockModalPlan(null)}>
-        <KeyboardAvoidingView
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-          style={styles.stockModalOverlay}>
-          <Pressable style={StyleSheet.absoluteFill} onPress={() => setStockModalPlan(null)} />
-          <View style={[styles.stockModalCard, { backgroundColor: palette.card }]}>
+        <KeyboardModalContainer
+          overlayStyle={styles.stockModalOverlay}
+          onBackdropPress={() => setStockModalPlan(null)}>
+          <View style={[styles.stockModalCard, { backgroundColor: palette.card, maxHeight: '88%' }]}>
             <View style={styles.modalHeader}>
               <Text style={[styles.modalTitle, { color: palette.text }]}>
                 补充 / 校准药量 · {stockModalPlan?.name ?? ''}
@@ -2518,7 +2516,11 @@ export default function MedicationsScreen() {
               errors={Object.values(stockErrors).filter((v): v is string => Boolean(v))}
             />
 
-            <View style={{ gap: 10 }}>
+            <ScrollView
+              keyboardShouldPersistTaps="handled"
+              keyboardDismissMode="on-drag"
+              showsVerticalScrollIndicator={false}
+              contentContainerStyle={{ gap: 10 }}>
               {stockModalPlan ? (
                 <Text style={{ fontSize: 12, color: palette.textSecondary }}>
                   自动按当前方案日用量计算（{getDailyTotalDose(stockModalPlan)}{' '}
@@ -2618,9 +2620,9 @@ export default function MedicationsScreen() {
                 style={[styles.saveBtn, { backgroundColor: palette.primary }]}>
                 <Text style={styles.saveBtnText}>保存最新药量并更新提醒</Text>
               </Pressable>
-            </View>
+            </ScrollView>
           </View>
-        </KeyboardAvoidingView>
+        </KeyboardModalContainer>
       </Modal>
 
       <MedicationCelebrationModal data={celebration} onDismiss={() => setCelebration(null)} />
@@ -2811,11 +2813,6 @@ const styles = StyleSheet.create({
     paddingTop: 10,
   },
   planActionBtn: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  modalOverlay: {
-    flex: 1,
-    backgroundColor: 'rgba(15, 23, 42, 0.5)',
-    justifyContent: 'flex-end',
-  },
   modalCard: {
     borderTopLeftRadius: 22,
     borderTopRightRadius: 22,

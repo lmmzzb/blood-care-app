@@ -2,7 +2,6 @@ import { Ionicons } from '@expo/vector-icons';
 import React, { useRef, useState } from 'react';
 import {
   Alert,
-  KeyboardAvoidingView,
   Modal,
   Platform,
   Pressable,
@@ -15,6 +14,7 @@ import {
 } from 'react-native';
 
 import { FieldErrorText, FormErrorSummary, FormLabel } from '@/components/FormFeedback';
+import { KeyboardModalContainer } from '@/components/KeyboardModalContainer';
 import { useAppPalette } from '@/constants/palette';
 import {
   DEFAULT_PROFILE_ID,
@@ -336,20 +336,27 @@ export function ProfileSwitcher({
         </Pressable>
       </ScrollView>
 
-      <Modal visible={modalOpen} animationType="slide" transparent>
-        <KeyboardAvoidingView
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-          style={styles.modalOverlay}>
-          <View style={[styles.modalCard, { backgroundColor: palette.card }]}>
+      <Modal
+        visible={modalOpen}
+        animationType="slide"
+        transparent
+        onRequestClose={() => setModalOpen(false)}>
+        <KeyboardModalContainer onBackdropPress={() => setModalOpen(false)}>
+          <View style={[styles.modalCard, { backgroundColor: palette.card, maxHeight: '88%' }]}>
             <View style={styles.modalHeader}>
               <Text style={[styles.modalTitle, { color: palette.text }]}>
                 {editingId ? '编辑家庭成员档案' : '新建家庭成员档案'}
               </Text>
-              <Pressable onPress={() => setModalOpen(false)}>
+              <Pressable onPress={() => setModalOpen(false)} hitSlop={8}>
                 <Ionicons name="close" size={24} color={palette.textSecondary} />
               </Pressable>
             </View>
 
+            <ScrollView
+              keyboardShouldPersistTaps="handled"
+              keyboardDismissMode="on-drag"
+              showsVerticalScrollIndicator={false}
+              contentContainerStyle={{ gap: 10 }}>
             <FormLabel label="成员姓名 / 称呼" required />
             <TextInput
               value={name}
@@ -440,8 +447,9 @@ export function ProfileSwitcher({
                 <Text style={styles.saveBtnText}>保存档案</Text>
               </Pressable>
             </View>
+            </ScrollView>
           </View>
-        </KeyboardAvoidingView>
+        </KeyboardModalContainer>
       </Modal>
     </View>
   );
@@ -577,11 +585,6 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
   },
   addBtnText: { fontSize: 12, fontWeight: '700' },
-  modalOverlay: {
-    flex: 1,
-    backgroundColor: 'rgba(15, 23, 42, 0.45)',
-    justifyContent: 'flex-end',
-  },
   modalCard: {
     borderTopLeftRadius: 22,
     borderTopRightRadius: 22,
