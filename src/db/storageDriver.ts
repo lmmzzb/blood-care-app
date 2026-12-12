@@ -413,6 +413,56 @@ async function initDatabase(): Promise<void> {
   return initPromise;
 }
 
+async function applyMedicationStockDelta(
+  db: SQLite.SQLiteDatabase,
+  planId: string,
+  scheduledTime: string,
+  taken: boolean
+): Promise<void> {
+  const medRow = await db.getFirstAsync<{
+    times_json: string;
+    dose_per_time_json: string | null;
+    stock_tracking_enabled: number | null;
+    stock_quantity: number | null;
+    dose_amount_per_intake: number | null;
+  }>(
+    `SELECT times_json, dose_per_time_json, stock_tracking_enabled, stock_quantity, dose_amount_per_intake FROM medications WHERE id = ?`,
+    planId
+  );
+  if (!medRow?.stock_tracking_enabled || medRow.stock_quantity === null) {
+    return;
+  }
+
+  let parsedPerTime: Record<string, number> | undefined;
+  try {
+    parsedPerTime = JSON.parse(medRow.dose_per_time_json ?? '{}') as Record<string, number>;
+  } catch {
+    parsedPerTime = undefined;
+  }
+  const intakeDose = getDoseAmountForTime(
+    {
+      id: planId,
+      name: '',
+      dosage: '',
+      frequencyLabel: '',
+      timesOfDay: JSON.parse(medRow.times_json) as string[],
+      dosePerTime: parsedPerTime,
+      reminderEnabled: false,
+      notificationIds: [],
+      startDate: '',
+      endDate: null,
+      note: '',
+      active: true,
+      createdAt: '',
+      doseAmountPerIntake: medRow.dose_amount_per_intake ?? null,
+    },
+    scheduledTime
+  );
+  const delta = taken ? -intakeDose : intakeDose;
+  const nextQty = Math.max(0, roundStockQty(medRow.stock_quantity + delta));
+  await db.runAsync(`UPDATE medications SET stock_quantity = ? WHERE id = ?`, nextQty, planId);
+}
+
 export const storageDriver: StorageDriver = {
   initDatabase,
   seedDemoData: async () => {
@@ -1044,51 +1094,7 @@ export const storageDriver: StorageDriver = {
 
     const wasTaken = existing?.status === 'taken';
     if (wasTaken !== nextTaken) {
-      const medRow = await db.getFirstAsync<{
-        times_json: string;
-        dose_per_time_json: string | null;
-        stock_tracking_enabled: number | null;
-        stock_quantity: number | null;
-        dose_amount_per_intake: number | null;
-        stock_updated_at: string | null;
-      }>(
-        `SELECT times_json, dose_per_time_json, stock_tracking_enabled, stock_quantity, dose_amount_per_intake, stock_updated_at FROM medications WHERE id = ?`,
-        planId
-      );
-      if (
-        medRow?.stock_tracking_enabled &&
-        medRow.stock_quantity !== null &&
-        (!medRow.stock_updated_at || dateStr >= medRow.stock_updated_at)
-      ) {
-        let parsedPerTime: Record<string, number> | undefined;
-        try {
-          parsedPerTime = JSON.parse(medRow.dose_per_time_json ?? '{}') as Record<string, number>;
-        } catch {
-          parsedPerTime = undefined;
-        }
-        const intakeDose = getDoseAmountForTime(
-          {
-            id: planId,
-            name: '',
-            dosage: '',
-            frequencyLabel: '',
-            timesOfDay: JSON.parse(medRow.times_json) as string[],
-            dosePerTime: parsedPerTime,
-            reminderEnabled: false,
-            notificationIds: [],
-            startDate: '',
-            endDate: null,
-            note: '',
-            active: true,
-            createdAt: '',
-            doseAmountPerIntake: medRow.dose_amount_per_intake ?? null,
-          },
-          scheduledTime
-        );
-        const delta = nextTaken ? -intakeDose : intakeDose;
-        const nextQty = Math.max(0, roundStockQty(medRow.stock_quantity + delta));
-        await db.runAsync(`UPDATE medications SET stock_quantity = ? WHERE id = ?`, nextQty, planId);
-      }
+      await applyMedicationStockDelta(db, planId, scheduledTime, nextTaken);
     }
     return nextTaken;
   },
@@ -1130,51 +1136,7 @@ export const storageDriver: StorageDriver = {
     }
 
     if (wasTaken !== isNowTaken) {
-      const medRow = await db.getFirstAsync<{
-        times_json: string;
-        dose_per_time_json: string | null;
-        stock_tracking_enabled: number | null;
-        stock_quantity: number | null;
-        dose_amount_per_intake: number | null;
-        stock_updated_at: string | null;
-      }>(
-        `SELECT times_json, dose_per_time_json, stock_tracking_enabled, stock_quantity, dose_amount_per_intake, stock_updated_at FROM medications WHERE id = ?`,
-        planId
-      );
-      if (
-        medRow?.stock_tracking_enabled &&
-        medRow.stock_quantity !== null &&
-        (!medRow.stock_updated_at || dateStr >= medRow.stock_updated_at)
-      ) {
-        let parsedPerTime: Record<string, number> | undefined;
-        try {
-          parsedPerTime = JSON.parse(medRow.dose_per_time_json ?? '{}') as Record<string, number>;
-        } catch {
-          parsedPerTime = undefined;
-        }
-        const intakeDose = getDoseAmountForTime(
-          {
-            id: planId,
-            name: '',
-            dosage: '',
-            frequencyLabel: '',
-            timesOfDay: JSON.parse(medRow.times_json) as string[],
-            dosePerTime: parsedPerTime,
-            reminderEnabled: false,
-            notificationIds: [],
-            startDate: '',
-            endDate: null,
-            note: '',
-            active: true,
-            createdAt: '',
-            doseAmountPerIntake: medRow.dose_amount_per_intake ?? null,
-          },
-          scheduledTime
-        );
-        const delta = isNowTaken ? -intakeDose : intakeDose;
-        const nextQty = Math.max(0, roundStockQty(medRow.stock_quantity + delta));
-        await db.runAsync(`UPDATE medications SET stock_quantity = ? WHERE id = ?`, nextQty, planId);
-      }
+      await applyMedicationStockDelta(db, planId, scheduledTime, isNowTaken);
     }
   },
 

@@ -101,6 +101,21 @@ async function initDatabase(): Promise<void> {
   }
 }
 
+function applyWebMedicationStockDelta(
+  store: WebStore,
+  planId: string,
+  scheduledTime: string,
+  taken: boolean
+): void {
+  const med = store.medications.find((m) => m.id === planId);
+  if (!med?.stockTrackingEnabled || typeof med.stockQuantity !== 'number') {
+    return;
+  }
+  const intakeDose = getDoseAmountForTime(med, scheduledTime);
+  const delta = taken ? -intakeDose : intakeDose;
+  med.stockQuantity = Math.max(0, roundStockQty(med.stockQuantity + delta));
+}
+
 export const storageDriver: StorageDriver = {
   initDatabase,
 
@@ -400,16 +415,7 @@ export const storageDriver: StorageDriver = {
 
     const wasTaken = existing?.status === 'taken';
     if (wasTaken !== nextTaken) {
-      const med = store.medications.find((m) => m.id === planId);
-      if (
-        med?.stockTrackingEnabled &&
-        typeof med.stockQuantity === 'number' &&
-        (!med.stockUpdatedAt || dateStr >= med.stockUpdatedAt)
-      ) {
-        const intakeDose = getDoseAmountForTime(med, scheduledTime);
-        const delta = nextTaken ? -intakeDose : intakeDose;
-        med.stockQuantity = Math.max(0, roundStockQty(med.stockQuantity + delta));
-      }
+      applyWebMedicationStockDelta(store, planId, scheduledTime, nextTaken);
     }
 
     writeWebStore(store);
@@ -445,16 +451,7 @@ export const storageDriver: StorageDriver = {
     }
 
     if (wasTaken !== isNowTaken) {
-      const med = store.medications.find((m) => m.id === planId);
-      if (
-        med?.stockTrackingEnabled &&
-        typeof med.stockQuantity === 'number' &&
-        (!med.stockUpdatedAt || dateStr >= med.stockUpdatedAt)
-      ) {
-        const intakeDose = getDoseAmountForTime(med, scheduledTime);
-        const delta = isNowTaken ? -intakeDose : intakeDose;
-        med.stockQuantity = Math.max(0, roundStockQty(med.stockQuantity + delta));
-      }
+      applyWebMedicationStockDelta(store, planId, scheduledTime, isNowTaken);
     }
 
     writeWebStore(store);
