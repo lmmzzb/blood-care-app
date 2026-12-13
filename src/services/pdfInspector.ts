@@ -825,7 +825,9 @@ function reconstructLinesFromSpans(spans: TextSpan[]): string[] {
     row.sort((a, b) => a.x - b.x);
     const rawLine = row.map((s) => s.text).join(' ');
     // Collapse spurious single spaces inserted between Chinese characters by PDF glyph placement
-    return rawLine.replace(/([\u4e00-\u9fa5])\s+(?=[\u4e00-\u9fa5])/g, '$1').trim();
+    return rawLine
+      .replace(/([\u4e00-\u9fa5])\s+(?=(?!未检出|阴性|阳性|未测)[\u4e00-\u9fa5])/g, '$1')
+      .trim();
   });
 }
 
@@ -1427,7 +1429,7 @@ export function inspectPdfBytes(bytes: Uint8Array): PdfInspectionResult {
       if (!contentObj?.streamBytes) continue;
       const inflated = tryInflateStream(contentObj.dictText, contentObj.streamBytes);
       if (!inflated) continue;
-      const streamText = new TextDecoder('utf-8', { fatal: false }).decode(inflated);
+      const streamText = uint8ToLatin1(inflated);
       pageSpans.push(...extractSpansFromContentStream(streamText, resolveFont));
     }
 
@@ -1440,7 +1442,7 @@ export function inspectPdfBytes(bytes: Uint8Array): PdfInspectionResult {
       const formFontMap = resolveFontMapFromResources(formResText, objects, byObjId);
       const resolveFormFont = (key: string) =>
         formFontMap.get(key) ?? pageFontMap.get(key) ?? fallbackByName.get(key);
-      const streamText = new TextDecoder('utf-8', { fatal: false }).decode(inflated);
+      const streamText = uint8ToLatin1(inflated);
       pageSpans.push(...extractSpansFromContentStream(streamText, resolveFormFont));
     }
 
@@ -1463,7 +1465,7 @@ export function inspectPdfBytes(bytes: Uint8Array): PdfInspectionResult {
       }
       const inflated = tryInflateStream(obj.dictText, obj.streamBytes);
       if (!inflated) continue;
-      const streamText = new TextDecoder('utf-8', { fatal: false }).decode(inflated);
+      const streamText = uint8ToLatin1(inflated);
       if (streamText.includes('begincmap') || streamText.includes('beginbfchar')) continue;
       const spans = extractSpansFromContentStream(streamText, resolveFont);
       if (spans.length > 0) {

@@ -60,7 +60,7 @@ export const SAMPLE_HOSPITAL_REPORT_TEXT = `北京协和医院 临床检验报�
 C反应蛋白(CRP)        12.4      ↑      mg/L        0.00-10.00`;
 
 const NON_INDICATOR_LINE_RE =
-  /^(?:备注|注[：:]|说明|提示[：:]|地址|医院地址|联系电话|电话|检验者|审核者|核对者|采集时间|接收时间|检验时间|报告时间|标本号|住院号|床号|登记号|姓名|性别|年龄|科别|申请医师|就诊类型|序号\s*项目|项目名称)/;
+  /^(?:【[^】]+】\s*$|备注|注[：:]|说明|提示[：:]|地址|医院地址|联系电话|电话|开单医生|送检医生|检验者|审核者|核对者|采集时间|接收时间|检验时间|报告时间|标本号|标本状态|样本编号|样本类型|病历号|病案号(?:码)?|就诊卡号|条码号(?:码)?|住院号(?:码)?|床号|登记号|姓名|性别|年龄|科别|科室|送检病区|临床诊断|申请医师|就诊类型|检验目的|检验项目|检查项目|实验项目|序号\s*项目|项目名称|NO\.?\s*\d{6,}[A-Za-z0-9]*|本报告仅|※)/i;
 
 function collapseCjkSpaces(input: string): string {
   // Collapse single OCR/PDF CJK intra-word spaces (e.g. "白 细 胞"), preserving multi-space column gaps and qualitative result tokens
@@ -134,9 +134,9 @@ function stripMutualRecognitionTag(label: string): string {
 }
 
 function splitDualColumnLineIfNeeded(line: string): string[] {
-  // Split side-by-side 2-column rows when a unit/range/number is followed by another CJK indicator name
+  // Split side-by-side 2-column rows when a complete col-1 result+unit/range is followed by a col-2 indicator+result
   const m = line.match(
-    /^(.+?(?:g\/L|U\/L|mmol\/L|μmol\/L|umol\/L|mg\/L|mL\/min(?:\/1\.73m\^?2)?|10\^\d+\/L|10E\d+\/L|%|(?:\d+(?:\.\d+)?\s*[-~～\u2013]\s*\d+(?:\.\d+)?))(?:\s*[↑↓])?)\s+((?:[\u4e00-\u9fa5][\u4e00-\u9fa5A-Za-z0-9()（）\/:\-]{1,30}|钾|钠|氯|镁)\s+(?:[<＜≤]?\d+(?:\.\d+)?|-{2,}|未检出|阴性).*)$/i
+    /^(.+?\d.*?(?:10\^\d+\/L|10E\d+\/L|mL\/min(?:\/1\.73m\^?2)?|μg\/L|ug\/L|ng\/mL|pg\/mL|U\/mL|IU\/L|kU\/L|mmol\/L|μmol\/L|umol\/L|mg\/L|g\/L|U\/L|fL|pg|s|%|(?:\d+(?:\.\d+)?\s*[-~～\u2013]\s*\d+(?:\.\d+)?))(?:\s*[↑↓HL*])?)\s+((?:(?:[A-Z][A-Za-z0-9_#%\-]{1,14})(?:\s+★?[\u4e00-\u9fa5][\u4e00-\u9fa5A-Za-z0-9()（）\/:\-]{0,24})?|★?[\u4e00-\u9fa5][\u4e00-\u9fa5A-Za-z0-9()（）\/:\-]{1,30}|钾|钠|氯|镁)\s+(?:[<＜≤]?\d+(?:\.\d+)?|-{2,}|未检出|阴性).*)$/
   );
   if (m && m[1] && m[2]) {
     return [m[1].trim(), ...splitDualColumnLineIfNeeded(m[2].trim())];
@@ -225,7 +225,9 @@ export function parseCbcTextToValues(rawText: string): {
     if (!remainder || !hasNumericResult(remainder)) {
       for (let offset = 1; offset <= 3 && idx + offset < lines.length; offset++) {
         const candRaw = lines[idx + offset];
-        if (NON_INDICATOR_LINE_RE.test(candRaw)) break;
+        if (NON_INDICATOR_LINE_RE.test(candRaw) || /[\u4e00-\u9fa5]{2,}\s*[：:]/.test(candRaw)) {
+          break;
+        }
         const candClean = stripLeadingRowNumber(candRaw);
         const candSplit = splitLabelAndRemainder(candClean);
         const candIsIndicator =
