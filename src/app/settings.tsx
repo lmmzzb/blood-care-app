@@ -21,6 +21,7 @@ import {
 import { Text, TextInput } from '@/components/AppText';
 
 import { MedicalDisclaimer } from '@/components/MedicalDisclaimer';
+import { ProfileEditorModal } from '@/components/ProfileEditorModal';
 import {
   CBC_INDICATORS,
   REPORT_TYPE_BADGE_COLORS,
@@ -34,16 +35,21 @@ import {
   ALERT_RULE_PRESETS_BY_TYPE,
   DEFAULT_AI_SETTINGS,
   DEFAULT_INDICATOR_ALERT_RULES,
+  DEFAULT_PROFILE_ID,
+  PROFILE_AVATAR_COLORS,
   clearAllData,
   getAISettings,
+  getActiveProfileId,
   getAlertRules,
   getBiometricLockEnabled,
   getCustomIndicators,
   getRecheckPlans,
   importAllDataJson,
+  listProfiles,
   saveAISettings,
   saveAlertRules,
   seedDemoData,
+  setActiveProfileId,
   setBiometricLockEnabled,
 } from '@/db/database';
 import { shareDataBackup } from '@/services/backup';
@@ -51,6 +57,7 @@ import type {
   AISettings,
   CustomIndicatorDef,
   IndicatorAlertRule,
+  MemberProfile,
   RecheckPlan,
   ReportType,
 } from '@/types/domain';
@@ -107,6 +114,10 @@ export default function SettingsScreen() {
   const [recheckPlans, setRecheckPlans] = useState<RecheckPlan[]>([]);
   const [biometricEnabled, setBiometricEnabled] = useState(false);
   const [biometricAvailable, setBiometricAvailable] = useState(true);
+  const [profiles, setProfiles] = useState<MemberProfile[]>([]);
+  const [activeProfileId, setActiveProfileState] = useState<string>(DEFAULT_PROFILE_ID);
+  const [profileModalOpen, setProfileModalOpen] = useState(false);
+  const [editingProfile, setEditingProfile] = useState<MemberProfile | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [clearConfirmStep, setClearConfirmStep] = useState<0 | 1 | 2>(0);
   const [clearingAll, setClearingAll] = useState(false);
@@ -157,12 +168,16 @@ export default function SettingsScreen() {
       getRecheckPlans(),
       getCustomIndicators(),
       getBiometricLockEnabled(),
-    ]).then(([ai, rules, plans, customs, bioEnabled]) => {
+      listProfiles(),
+      getActiveProfileId(),
+    ]).then(([ai, rules, plans, customs, bioEnabled, profs, actId]) => {
       setSettings(ai);
       setRuleDrafts(toAlertRuleDrafts(rules));
       setRecheckPlans(plans);
       setCustomIndicators(customs);
       setBiometricEnabled(bioEnabled);
+      setProfiles(profs);
+      setActiveProfileState(actId);
     });
     if (Platform.OS !== 'web') {
       Promise.all([
@@ -179,6 +194,17 @@ export default function SettingsScreen() {
       loadSettingsData();
     }, [loadSettingsData])
   );
+
+  const handleSwitchActiveProfile = async (prof: MemberProfile) => {
+    if (prof.id === activeProfileId) return;
+    try {
+      await setActiveProfileId(prof.id);
+      setActiveProfileState(prof.id);
+      showToast('success', `已切换当前成员为「${prof.name}」`);
+    } catch (err) {
+      showToast('error', `切换成员失败：${err instanceof Error ? err.message : '未知错误'}`);
+    }
+  };
 
   const handleToggleBiometric = async (nextVal: boolean) => {
     if (Platform.OS === 'web') return;
@@ -392,6 +418,87 @@ export default function SettingsScreen() {
           </Text>
         </View>
       ) : null}
+
+      {/* Family Member Profile Management */}
+      <View style={[styles.card, { backgroundColor: palette.card, borderColor: palette.border }]}>
+        <View style={styles.cardHeaderRow}>
+          <View style={{ flex: 1 }}>
+            <Text style={[styles.cardTitle, { color: palette.text }]}>家庭成员管理</Text>
+            <Text style={[styles.cardSub, { color: palette.textSecondary, marginTop: 2 }]}>
+              统一在此新增、编辑或切换家庭成员档案；首页与报告、趋势、用药页仅用于切换查看。
+            </Text>
+          </View>
+          <Pressable
+            onPress={() => {
+              setEditingProfile(null);
+              setProfileModalOpen(true);
+            }}
+            style={[
+              styles.outlineBtn,
+              { borderColor: palette.primary, backgroundColor: palette.primarySurface },
+            ]}>
+            <Ionicons name="person-add-outline" size={14} color={palette.primaryDark} />
+            <Text style={{ fontSize: 12, fontWeight: '700', color: palette.primaryDark }}>
+              新增成员
+            </Text>
+          </Pressable>
+        </View>
+
+        <View style={{ gap: 8 }}>
+          {profiles.map((prof) => {
+            const isActive = prof.id === activeProfileId;
+            const color = prof.avatarColor || PROFILE_AVATAR_COLORS[0];
+            return (
+              <View
+                key={prof.id}
+                style={[
+                  styles.memberRow,
+                  {
+                    backgroundColor: isActive ? `${color}12` : palette.cardAlt,
+                    borderColor: isActive ? color : palette.border,
+                  },
+                ]}>
+                <Pressable
+                  onPress={() => void handleSwitchActiveProfile(prof)}
+                  style={styles.memberMain}>
+                  <View style={[styles.memberAvatar, { backgroundColor: color }]}>
+                    <Text style={styles.memberAvatarText}>{prof.name.slice(0, 1)}</Text>
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                      <Text style={{ fontSize: 14, fontWeight: '700', color: palette.text }}>
+                        {prof.name}
+                      </Text>
+                      {prof.relation && prof.relation !== prof.name ? (
+                        <Text style={{ fontSize: 12, color: palette.textSecondary }}>
+                          · {prof.relation}
+                        </Text>
+                      ) : null}
+                    </View>
+                    <Text style={{ fontSize: 11, color: isActive ? color : palette.textMuted, marginTop: 2 }}>
+                      {isActive ? '当前查看成员' : '点击设为当前查看成员'}
+                    </Text>
+                  </View>
+                </Pressable>
+                <Pressable
+                  onPress={() => {
+                    setEditingProfile(prof);
+                    setProfileModalOpen(true);
+                  }}
+                  style={[
+                    styles.memberEditBtn,
+                    { borderColor: palette.border, backgroundColor: palette.card },
+                  ]}>
+                  <Ionicons name="create-outline" size={14} color={palette.textSecondary} />
+                  <Text style={{ fontSize: 12, fontWeight: '700', color: palette.textSecondary }}>
+                    编辑
+                  </Text>
+                </Pressable>
+              </View>
+            );
+          })}
+        </View>
+      </View>
 
       {/* AI OCR / LLM Configuration */}
       <View style={[styles.card, { backgroundColor: palette.card, borderColor: palette.border }]}>
@@ -884,6 +991,29 @@ export default function SettingsScreen() {
     </ScrollView>
     </KeyboardAvoidingView>
 
+    <ProfileEditorModal
+      visible={profileModalOpen}
+      editingProfile={editingProfile}
+      profileCount={profiles.length}
+      activeProfileId={activeProfileId}
+      onClose={() => setProfileModalOpen(false)}
+      onSaved={(saved) => {
+        setProfileModalOpen(false);
+        loadSettingsData();
+        showToast(
+          'success',
+          editingProfile ? `已更新成员「${saved.name}」` : `已新增成员「${saved.name}」并设为当前`
+        );
+      }}
+      onDeleted={(_deletedId, nextActiveId) => {
+        setProfileModalOpen(false);
+        setActiveProfileState(nextActiveId);
+        loadSettingsData();
+        showToast('success', '已删除该家庭成员档案');
+      }}
+      onError={(msg) => showToast('error', msg)}
+    />
+
     <Modal
       visible={clearConfirmStep > 0}
       transparent
@@ -1188,5 +1318,40 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     borderWidth: 1,
     alignItems: 'center',
+  },
+  memberRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    borderWidth: 1,
+    borderRadius: 12,
+    padding: 10,
+  },
+  memberMain: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  memberAvatar: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  memberAvatarText: {
+    color: '#FFFFFF',
+    fontSize: 14,
+    fontWeight: '800',
+  },
+  memberEditBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    borderWidth: 1,
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
   },
 });

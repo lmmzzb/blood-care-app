@@ -25,7 +25,6 @@ import {
   type MedicationCelebrationData,
   MedicationCelebrationModal,
 } from '@/components/MedicationCelebrationModal';
-import { ProfileSwitcher } from '@/components/ProfileSwitcher';
 import { useAppPalette } from '@/constants/palette';
 import {
   DEFAULT_PROFILE_ID,
@@ -49,7 +48,6 @@ import {
   getRecheckPlans,
   isMedicationScheduledOnDate,
   listMedications,
-  listProfiles,
   normalizeProfileId,
   parseValidDateUtc,
   roundStockQty,
@@ -68,7 +66,6 @@ import type {
   MedicationMealTag,
   MedicationPlan,
   MedicationScheduleType,
-  MemberProfile,
   RecheckPlan,
 } from '@/types/domain';
 
@@ -175,7 +172,6 @@ export default function MedicationsScreen() {
   const [recheckPlans, setRecheckPlans] = useState<RecheckPlan[]>([]);
   const [todayLogs, setTodayLogs] = useState<MedicationLog[]>([]);
   const [monthLogs, setMonthLogs] = useState<MedicationLog[]>([]);
-  const [profiles, setProfiles] = useState<MemberProfile[]>([]);
   const [activeProfileId, setActiveProfileIdState] = useState<string>(DEFAULT_PROFILE_ID);
   const [celebration, setCelebration] = useState<MedicationCelebrationData | null>(null);
   const [expandedHistoryPlanIds, setExpandedHistoryPlanIds] = useState<Record<string, boolean>>({});
@@ -262,13 +258,9 @@ export default function MedicationsScreen() {
   );
 
   const loadAll = useCallback(
-    async (overrideProfileId?: string) => {
-      const [profileList, storedActiveId] = await Promise.all([
-        listProfiles(),
-        getActiveProfileId(),
-      ]);
-      const profId = normalizeProfileId(overrideProfileId ?? storedActiveId);
-      setProfiles(profileList);
+    async () => {
+      const storedActiveId = await getActiveProfileId();
+      const profId = normalizeProfileId(storedActiveId);
       setActiveProfileIdState(profId);
 
       const [medList, tLogs, mLogs, rPlans] = await Promise.all([
@@ -1063,17 +1055,6 @@ export default function MedicationsScreen() {
 
   return (
     <View style={[styles.container, { backgroundColor: palette.background }]}>
-      {profiles.length > 0 && (
-        <View style={{ paddingHorizontal: 16, paddingTop: 10 }}>
-          <ProfileSwitcher
-            profiles={profiles}
-            activeProfileId={activeProfileId}
-            onProfileChange={(nextId) => {
-              void loadAll(nextId);
-            }}
-          />
-        </View>
-      )}
       {/* Top 3-Segment Switch + Add Button */}
       <View style={styles.topBar}>
         <View style={[styles.segmentWrap, { backgroundColor: palette.cardAlt }]}>

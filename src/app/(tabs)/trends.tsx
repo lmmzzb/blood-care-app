@@ -12,7 +12,6 @@ import { Text } from '@/components/AppText';
 
 import { BloodTrendChart, type TrendMilestone } from '@/components/BloodTrendChart';
 import { FlagBadge } from '@/components/FlagBadge';
-import { ProfileSwitcher } from '@/components/ProfileSwitcher';
 import {
   CBC_INDICATORS,
   CORE_CBC_FOUR_CODES,
@@ -26,7 +25,6 @@ import {
 } from '@/constants/cbcIndicators';
 import { useAppPalette } from '@/constants/palette';
 import {
-  DEFAULT_PROFILE_ID,
   MEDICAL_INTERVENTION_LABELS,
   findNearestEventForDate,
   getActiveProfileId,
@@ -36,7 +34,6 @@ import {
   listEvents,
   listHealthLogs,
   listMedications,
-  listProfiles,
   listReports,
   normalizeProfileId,
 } from '@/db/database';
@@ -46,7 +43,6 @@ import type {
   HealthEvent,
   IndicatorAlertRule,
   MedicationPlan,
-  MemberProfile,
   ReportType,
   TrendPoint,
 } from '@/types/domain';
@@ -88,8 +84,6 @@ export default function TrendsScreen() {
   const [recordedCodes, setRecordedCodes] = useState<string[]>(KEY_TREND_CODES);
   const [customIndicators, setCustomIndicators] = useState<CustomIndicatorDef[]>([]);
   const [alertRules, setAlertRules] = useState<IndicatorAlertRule[]>([]);
-  const [profiles, setProfiles] = useState<MemberProfile[]>([]);
-  const [activeProfileId, setActiveProfileIdState] = useState<string>(DEFAULT_PROFILE_ID);
   const [events, setEvents] = useState<HealthEvent[]>([]);
   const [medications, setMedications] = useState<MedicationPlan[]>([]);
   const [healthLogs, setHealthLogs] = useState<DailyHealthLog[]>([]);
@@ -106,14 +100,9 @@ export default function TrendsScreen() {
   }, [routeCode, customIndicators]);
 
   const loadData = useCallback(
-    async (overrideProfileId?: string) => {
-      const [profileList, storedActiveId] = await Promise.all([
-        listProfiles(),
-        getActiveProfileId(),
-      ]);
-      const profId = normalizeProfileId(overrideProfileId ?? storedActiveId);
-      setProfiles(profileList);
-      setActiveProfileIdState(profId);
+    async () => {
+      const storedActiveId = await getActiveProfileId();
+      const profId = normalizeProfileId(storedActiveId);
 
       const [reports, trendPoints, eventList, medList, hLogList, customs, rules] =
         await Promise.all([
@@ -263,16 +252,6 @@ export default function TrendsScreen() {
     <ScrollView
       style={[styles.container, { backgroundColor: palette.background }]}
       contentContainerStyle={styles.content}>
-      {profiles.length > 0 && (
-        <ProfileSwitcher
-          profiles={profiles}
-          activeProfileId={activeProfileId}
-          onProfileChange={(nextId) => {
-            void loadData(nextId);
-          }}
-        />
-      )}
-
       {/* Top View Mode Switch + Care Log Shortcut */}
       <View style={styles.modeHeaderRow}>
         <View style={[styles.segmentWrap, { backgroundColor: palette.cardAlt }]}>

@@ -12,7 +12,6 @@ import {
 import { Text, TextInput } from '@/components/AppText';
 
 import { FlagBadge } from '@/components/FlagBadge';
-import { ProfileSwitcher } from '@/components/ProfileSwitcher';
 import { VisitSummaryModal } from '@/components/VisitSummaryModal';
 import {
   CORE_CBC_FOUR_CODES,
@@ -26,14 +25,12 @@ import {
 } from '@/constants/cbcIndicators';
 import { useAppPalette } from '@/constants/palette';
 import {
-  DEFAULT_PROFILE_ID,
   findNearestEventForDate,
   getActiveProfileId,
   getAlertRules,
   listEvents,
   listHealthLogs,
   listMedications,
-  listProfiles,
   listReports,
   normalizeProfileId,
   setReportPinned,
@@ -43,7 +40,6 @@ import type {
   HealthEvent,
   IndicatorAlertRule,
   MedicationPlan,
-  MemberProfile,
   ReportSourceType,
   ReportType,
   ReportValue,
@@ -95,8 +91,6 @@ export default function ReportsScreen() {
   const [events, setEvents] = useState<HealthEvent[]>([]);
   const [healthLogs, setHealthLogs] = useState<DailyHealthLog[]>([]);
   const [alertRules, setAlertRules] = useState<IndicatorAlertRule[]>([]);
-  const [profiles, setProfiles] = useState<MemberProfile[]>([]);
-  const [activeProfileId, setActiveProfileIdState] = useState<string>(DEFAULT_PROFILE_ID);
 
   const [typeFilter, setTypeFilter] = useState<'all' | ReportType>('all');
   const [stageFilter, setStageFilter] = useState<string>('all');
@@ -107,14 +101,9 @@ export default function ReportsScreen() {
   const [manualCollapsedMonths, setManualCollapsedMonths] = useState<Record<string, boolean>>({});
   const [summaryOpen, setSummaryOpen] = useState(false);
 
-  const loadReports = useCallback(async (overrideProfileId?: string) => {
-    const [profileList, storedActiveId] = await Promise.all([
-      listProfiles(),
-      getActiveProfileId(),
-    ]);
-    const profId = normalizeProfileId(overrideProfileId ?? storedActiveId);
-    setProfiles(profileList);
-    setActiveProfileIdState(profId);
+  const loadReports = useCallback(async () => {
+    const storedActiveId = await getActiveProfileId();
+    const profId = normalizeProfileId(storedActiveId);
 
     const [data, medList, eventList, hLogs, rules] = await Promise.all([
       listReports(profId),
@@ -431,16 +420,6 @@ export default function ReportsScreen() {
 
   const listHeader = (
     <View style={styles.headerStack}>
-      {profiles.length > 0 && (
-        <ProfileSwitcher
-          profiles={profiles}
-          activeProfileId={activeProfileId}
-          onProfileChange={(nextId) => {
-            void loadReports(nextId);
-          }}
-        />
-      )}
-
       {/* Compact Single-Row Quick Import Strip */}
       <View style={[styles.compactImportBar, { backgroundColor: palette.card, borderColor: palette.border }]}>
         <View style={styles.compactImportTop}>
