@@ -4,10 +4,12 @@ import * as DocumentPicker from 'expo-document-picker';
 import { File } from 'expo-file-system';
 import * as LocalAuthentication from 'expo-local-authentication';
 import { useFocusEffect, useRouter } from 'expo-router';
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Alert,
+  Animated,
   KeyboardAvoidingView,
+  Modal,
   Platform,
   Pressable,
   ScrollView,
@@ -106,6 +108,47 @@ export default function SettingsScreen() {
   const [biometricEnabled, setBiometricEnabled] = useState(false);
   const [biometricAvailable, setBiometricAvailable] = useState(true);
   const [message, setMessage] = useState<string | null>(null);
+  const [clearConfirmStep, setClearConfirmStep] = useState<0 | 1 | 2>(0);
+  const [clearingAll, setClearingAll] = useState(false);
+  const [toast, setToast] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [toastOpacity] = useState(() => new Animated.Value(0));
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const showToast = useCallback(
+    (type: 'success' | 'error', text: string) => {
+      if (toastTimerRef.current) {
+        clearTimeout(toastTimerRef.current);
+      }
+      toastOpacity.stopAnimation();
+      setToast({ type, text });
+      toastOpacity.setValue(0);
+      Animated.timing(toastOpacity, {
+        toValue: 1,
+        duration: 180,
+        useNativeDriver: true,
+      }).start();
+      toastTimerRef.current = setTimeout(() => {
+        Animated.timing(toastOpacity, {
+          toValue: 0,
+          duration: 220,
+          useNativeDriver: true,
+        }).start(({ finished }) => {
+          if (finished) {
+            setToast(null);
+          }
+        });
+      }, 2600);
+    },
+    [toastOpacity]
+  );
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) {
+        clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
 
   const loadSettingsData = useCallback(() => {
     Promise.all([
@@ -199,33 +242,39 @@ export default function SettingsScreen() {
   };
 
   const handleSaveAlertRules = async () => {
-    const parsed: IndicatorAlertRule[] = [];
-    for (const draft of ruleDrafts) {
-      const def = getIndicatorDef(draft.code);
-      const label = def ? def.nameCn : draft.code;
-      const minTrim = draft.minStr.trim();
-      const maxTrim = draft.maxStr.trim();
-      const minVal = minTrim ? Number.parseFloat(minTrim) : null;
-      const maxVal = maxTrim ? Number.parseFloat(maxTrim) : null;
-      if ((minTrim && Number.isNaN(minVal)) || (maxTrim && Number.isNaN(maxVal))) {
-        Alert.alert('阈值格式错误', `指标「${label}」的警戒数值格式无效，请输入数字。`);
-        return;
+    try {
+      const parsed: IndicatorAlertRule[] = [];
+      for (const draft of ruleDrafts) {
+        const def = getIndicatorDef(draft.code, customIndicators);
+        const label = def ? def.nameCn : draft.code;
+        const minTrim = draft.minStr.trim();
+        const maxTrim = draft.maxStr.trim();
+        const minVal = minTrim ? Number.parseFloat(minTrim) : null;
+        const maxVal = maxTrim ? Number.parseFloat(maxTrim) : null;
+        if ((minTrim && Number.isNaN(minVal)) || (maxTrim && Number.isNaN(maxVal))) {
+          showToast('error', `保存失败：指标「${label}」的警戒数值格式无效，请输入数字`);
+          return;
+        }
+        if (minVal !== null && maxVal !== null && minVal > maxVal) {
+          showToast('error', `保存失败：指标「${label}」的警戒下限不能高于上限`);
+          return;
+        }
+        parsed.push({
+          code: draft.code,
+          minCritical: minVal,
+          maxCritical: maxVal,
+          enabled: draft.enabled,
+        });
       }
-      if (minVal !== null && maxVal !== null && minVal > maxVal) {
-        Alert.alert('阈值范围冲突', `指标「${label}」的警戒下限不能高于上限。`);
-        return;
-      }
-      parsed.push({
-        code: draft.code,
-        minCritical: minVal,
-        maxCritical: maxVal,
-        enabled: draft.enabled,
-      });
+      await saveAlertRules(parsed);
+      setRuleDrafts(toAlertRuleDrafts(parsed));
+      const enabledCount = parsed.filter((r) => r.enabled).length;
+      setMessage(`个人指标警戒线已保存（已启用 ${enabledCount} 项规则）。`);
+      showToast('success', `保存成功：已更新警戒阈值（启用 ${enabledCount} 项规则）`);
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : '写入本地存储失败';
+      showToast('error', `保存失败：${reason}`);
     }
-    await saveAlertRules(parsed);
-    setRuleDrafts(toAlertRuleDrafts(parsed));
-    const enabledCount = parsed.filter((r) => r.enabled).length;
-    setMessage(`个人指标警戒线已保存（已启用 ${enabledCount} 项规则）。`);
   };
 
   const handleAddRuleCode = (code: string) => {
@@ -304,21 +353,28 @@ export default function SettingsScreen() {
   };
 
   const handleClearAll = () => {
-    const doClear = async () => {
+    setClearConfirmStep(1);
+  };
+
+  const handleConfirmClearAll = async () => {
+    if (clearingAll) return;
+    setClearingAll(true);
+    try {
       await clearAllData();
-      setMessage('已清空全部本地报告和用药记录。');
-    };
-    if (Platform.OS === 'web') {
-      doClear();
-      return;
+      setClearConfirmStep(0);
+      loadSettingsData();
+      setMessage('已清空全部本地检验报告、用药计划、日常记录与非默认家庭成员。');
+      showToast('success', '已清空全部本地数据');
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : '清空数据失败';
+      showToast('error', `清空失败：${reason}`);
+    } finally {
+      setClearingAll(false);
     }
-    Alert.alert('清空本地数据', '确定清空所有检查报告和用药记录吗？建议先导出备份。', [
-      { text: '取消', style: 'cancel' },
-      { text: '确认清空', style: 'destructive', onPress: doClear },
-    ]);
   };
 
   return (
+    <View style={{ flex: 1 }}>
     <KeyboardAvoidingView
       style={{ flex: 1 }}
       behavior={Platform.OS === 'android' ? 'height' : undefined}>
@@ -827,6 +883,124 @@ export default function SettingsScreen() {
       <MedicalDisclaimer />
     </ScrollView>
     </KeyboardAvoidingView>
+
+    <Modal
+      visible={clearConfirmStep > 0}
+      transparent
+      animationType="fade"
+      onRequestClose={() => {
+        if (!clearingAll) setClearConfirmStep(0);
+      }}>
+      <View style={styles.confirmBackdrop}>
+        <View style={[styles.confirmCard, { backgroundColor: palette.card, borderColor: palette.border }]}>
+          <View style={styles.confirmHeader}>
+            <View
+              style={[
+                styles.confirmIconWrap,
+                { backgroundColor: clearConfirmStep === 2 ? '#FEE2E2' : palette.highSoft },
+              ]}>
+              <Ionicons
+                name={clearConfirmStep === 2 ? 'warning' : 'trash-outline'}
+                size={22}
+                color="#DC2626"
+              />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.confirmStepTag, { color: '#DC2626' }]}>
+                第 {clearConfirmStep} / 2 步确认
+              </Text>
+              <Text style={[styles.confirmTitle, { color: palette.text }]}>
+                {clearConfirmStep === 1 ? '确定要清空全部本地数据吗？' : '最终确认：删除后不可恢复'}
+              </Text>
+            </View>
+          </View>
+
+          {clearConfirmStep === 1 ? (
+            <>
+              <Text style={[styles.confirmBody, { color: palette.textSecondary }]}>
+                将永久删除本地全部检验报告与附件图片、用药计划与打卡记录、日常健康记录、里程碑事件及新增家庭成员档案，建议先导出 JSON 备份。
+              </Text>
+              <Pressable
+                onPress={() => {
+                  setClearConfirmStep(0);
+                  void handleExportBackup();
+                }}
+                style={[
+                  styles.confirmBackupBtn,
+                  { backgroundColor: palette.primarySurface, borderColor: palette.primary },
+                ]}>
+                <Ionicons name="share-outline" size={16} color={palette.primaryDark} />
+                <Text style={{ fontSize: 13, fontWeight: '700', color: palette.primaryDark }}>
+                  先导出 JSON 备份
+                </Text>
+              </Pressable>
+              <View style={styles.confirmBtnRow}>
+                <Pressable
+                  onPress={() => setClearConfirmStep(0)}
+                  style={[styles.confirmBtn, { backgroundColor: palette.cardAlt, borderColor: palette.border }]}>
+                  <Text style={{ fontSize: 14, fontWeight: '700', color: palette.text }}>取消</Text>
+                </Pressable>
+                <Pressable
+                  onPress={() => setClearConfirmStep(2)}
+                  style={[styles.confirmBtn, { backgroundColor: '#EA580C', borderColor: '#EA580C' }]}>
+                  <Text style={{ fontSize: 14, fontWeight: '800', color: '#FFFFFF' }}>继续下一步</Text>
+                </Pressable>
+              </View>
+            </>
+          ) : (
+            <>
+              <View style={styles.confirmDangerBox}>
+                <Text style={styles.confirmDangerText}>
+                  此操作不可撤销！确认后将立即彻底清除全部本地健康记录与附件文件，且无法从本设备找回。
+                </Text>
+              </View>
+              <View style={styles.confirmBtnRow}>
+                <Pressable
+                  disabled={clearingAll}
+                  onPress={() => setClearConfirmStep(1)}
+                  style={[styles.confirmBtn, { backgroundColor: palette.cardAlt, borderColor: palette.border }]}>
+                  <Text style={{ fontSize: 14, fontWeight: '700', color: palette.text }}>返回上一步</Text>
+                </Pressable>
+                <Pressable
+                  disabled={clearingAll}
+                  onPress={() => void handleConfirmClearAll()}
+                  style={[
+                    styles.confirmBtn,
+                    {
+                      backgroundColor: clearingAll ? '#FCA5A5' : '#DC2626',
+                      borderColor: clearingAll ? '#FCA5A5' : '#DC2626',
+                    },
+                  ]}>
+                  <Text style={{ fontSize: 14, fontWeight: '800', color: '#FFFFFF' }}>
+                    {clearingAll ? '正在清空...' : '确认永久清空'}
+                  </Text>
+                </Pressable>
+              </View>
+            </>
+          )}
+        </View>
+      </View>
+    </Modal>
+
+    {toast ? (
+      <Animated.View
+        pointerEvents="none"
+        style={[
+          styles.toastWrap,
+          {
+            opacity: toastOpacity,
+            backgroundColor: toast.type === 'success' ? '#0F766E' : '#DC2626',
+          },
+        ]}>
+        <Ionicons
+          name={toast.type === 'success' ? 'checkmark-circle' : 'alert-circle'}
+          size={18}
+          color="#FFFFFF"
+        />
+        <Text style={styles.toastText}>{toast.text}</Text>
+      </Animated.View>
+    ) : null}
+    </View>
   );
 }
 
@@ -919,4 +1093,100 @@ const styles = StyleSheet.create({
     borderWidth: 1,
   },
   menuBtnText: { flex: 1, fontSize: 14, fontWeight: '600' },
+  toastWrap: {
+    position: 'absolute',
+    top: 12,
+    left: 16,
+    right: 16,
+    zIndex: 50,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+    borderRadius: 12,
+    shadowColor: '#000000',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.18,
+    shadowRadius: 8,
+    elevation: 6,
+  },
+  toastText: {
+    flex: 1,
+    color: '#FFFFFF',
+    fontSize: 13,
+    fontWeight: '700',
+    lineHeight: 18,
+  },
+  confirmBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(15, 23, 42, 0.52)',
+    justifyContent: 'center',
+    padding: 20,
+  },
+  confirmCard: {
+    borderRadius: 18,
+    borderWidth: 1,
+    padding: 18,
+    gap: 12,
+  },
+  confirmHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  confirmIconWrap: {
+    width: 42,
+    height: 42,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  confirmStepTag: {
+    fontSize: 11,
+    fontWeight: '800',
+    marginBottom: 2,
+  },
+  confirmTitle: {
+    fontSize: 16,
+    fontWeight: '800',
+  },
+  confirmBody: {
+    fontSize: 13,
+    lineHeight: 20,
+  },
+  confirmBackupBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 10,
+    borderRadius: 10,
+    borderWidth: 1,
+  },
+  confirmDangerBox: {
+    backgroundColor: '#FEF2F2',
+    borderColor: '#FECACA',
+    borderWidth: 1,
+    borderRadius: 10,
+    padding: 12,
+  },
+  confirmDangerText: {
+    color: '#991B1B',
+    fontSize: 13,
+    fontWeight: '700',
+    lineHeight: 20,
+  },
+  confirmBtnRow: {
+    flexDirection: 'row',
+    gap: 10,
+    marginTop: 2,
+  },
+  confirmBtn: {
+    flex: 1,
+    paddingVertical: 12,
+    borderRadius: 10,
+    borderWidth: 1,
+    alignItems: 'center',
+  },
 });
