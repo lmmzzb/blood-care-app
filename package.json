@@ -55,6 +55,7 @@
     "start": "expo start",
     "postinstall": "node ./scripts/patch-ocr-gradle.js",
     "apk": "powershell -ExecutionPolicy Bypass -File ./scripts/build-android-apk.ps1",
+    "apk:fast": "powershell -ExecutionPolicy Bypass -File ./scripts/build-android-apk.ps1 -Fast",
     "reset-project": "node ./scripts/reset-project.js",
     "android": "expo run:android",
     "ios": "expo run:ios",

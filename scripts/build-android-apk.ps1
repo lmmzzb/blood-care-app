@@ -1,3 +1,8 @@
+param(
+  [switch]$Fast,
+  [switch]$Arm64Only
+)
+
 $ErrorActionPreference = 'Stop'
 
 $ProjectRoot = Split-Path -Parent $PSScriptRoot
@@ -16,25 +21,51 @@ if (-not (Test-Path $env:ANDROID_HOME)) {
   throw "Missing Android SDK at $($env:ANDROID_HOME)"
 }
 
-if (-not (Test-Path (Join-Path $ProjectRoot 'android'))) {
-  Write-Host '[build-android-apk] android/ not found, running expo prebuild...'
-  Push-Location $ProjectRoot
-  try {
-    & npx.cmd expo prebuild --platform android --no-install
-    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-  } finally {
-    Pop-Location
+$AndroidDir = Join-Path $ProjectRoot 'android'
+$HasAndroidDir = Test-Path $AndroidDir
+
+if ($Fast) {
+  if (-not $HasAndroidDir) {
+    throw 'android/ directory not found. Cannot run fast incremental build; run "npm run apk" first.'
+  }
+  if (-not (Test-Path (Join-Path $AndroidDir 'local.properties'))) {
+    & node (Join-Path $PSScriptRoot 'sync-android-config.js')
+    if ($LASTEXITCODE -ne 0) {
+      exit $LASTEXITCODE
+    }
+  }
+} else {
+  if (-not $HasAndroidDir) {
+    Write-Host '[build-android-apk] android/ not found, running expo prebuild...'
+    Push-Location $ProjectRoot
+    try {
+      & npx.cmd expo prebuild --platform android --no-install
+      if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    } finally {
+      Pop-Location
+    }
+  }
+
+  & node (Join-Path $PSScriptRoot 'sync-android-config.js')
+  if ($LASTEXITCODE -ne 0) {
+    exit $LASTEXITCODE
   }
 }
 
-& node (Join-Path $PSScriptRoot 'sync-android-config.js')
-if ($LASTEXITCODE -ne 0) {
-  exit $LASTEXITCODE
+$GradleArgs = @('assembleRelease', '--console=plain')
+if ($Fast) {
+  # Reuse Gradle daemon & build cache, and skip release lint for faster local JS/TS iteration
+  $GradleArgs += @('--daemon', '--build-cache', '-x', 'lintVitalAnalyzeRelease', '-x', 'lintVitalReportRelease', '-x', 'lintVitalRelease')
+} else {
+  $GradleArgs += '--no-daemon'
+}
+if ($Arm64Only) {
+  $GradleArgs += '-PreactNativeArchitectures=arm64-v8a'
 }
 
-Push-Location (Join-Path $ProjectRoot 'android')
+Push-Location $AndroidDir
 try {
-  .\gradlew.bat assembleRelease --no-daemon --console=plain
+  & .\gradlew.bat @GradleArgs
   if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE
   }
