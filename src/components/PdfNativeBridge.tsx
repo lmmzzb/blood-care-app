@@ -129,15 +129,17 @@ ${bundleJs}
     if (totalW > 180 && spans.length >= 16) {
       var splitX = minX + totalW * 0.48;
       var twoColCount = 0;
+      var twoColRe = /(?:g\\/L|U\\/L|mmol\\/L|[μu]\\s*mol\\/L|mg\\/L|ml\\/min|10\\^\\d+\\/L|10E\\d+\\/L|fL|pg|%|\\d+\\.\\d+\\s*[-~～]\\s*\\d+\\.\\d+)\\s+(?:★?[\\u4e00-\\u9fa5A-Za-z0-9#%\\-]{2,24}|钾|钠|氯|镁)\\s+(?:[↑↓HL*]\\s*)?(?:[<＜≤]?\\d+(?:\\.\\d+)?|-{2,}|未检出|阴性)/i;
       for (var li = 0; li < rawLines.length; li++) {
-        if (/(?:g\\/L|U\\/L|mmol\\/L|[μu]\\s*mol\\/L|mg\\/L|ml\\/min|10\\^\\d+\\/L|10E\\d+\\/L|%|\\d+\\.\\d+\\s*[-~]\\s*\\d+\\.\\d+)\\s+(?:[\\u4e00-\\u9fa5]{2,}|(?:钾|钠|氯|镁)\\s+\\d)/i.test(rawLines[li]) ||
+        if (twoColRe.test(rawLines[li]) ||
             /(?:实验项目|项目名称|序号).*?(?:实验项目|项目名称|序号)/.test(rawLines[li])) {
           twoColCount++;
         }
       }
-      if (twoColCount >= 3) {
-        var leftSpans = spans.filter(function(s) { return s.cx < splitX; });
-        var rightSpans = spans.filter(function(s) { return s.cx >= splitX; });
+      var leftSpans = spans.filter(function(s) { return s.cx < splitX; });
+      var rightSpans = spans.filter(function(s) { return s.cx >= splitX; });
+      var leftMeasCount = leftSpans.filter(function(s) { return /\\d+\\.\\d+/.test(s.text); }).length;
+      if (twoColCount >= 3 && leftMeasCount >= 3 && rightSpans.length >= 6) {
         return clusterSpansToLines(leftSpans, rowTol).concat(clusterSpansToLines(rightSpans, rowTol));
       }
     }

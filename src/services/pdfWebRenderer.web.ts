@@ -82,20 +82,21 @@ function groupPdfJsItemsIntoLines(items: PdfJsTextItem[]): string[] {
   const totalW = maxX - minX;
   if (totalW > 180 && spans.length >= 16) {
     const splitX = minX + totalW * 0.48;
+    const twoColRowRe =
+      /(?:g\/L|U\/L|mmol\/L|[μu]\s*mol\/L|mg\/L|ml\/min|10\^\d+\/L|10E\d+\/L|fL|pg|%|\d+\.\d+\s*[-~～]\s*\d+\.\d+)\s+(?:★?[\u4e00-\u9fa5A-Za-z0-9#%\-]{2,24}|钾|钠|氯|镁)\s+(?:[↑↓HL*]\s*)?(?:[<＜≤]?\d+(?:\.\d+)?|-{2,}|未检出|阴性)/i;
     let twoColCount = 0;
     for (const line of rawLines) {
       if (
-        /(?:g\/L|U\/L|mmol\/L|[μu]\s*mol\/L|mg\/L|ml\/min|10\^\d+\/L|10E\d+\/L|%|\d+\.\d+\s*[-~]\s*\d+\.\d+)\s+(?:[\u4e00-\u9fa5]{2,}|(?:钾|钠|氯|镁)\s+\d)/i.test(
-          line
-        ) ||
+        twoColRowRe.test(line) ||
         /(?:实验项目|项目名称|序号).*?(?:实验项目|项目名称|序号)/.test(line)
       ) {
         twoColCount++;
       }
     }
-    if (twoColCount >= 3) {
-      const leftSpans = spans.filter((s) => s.cx < splitX);
-      const rightSpans = spans.filter((s) => s.cx >= splitX);
+    const leftSpans = spans.filter((s) => s.cx < splitX);
+    const rightSpans = spans.filter((s) => s.cx >= splitX);
+    const leftHasMeasurements = leftSpans.filter((s) => /\d+\.\d+/.test(s.text)).length >= 3;
+    if (twoColCount >= 3 && leftHasMeasurements && rightSpans.length >= 6) {
       return [
         ...clusterPdfJsSpansToLines(leftSpans, rowTol),
         ...clusterPdfJsSpansToLines(rightSpans, rowTol),

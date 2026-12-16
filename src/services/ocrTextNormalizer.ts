@@ -199,26 +199,30 @@ export function groupOcrDetectionsIntoLines(detections: readonly OcrDetectionLik
     if (s.xmax > maxX) maxX = s.xmax;
   }
 
-  // Check if the block/page is a 2-column side-by-side lab report
+  // Check if the block/page is genuinely a 2-column side-by-side lab report:
+  // Column 2 must contain an indicator name followed by a numeric/qualitative result
+  // (avoiding false splits on single-column tables whose rightmost column is 检测方法 like 电阻抗法/比色法).
   const totalW = maxX - minX;
   if (totalW > 120 && spans.length >= 12) {
     const splitX = minX + totalW * 0.48;
     const rawRows = clusterSpansToLines(spans);
+    const twoColRowRe =
+      /(?:g\/L|U\/L|mmol\/L|[μu]\s*mol\/L|mg\/L|ml\/min|10\^\d+\/L|10E\d+\/L|fL|pg|%|\d+\.\d+\s*[-~～]\s*\d+\.\d+)\s+(?:★?[\u4e00-\u9fa5A-Za-z0-9#%\-]{2,24}|钾|钠|氯|镁)\s+(?:[↑↓HL*]\s*)?(?:[<＜≤]?\d+(?:\.\d+)?|-{2,}|未检出|阴性)/i;
     let twoColLikeCount = 0;
     for (const rowText of rawRows) {
       if (
-        /(?:g\/L|U\/L|mmol\/L|[μu]\s*mol\/L|mg\/L|ml\/min|10\^\d+\/L|10E\d+\/L|%|\d+\.\d+\s*[-~]\s*\d+\.\d+)\s+(?:[\u4e00-\u9fa5]{2,}|(?:钾|钠|氯|镁)\s+\d)/i.test(
-          rowText
-        ) ||
+        twoColRowRe.test(rowText) ||
         /(?:实验项目|项目名称|序号).*?(?:实验项目|项目名称|序号)/.test(rowText)
       ) {
         twoColLikeCount++;
       }
     }
 
-    if (twoColLikeCount >= 3) {
-      const leftSpans = spans.filter((s) => s.centerX < splitX);
-      const rightSpans = spans.filter((s) => s.centerX >= splitX);
+    const leftSpans = spans.filter((s) => s.centerX < splitX);
+    const rightSpans = spans.filter((s) => s.centerX >= splitX);
+    const leftHasMeasurements = leftSpans.filter((s) => /\d+\.\d+/.test(s.text)).length >= 3;
+
+    if (twoColLikeCount >= 3 && leftHasMeasurements && rightSpans.length >= 6) {
       return [...clusterSpansToLines(leftSpans), ...clusterSpansToLines(rightSpans)];
     }
   }

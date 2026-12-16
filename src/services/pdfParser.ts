@@ -60,7 +60,7 @@ export const SAMPLE_HOSPITAL_REPORT_TEXT = `北京协和医院 临床检验报�
 C反应蛋白(CRP)        12.4      ↑      mg/L        0.00-10.00`;
 
 const NON_INDICATOR_LINE_RE =
-  /^(?:【[^】]+】\s*$|备注|注[：:]|说明|提示[：:]|地址|医院地址|联系电话|电话|开单医生|送检医生|检验者|审核者|核对者|采集时间|接收时间|检验时间|报告时间|标本号|标本状态|样本编号|样本类型|病历号|病案号(?:码)?|就诊卡号|条码号(?:码)?|住院号(?:码)?|床号|登记号|姓名|性别|年龄|科别|科室|送检病区|临床诊断|申请医师|就诊类型|检验目的|检验项目|检查项目|实验项目|序号\s*项目|项目名称|NO\.?\s*\d{6,}[A-Za-z0-9]*|本报告仅|※)/i;
+  /^(?:【[^】]+】\s*$|血常规\s*(?:【|\+)|肝功[一二三四五六七八九十两]*项\s*$|胆红素[一二三四五六七八九十两]*项\s*$|备注|注[：:]|说明|提示[：:]|地址|医院地址|联系电话|电话|开单医生|送检医生|检验者|审核者|核对者|采集时间|接收时间|检验时间|报告时间|标本号|标本状态|样本编号|样本类型|病历号|病案号(?:码)?|就诊卡号|条码号(?:码)?|住院号(?:码)?|床号|登记号|姓名|性别|年龄|科别|科室|送检病区|临床诊断|申请医师|就诊类型|检验目的|检验项目|检查项目|实验项目|序号\s*项目|项目名称|NO\.?\s*\d{6,}[A-Za-z0-9]*|本报告仅|※)/i;
 
 function collapseCjkSpaces(input: string): string {
   // Collapse single OCR/PDF CJK intra-word spaces (e.g. "白 细 胞"), preserving multi-space column gaps and qualitative result tokens
@@ -109,8 +109,9 @@ function extractReportDate(text: string): string {
 }
 
 function extractHospitalName(text: string): string {
-  const lines = text.split(/\r?\n/).slice(0, 20);
-  for (const line of lines) {
+  const allLines = text.split(/\r?\n/);
+  const ordered = [...allLines.slice(0, 20), ...allLines.slice(20)];
+  for (const line of ordered) {
     const trimmed = normalizeReportLine(line);
     const hospMatch = trimmed.match(
       /[\u4e00-\u9fa5A-Za-z0-9()（）]{2,36}(?:医院|检验中心|医学检验|卫生服务中心|诊所)(?:[（(][\u4e00-\u9fa5A-Za-z0-9]{1,10}[）)]|[\u4e00-\u9fa5]{1,6}院区)?/
@@ -690,32 +691,37 @@ export async function parsePdfDocument(
   let aiFallbackWarning = initialTextAttempt.warning;
   let partialMeta = initialTextAttempt.meta ?? null;
 
-  // Case 1.5 (Web & Native WebView): Fallback to PDF.js for encrypted/CMap/vector-outlined/multi-page PDFs
+  // Case 1.5 (Web & Native WebView): Fallback to PDF.js for encrypted/CMap/vector-outlined/multi-page PDFs.
+  // Skip redundant WebView PDF.js rendering when pure-JS already extracted the full 1-page scan image.
+  const canSkipWebRender =
+    inspected.pageCount === 1 && !inspected.isEncrypted && Boolean(embeddedImage);
   let usedWebRender = false;
   let renderedPageCount = 1;
-  onProgress?.({
-    stage: 'decode',
-    percent: 24,
-    message: '正在渲染 PDF 页面并检查文字排版...',
-  });
-  const webInspection = await inspectPdfOnWeb(bytes).catch(() => null);
-  if (webInspection) {
-    if (webInspection.extractedText.length >= 20) {
-      extractedText = webInspection.extractedText;
-      const webTextAttempt = await tryExtractFromText(extractedText);
-      if (webTextAttempt.result) return webTextAttempt.result;
-      aiFallbackWarning = webTextAttempt.warning ?? aiFallbackWarning;
-      partialMeta = webTextAttempt.meta ?? partialMeta;
-    }
-    const webPageCount = webInspection.renderedPageCount ?? 1;
-    if (webInspection.renderedImageBase64 && (!embeddedImage || webPageCount > 1)) {
-      embeddedImage = {
-        base64: webInspection.renderedImageBase64,
-        mimeType: webInspection.renderedMimeType,
-        pixelArea: 1,
-      };
-      usedWebRender = true;
-      renderedPageCount = webPageCount;
+  if (!canSkipWebRender) {
+    onProgress?.({
+      stage: 'decode',
+      percent: 24,
+      message: '正在渲染 PDF 页面并检查文字排版...',
+    });
+    const webInspection = await inspectPdfOnWeb(bytes).catch(() => null);
+    if (webInspection) {
+      if (webInspection.extractedText.length >= 20) {
+        extractedText = webInspection.extractedText;
+        const webTextAttempt = await tryExtractFromText(extractedText);
+        if (webTextAttempt.result) return webTextAttempt.result;
+        aiFallbackWarning = webTextAttempt.warning ?? aiFallbackWarning;
+        partialMeta = webTextAttempt.meta ?? partialMeta;
+      }
+      const webPageCount = webInspection.renderedPageCount ?? 1;
+      if (webInspection.renderedImageBase64 && (!embeddedImage || webPageCount > 1)) {
+        embeddedImage = {
+          base64: webInspection.renderedImageBase64,
+          mimeType: webInspection.renderedMimeType,
+          pixelArea: 1,
+        };
+        usedWebRender = true;
+        renderedPageCount = webPageCount;
+      }
     }
   }
 

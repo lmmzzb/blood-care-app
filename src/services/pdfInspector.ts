@@ -11,6 +11,8 @@ export interface PdfInspectionResult {
   embeddedJpegBase64: string | null;
   embeddedImage: EmbeddedImageAsset | null;
   diagnostics: string;
+  pageCount: number;
+  isEncrypted: boolean;
 }
 
 interface PdfObject {
@@ -1501,5 +1503,7 @@ export function inspectPdfBytes(bytes: Uint8Array): PdfInspectionResult {
     embeddedJpegBase64: embeddedImage?.mimeType === 'image/jpeg' ? embeddedImage.base64 : null,
     embeddedImage,
     diagnostics,
+    pageCount,
+    isEncrypted: hasEncrypt,
   };
 }

@@ -31,6 +31,10 @@ export type OcrProgressUpdate = string | OcrProgressDetail;
 export type LocalOcrProgressCallback = (update: OcrProgressUpdate) => void;
 
 type OcrRunner = import('@react-native-ocr/core').Ocr;
+type WorkletRuntime = import('react-native-worklets').WorkletRuntime;
+
+const OCR_IMAGE_MAX_DIM = 1280;
+const OCR_PASS_TIMEOUT_MS = 45_000;
 
 const HF_ORIGIN_RE = /^https:\/\/huggingface\.co\//i;
 const HF_MIRROR_ORIGIN = 'https://hf-mirror.com/';
@@ -53,6 +57,39 @@ function rewriteHuggingFaceMirror<T>(value: T): T {
 }
 
 let cachedRunnerPromise: Promise<OcrRunner> | null = null;
+let cachedRuntime: WorkletRuntime | undefined;
+let runtimeSeq = 0;
+
+function resetOcrRunnerState() {
+  const prevPromise = cachedRunnerPromise;
+  cachedRunnerPromise = null;
+  cachedRuntime = undefined;
+  if (prevPromise) {
+    void prevPromise
+      .then((r) => {
+        try {
+          r.dispose?.();
+        } catch {
+          // ignore disposal errors on wedged runner
+        }
+      })
+      .catch(() => {});
+  }
+}
+
+function getOrCreateOcrWorkletRuntime(): WorkletRuntime | undefined {
+  if (cachedRuntime) return cachedRuntime;
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const rw = require('react-native-worklets') as typeof import('react-native-worklets');
+    if (typeof rw?.createWorkletRuntime === 'function') {
+      cachedRuntime = rw.createWorkletRuntime({ name: `BloodCareOcr_${++runtimeSeq}` });
+    }
+  } catch {
+    cachedRuntime = undefined;
+  }
+  return cachedRuntime;
+}
 
 async function getOrCreateOcrRunner(
   onProgress?: LocalOcrProgressCallback
@@ -140,18 +177,97 @@ async function getOrCreateOcrRunner(
       );
     }
 
+    const baseExtractor =
+      typeof ocrLib.makeDbnetExtractBoxes === 'function'
+        ? ocrLib.makeDbnetExtractBoxes({
+            binThreshold: 0.28,
+            boxThreshold: 0.48,
+            unclipRatio: 1.55,
+            minBoxSide: 5,
+            maxCandidates: 320,
+          })
+        : resolvedConfig.modelOpts?.extractBoxes;
+
+    const rawExtract = baseExtractor?.extract;
+    const filteredExtractBoxes =
+      baseExtractor && typeof rawExtract === 'function'
+        ? {
+            ...baseExtractor,
+            extract: (
+              outputs: Parameters<typeof rawExtract>[0],
+              inputSize: Parameters<typeof rawExtract>[1],
+              charLevel?: Parameters<typeof rawExtract>[2]
+            ) => {
+              'worklet';
+              const quads = rawExtract(outputs, inputSize, Boolean(charLevel));
+              const kept: typeof quads = [];
+              for (let i = 0; i < quads.length; i++) {
+                const q = quads[i];
+                if (!q || q.length < 4) continue;
+                let minX = q[0].x;
+                let maxX = q[0].x;
+                let minY = q[0].y;
+                let maxY = q[0].y;
+                for (let k = 1; k < q.length; k++) {
+                  if (q[k].x < minX) minX = q[k].x;
+                  if (q[k].x > maxX) maxX = q[k].x;
+                  if (q[k].y < minY) minY = q[k].y;
+                  if (q[k].y > maxY) maxY = q[k].y;
+                }
+                const w = maxX - minX;
+                const h = maxY - minY;
+                // Drop tiny QR/noise specks and full-width horizontal table rules that bloat SVTR passes
+                if (w < 5 || h < 5 || w * h < 30) continue;
+                if ((h <= 6 && w > h * 40) || (h <= 10 && w > h * 55)) continue;
+                kept.push(q);
+                if (kept.length >= 240) break;
+              }
+              return kept;
+            },
+          }
+        : baseExtractor;
+
+    const tunedConfig = filteredExtractBoxes
+      ? {
+          ...resolvedConfig,
+          modelOpts: {
+            ...resolvedConfig.modelOpts,
+            extractBoxes: filteredExtractBoxes,
+          },
+        }
+      : resolvedConfig;
+
     onProgress?.({
       stage: 'prepare',
       percent: 74,
       message: '正在加载端侧 PP-OCRv6 推理引擎...',
     });
-    return ocrLib.createOcr(resolvedConfig);
+    const dedicatedRuntime = getOrCreateOcrWorkletRuntime();
+    return ocrLib.createOcr(tunedConfig, dedicatedRuntime);
   })().catch((err) => {
-    cachedRunnerPromise = null;
+    resetOcrRunnerState();
     throw err;
   });
 
   return cachedRunnerPromise;
+}
+
+function runWithTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(message));
+    }, timeoutMs);
+    promise.then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
 }
 
 export async function recognizeImageWithLocalOcr(
@@ -172,7 +288,7 @@ export async function recognizeImageWithLocalOcr(
   const decoded = await decodeImageToRgbaOnNative(
     input.base64,
     input.mimeType ?? 'image/jpeg',
-    1600
+    OCR_IMAGE_MAX_DIM
   );
   if (!decoded) {
     throw new Error('无法解码图片像素数据，请换一张清晰的报告图片重试。');
@@ -181,15 +297,26 @@ export async function recognizeImageWithLocalOcr(
   onProgress?.({
     stage: 'recognize',
     percent: 86,
-    message: '正在离线识别化验单文字与坐标（约需 5~15 秒，请耐心等待）...',
+    message: '正在离线识别化验单文字与坐标（约需 5~20 秒，请耐心等待）...',
   });
-  const result = await runner.runOcr({
-    data: decoded.rgba,
-    width: decoded.width,
-    height: decoded.height,
-    format: 'rgba',
-    layout: 'hwc',
-  });
+
+  let result: Awaited<ReturnType<OcrRunner['runOcr']>>;
+  try {
+    result = await runWithTimeout(
+      runner.runOcr({
+        data: decoded.rgba,
+        width: decoded.width,
+        height: decoded.height,
+        format: 'rgba',
+        layout: 'hwc',
+      }),
+      OCR_PASS_TIMEOUT_MS,
+      '本地 OCR 识别超时（图片线条过密或分辨率过高），已自动重置识别引擎。请重试，或裁剪保留表格主体后识别，也可以在「设置」中开启外部 AI 接口。'
+    );
+  } catch (err) {
+    resetOcrRunnerState();
+    throw err;
+  }
 
   onProgress?.({
     stage: 'parse',
