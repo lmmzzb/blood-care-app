@@ -1,4 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
+import * as Linking from 'expo-linking';
 import { DarkTheme, DefaultTheme, Stack, ThemeProvider } from 'expo-router';
 import * as LocalAuthentication from 'expo-local-authentication';
 import * as SplashScreen from 'expo-splash-screen';
@@ -9,10 +10,37 @@ import { AppState, Platform, Pressable, StyleSheet, View, useColorScheme } from 
 import { AppLaunchSplash } from '@/components/AppLaunchSplash';
 import { Text } from '@/components/AppText';
 import { AppPalette } from '@/constants/palette';
-import { getBiometricLockEnabled, initDatabase } from '@/db/database';
+import {
+  getBiometricLockEnabled,
+  initDatabase,
+  listProfiles,
+  setActiveProfileId,
+} from '@/db/database';
+import { scheduleIosWidgetsSync } from '@/services/iosWidgetsSync';
 import { configureNotifications } from '@/services/notifications';
 
 SplashScreen.preventAutoHideAsync().catch(() => undefined);
+
+async function alignProfileFromDeepLink(url: string | null | undefined): Promise<void> {
+  if (!url) return;
+  try {
+    const parsed = Linking.parse(url);
+    const rawProfileId = parsed.queryParams?.profileId;
+    const requestedId =
+      typeof rawProfileId === 'string'
+        ? rawProfileId.trim()
+        : Array.isArray(rawProfileId) && typeof rawProfileId[0] === 'string'
+          ? rawProfileId[0].trim()
+          : '';
+    if (!requestedId) return;
+    const profiles = await listProfiles();
+    if (profiles.some((p) => p.id === requestedId)) {
+      await setActiveProfileId(requestedId);
+    }
+  } catch {
+    // ignore malformed URLs
+  }
+}
 
 export default function RootLayout() {
   const colorScheme = useColorScheme();
@@ -52,6 +80,8 @@ export default function RootLayout() {
     configureNotifications();
     initDatabase()
       .then(async () => {
+        const initialUrl = await Linking.getInitialURL();
+        await alignProfileFromDeepLink(initialUrl);
         if (Platform.OS !== 'web') {
           const enabled = await getBiometricLockEnabled();
           lockEnabledRef.current = enabled;
@@ -70,6 +100,14 @@ export default function RootLayout() {
 
   useEffect(() => {
     if (Platform.OS === 'web') return;
+    const urlSub = Linking.addEventListener('url', ({ url }) => {
+      void alignProfileFromDeepLink(url);
+    });
+    return () => urlSub.remove();
+  }, []);
+
+  useEffect(() => {
+    if (Platform.OS === 'web') return;
     const sub = AppState.addEventListener('change', (nextState) => {
       const prevState = lastAppStateRef.current;
       lastAppStateRef.current = nextState;
@@ -82,6 +120,7 @@ export default function RootLayout() {
           }
         });
       } else if (nextState === 'active' && prevState === 'background') {
+        scheduleIosWidgetsSync();
         void getBiometricLockEnabled().then((enabled) => {
           lockEnabledRef.current = enabled;
           if (enabled && !authenticatingRef.current) {

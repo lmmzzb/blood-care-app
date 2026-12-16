@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect } from 'expo-router';
-import React, { useCallback, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   Modal,
@@ -36,6 +36,7 @@ import {
   normalizeProfileId,
   parseValidDateUtc,
   saveRecheckPlans,
+  subscribeActiveProfileChange,
 } from '@/db/database';
 import { cancelRecheckReminder, scheduleRecheckReminder } from '@/services/notifications';
 import type { MemberProfile, RecheckCategory, RecheckMode, RecheckPlan } from '@/types/domain';
@@ -132,6 +133,12 @@ export default function RecheckPlansScreen() {
       loadData();
     }, [loadData])
   );
+
+  useEffect(() => {
+    return subscribeActiveProfileChange((nextId) => {
+      void loadData(nextId);
+    });
+  }, [loadData]);
 
   const plans = useMemo(
     () => filterByProfile(allPlans, activeProfileId),

@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect, useRouter } from 'expo-router';
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Pressable,
   ScrollView,
@@ -34,6 +34,7 @@ import {
   listReports,
   normalizeProfileId,
   setReportPinned,
+  subscribeActiveProfileChange,
 } from '@/db/database';
 import type {
   DailyHealthLog,
@@ -126,6 +127,12 @@ export default function ReportsScreen() {
       loadReports();
     }, [loadReports])
   );
+
+  useEffect(() => {
+    return subscribeActiveProfileChange(() => {
+      void loadReports();
+    });
+  }, [loadReports]);
 
   const typeCounts = useMemo(() => {
     const counts: Record<ReportType, number> = {

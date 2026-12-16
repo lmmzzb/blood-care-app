@@ -66,6 +66,121 @@
         {
           "faceIDPermission": "需要使用面容 ID 解锁并保护您的个人血液检验报告与用药档案。"
         }
+      ],
+      [
+        "expo-widgets",
+        {
+          "bundleIdentifier": "com.bloodcare.app.ExpoWidgetsTarget",
+          "groupIdentifier": "group.com.bloodcare.app",
+          "widgets": [
+            {
+              "name": "MedicationWidget",
+              "displayName": "今日用药提醒",
+              "description": "查看所选成员今日用药进度、下一顿时间与余药预警，轻点快速进入打卡。",
+              "ios": {
+                "supportedFamilies": [
+                  "systemSmall",
+                  "systemMedium",
+                  "accessoryRectangular"
+                ],
+                "initialLayout": "./src/widgets/MedicationWidget.tsx",
+                "configuration": {
+                  "title": "显示成员",
+                  "description": "选择此小组件展示的家庭成员（默认跟随当前切换成员，避免成员混淆）",
+                  "parameters": {
+                    "profileId": {
+                      "title": "家庭成员",
+                      "type": "enum",
+                      "dynamic": true,
+                      "default": "follow_active",
+                      "values": [
+                        {
+                          "name": "跟随当前成员",
+                          "value": "follow_active"
+                        },
+                        {
+                          "name": "本人",
+                          "value": "profile_self"
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "name": "RecheckMilestoneWidget",
+              "displayName": "复查倒计时与里程碑",
+              "description": "展示所选成员下次复查倒计时与置顶康复里程碑天数，每日零点自动更新。",
+              "ios": {
+                "supportedFamilies": [
+                  "systemSmall",
+                  "systemMedium",
+                  "accessoryCircular",
+                  "accessoryRectangular"
+                ],
+                "initialLayout": "./src/widgets/RecheckMilestoneWidget.tsx",
+                "configuration": {
+                  "title": "显示成员",
+                  "description": "选择此小组件展示的家庭成员（默认跟随当前切换成员，避免成员混淆）",
+                  "parameters": {
+                    "profileId": {
+                      "title": "家庭成员",
+                      "type": "enum",
+                      "dynamic": true,
+                      "default": "follow_active",
+                      "values": [
+                        {
+                          "name": "跟随当前成员",
+                          "value": "follow_active"
+                        },
+                        {
+                          "name": "本人",
+                          "value": "profile_self"
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "name": "LatestReportWidget",
+              "displayName": "最新检验指标速览",
+              "description": "展示所选成员最近一次检验报告的关键指标数值与异常状态。",
+              "ios": {
+                "supportedFamilies": [
+                  "systemSmall",
+                  "systemMedium",
+                  "systemLarge"
+                ],
+                "initialLayout": "./src/widgets/LatestReportWidget.tsx",
+                "configuration": {
+                  "title": "显示成员",
+                  "description": "选择此小组件展示的家庭成员（默认跟随当前切换成员，避免成员混淆）",
+                  "parameters": {
+                    "profileId": {
+                      "title": "家庭成员",
+                      "type": "enum",
+                      "dynamic": true,
+                      "default": "follow_active",
+                      "values": [
+                        {
+                          "name": "跟随当前成员",
+                          "value": "follow_active"
+                        },
+                        {
+                          "name": "本人",
+                          "value": "profile_self"
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        }
       ]
     ],
     "experiments": {

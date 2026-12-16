@@ -1,5 +1,36 @@
 import { storageDriver } from '@/db/storageDriver';
+import { scheduleIosWidgetsSync } from '@/services/iosWidgetsSync';
 import type { BackupPayload, ReportWithValues, TrendPoint } from '@/types/domain';
+
+type ActiveProfileListener = (profileId: string) => void;
+const activeProfileListeners = new Set<ActiveProfileListener>();
+
+export function subscribeActiveProfileChange(listener: ActiveProfileListener): () => void {
+  activeProfileListeners.add(listener);
+  return () => {
+    activeProfileListeners.delete(listener);
+  };
+}
+
+function notifyActiveProfileListeners(profileId: string): void {
+  for (const listener of activeProfileListeners) {
+    try {
+      listener(profileId);
+    } catch {
+      // ignore listener errors
+    }
+  }
+}
+
+function withWidgetSync<TArgs extends unknown[], TResult>(
+  fn: (...args: TArgs) => Promise<TResult>
+): (...args: TArgs) => Promise<TResult> {
+  return async (...args: TArgs) => {
+    const result = await fn(...args);
+    scheduleIosWidgetsSync();
+    return result;
+  };
+}
 
 export {
   ALERT_RULE_PRESETS_BY_TYPE,
@@ -49,41 +80,56 @@ export type {
   MedicationStockForecast,
 } from '@/db/shared';
 
-export const initDatabase = storageDriver.initDatabase;
-export const seedDemoData = storageDriver.seedDemoData;
+export const initDatabase = withWidgetSync(storageDriver.initDatabase);
+export const seedDemoData = withWidgetSync(storageDriver.seedDemoData);
 export const listProfiles = storageDriver.listProfiles;
-export const saveProfile = storageDriver.saveProfile;
-export const deleteProfile = storageDriver.deleteProfile;
+export const saveProfile = withWidgetSync(storageDriver.saveProfile);
+export const deleteProfile = async (id: string): Promise<void> => {
+  await storageDriver.deleteProfile(id);
+  const currentActive = await storageDriver.getActiveProfileId();
+  notifyActiveProfileListeners(currentActive);
+  scheduleIosWidgetsSync();
+};
 export const getActiveProfileId = storageDriver.getActiveProfileId;
-export const setActiveProfileId = storageDriver.setActiveProfileId;
+export const setActiveProfileId = async (id: string): Promise<void> => {
+  await storageDriver.setActiveProfileId(id);
+  const resolvedActive = await storageDriver.getActiveProfileId();
+  notifyActiveProfileListeners(resolvedActive);
+  scheduleIosWidgetsSync();
+};
 export const listReports = storageDriver.listReports;
-export const saveReportWithValues = storageDriver.saveReportWithValues;
-export const setReportPinned = storageDriver.setReportPinned;
-export const deleteReport = storageDriver.deleteReport;
+export const saveReportWithValues = withWidgetSync(storageDriver.saveReportWithValues);
+export const setReportPinned = withWidgetSync(storageDriver.setReportPinned);
+export const deleteReport = withWidgetSync(storageDriver.deleteReport);
 export const listMedications = storageDriver.listMedications;
-export const saveMedication = storageDriver.saveMedication;
-export const deleteMedication = storageDriver.deleteMedication;
+export const saveMedication = withWidgetSync(storageDriver.saveMedication);
+export const deleteMedication = withWidgetSync(storageDriver.deleteMedication);
 export const getLogsForDate = storageDriver.getLogsForDate;
 export const getLogsForDateRange = storageDriver.getLogsForDateRange;
-export const toggleDoseLog = storageDriver.toggleDoseLog;
-export const setDoseLogStatus = storageDriver.setDoseLogStatus;
+export const toggleDoseLog = withWidgetSync(storageDriver.toggleDoseLog);
+export const setDoseLogStatus = withWidgetSync(storageDriver.setDoseLogStatus);
 export const getAISettings = storageDriver.getAISettings;
 export const saveAISettings = storageDriver.saveAISettings;
 export const getAlertRules = storageDriver.getAlertRules;
-export const saveAlertRules = storageDriver.saveAlertRules;
+export const saveAlertRules = withWidgetSync(storageDriver.saveAlertRules);
 export const getRecheckPlans = storageDriver.getRecheckPlans;
-export const saveRecheckPlans = storageDriver.saveRecheckPlans;
+export const saveRecheckPlans = withWidgetSync(storageDriver.saveRecheckPlans);
 export const getCustomIndicators = storageDriver.getCustomIndicators;
 export const saveCustomIndicators = storageDriver.saveCustomIndicators;
 export const getBiometricLockEnabled = storageDriver.getBiometricLockEnabled;
 export const setBiometricLockEnabled = storageDriver.setBiometricLockEnabled;
 export const listEvents = storageDriver.listEvents;
-export const saveEvent = storageDriver.saveEvent;
-export const deleteEvent = storageDriver.deleteEvent;
+export const saveEvent = withWidgetSync(storageDriver.saveEvent);
+export const deleteEvent = withWidgetSync(storageDriver.deleteEvent);
 export const listHealthLogs = storageDriver.listHealthLogs;
 export const saveHealthLog = storageDriver.saveHealthLog;
 export const deleteHealthLog = storageDriver.deleteHealthLog;
-export const clearAllData = storageDriver.clearAllData;
+export const clearAllData = async (): Promise<void> => {
+  await storageDriver.clearAllData();
+  const currentActive = await storageDriver.getActiveProfileId();
+  notifyActiveProfileListeners(currentActive);
+  scheduleIosWidgetsSync();
+};
 
 export async function getReportById(id: string): Promise<ReportWithValues | null> {
   const all = await listReports();
@@ -180,6 +226,9 @@ export async function importAllDataJson(
     throw new Error('备份文件格式无效');
   }
   await storageDriver.replaceAllFromBackup(payload);
+  const currentActive = await storageDriver.getActiveProfileId();
+  notifyActiveProfileListeners(currentActive);
+  scheduleIosWidgetsSync();
   return {
     reportsCount: payload.reports.length,
     medicationsCount: payload.medications.length,

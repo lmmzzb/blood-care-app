@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect } from 'expo-router';
-import React, { useCallback, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   Modal,
@@ -53,6 +53,7 @@ import {
   roundStockQty,
   saveMedication,
   setDoseLogStatus,
+  subscribeActiveProfileChange,
 } from '@/db/database';
 import {
   cancelMedicationReminders,
@@ -282,6 +283,12 @@ export default function MedicationsScreen() {
       loadAll();
     }, [loadAll])
   );
+
+  useEffect(() => {
+    return subscribeActiveProfileChange(() => {
+      void loadAll();
+    });
+  }, [loadAll]);
 
   const openAddModal = () => {
     setEditingId(null);

@@ -36,6 +36,7 @@ import {
   listMedications,
   listReports,
   normalizeProfileId,
+  subscribeActiveProfileChange,
 } from '@/db/database';
 import type {
   CustomIndicatorDef,
@@ -174,6 +175,12 @@ export default function TrendsScreen() {
       loadData();
     }, [loadData])
   );
+
+  useEffect(() => {
+    return subscribeActiveProfileChange(() => {
+      void loadData();
+    });
+  }, [loadData]);
 
   const ruleMap = useMemo(() => new Map(alertRules.map((r) => [r.code, r])), [alertRules]);
 

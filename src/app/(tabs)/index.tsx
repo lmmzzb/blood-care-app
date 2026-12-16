@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect, useRouter } from 'expo-router';
-import React, { useCallback, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -58,6 +58,7 @@ import {
   saveEvent,
   saveRecheckPlans,
   setDoseLogStatus,
+  subscribeActiveProfileChange,
 } from '@/db/database';
 import { cancelRecheckReminder, scheduleRecheckReminder } from '@/services/notifications';
 import type {
@@ -200,6 +201,12 @@ export default function HomeOverviewScreen() {
       void loadOverview();
     }, [loadOverview])
   );
+
+  useEffect(() => {
+    return subscribeActiveProfileChange((nextId) => {
+      void loadOverview(nextId);
+    });
+  }, [loadOverview]);
 
   const handleToggleDose = async (slot: DoseSlot) => {
     const nextStatus: MedicationDoseStatus = slot.status === 'taken' ? 'none' : 'taken';

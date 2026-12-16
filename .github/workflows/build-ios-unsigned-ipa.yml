@@ -1,0 +1,77 @@
+name: Build Unsigned iOS IPA
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-unsigned-ios:
+    name: Build Unsigned iOS IPA (with Widget Extension)
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Prebuild native iOS project
+        run: npx expo prebuild --platform ios --clean
+
+      - name: Install CocoaPods
+        run: |
+          cd ios
+          pod install
+
+      - name: Disable code signing in Pods targets
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const pbx = "ios/Pods/Pods.xcodeproj/project.pbxproj";
+            if (fs.existsSync(pbx)) {
+              let content = fs.readFileSync(pbx, "utf8");
+              content = content.replace(/CODE_SIGNING_REQUIRED = YES/g, "CODE_SIGNING_REQUIRED = NO");
+              content = content.replace(/CODE_SIGNING_ALLOWED = YES/g, "CODE_SIGNING_ALLOWED = NO");
+              fs.writeFileSync(pbx, content, "utf8");
+            }
+          '
+
+      - name: Build unsigned Release-iphoneos app
+        run: |
+          set -o pipefail
+          cd ios
+          WORKSPACE=$(find . -maxdepth 1 -name "*.xcworkspace" | head -n 1)
+          SCHEME=$(xcodebuild -list -workspace "$WORKSPACE" -json | node -e 'const d = JSON.parse(require("fs").readFileSync(0, "utf8")); const schemes = d.workspace.schemes || []; console.log(schemes.find(s => s !== "Pods" && s !== "ExpoWidgetsTarget") || schemes[0]);')
+          echo "Using workspace=$WORKSPACE scheme=$SCHEME"
+          xcodebuild \
+            -workspace "$WORKSPACE" \
+            -scheme "$SCHEME" \
+            -sdk iphoneos \
+            -configuration Release \
+            -derivedDataPath DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            PROVISIONING_PROFILE="" \
+            build
+
+      - name: Package unsigned IPA
+        run: |
+          mkdir -p build/Payload
+          cp -R ios/DerivedData/Build/Products/Release-iphoneos/*.app build/Payload/
+          ls -la build/Payload/*.app/PlugIns || true
+          cd build
+          zip -r ../blood-care-app-unsigned.ipa Payload
+
+      - name: Upload unsigned IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: blood-care-app-unsigned-ipa
+          path: blood-care-app-unsigned.ipa
+          retention-days: 14
