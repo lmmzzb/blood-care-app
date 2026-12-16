@@ -34,3 +34,50 @@ for (const relPath of [
     console.log(`[patch-ocr] Guarded missing XNNPACK_FP32 in ${relPath}`);
   }
 }
+
+// 3. React Native 0.87+ (Bridgeless) removed RCTCxxBridge, which breaks
+//    @react-native-ocr/core@0.11.0 iOS compilation in RnOcr.mm.
+//    Install JSI bindings via RCTTurboModuleWithJSIBindings instead.
+const iosMmFile = path.join(nodeModulesDir, 'ios', 'RnOcr.mm');
+if (fs.existsSync(iosMmFile)) {
+  const original = fs.readFileSync(iosMmFile, 'utf8');
+  if (original.includes('RCTCxxBridge')) {
+    const patched = [
+      '#import "RnOcr.h"',
+      '#import "../cpp/RnOcr.h"',
+      '#import <ReactCommon/RCTTurboModuleWithJSIBindings.h>',
+      '#import <jsi/jsi.h>',
+      '',
+      '@interface RnOcr () <RCTTurboModuleWithJSIBindings>',
+      '@end',
+      '',
+      '@implementation RnOcr {',
+      '    BOOL _installed;',
+      '}',
+      '',
+      'RCT_EXPORT_MODULE()',
+      '',
+      '- (std::shared_ptr<facebook::react::TurboModule>)getTurboModule:',
+      '    (const facebook::react::ObjCTurboModule::InitParams &)params {',
+      '    return std::make_shared<facebook::react::NativeRnOcrSpecJSI>(params);',
+      '}',
+      '',
+      '- (void)installJSIBindingsWithRuntime:(facebook::jsi::Runtime &)runtime',
+      '                          callInvoker:(const std::shared_ptr<facebook::react::CallInvoker> &)callInvoker {',
+      '    rnocr::install(runtime);',
+      '    _installed = YES;',
+      '}',
+      '',
+      'RCT_EXPORT_SYNCHRONOUS_TYPED_METHOD(NSNumber *, install) {',
+      '    return @(_installed);',
+      '}',
+      '',
+      '@end',
+      '',
+    ].join('\n');
+    if (patched !== original) {
+      fs.writeFileSync(iosMmFile, patched, 'utf8');
+      console.log('[patch-ocr] Patched RnOcr.mm to use RCTTurboModuleWithJSIBindings for RN 0.87+');
+    }
+  }
+}
