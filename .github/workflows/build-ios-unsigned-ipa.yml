@@ -41,11 +41,39 @@ jobs:
       - name: Prebuild native iOS project
         run: npx expo prebuild --platform ios --clean --no-install
 
+      - name: Cache React Native prebuilt iOS artifacts
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/ReactNative
+          key: ${{ runner.os }}-rn-prebuilt-${{ hashFiles('package-lock.json') }}
+
       - name: Install CocoaPods
         run: |
           cd ios
           cat Podfile.properties.json || true
-          pod install --repo-update
+          pod_installed=false
+          for attempt in 1 2 3; do
+            find Pods -maxdepth 2 -name '*.download' -delete 2>/dev/null || true
+            if [ "$attempt" -eq 1 ]; then
+              echo "pod install attempt $attempt (default React Native Maven mirror)..."
+              if pod install --repo-update; then
+                pod_installed=true
+                break
+              fi
+            else
+              echo "pod install attempt $attempt (fallback to Maven Central via RCT_REACT_NATIVE_MAVEN_MIRROR_ENABLED=0)..."
+              if RCT_REACT_NATIVE_MAVEN_MIRROR_ENABLED=0 pod install --repo-update; then
+                pod_installed=true
+                break
+              fi
+            fi
+            echo "pod install attempt $attempt failed; waiting before retry..."
+            sleep $((attempt * 5))
+          done
+          if [ "$pod_installed" != "true" ]; then
+            echo "pod install failed after 3 attempts"
+            exit 1
+          fi
 
       - name: Disable code signing in Pods targets
         run: |
