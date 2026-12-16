@@ -22,12 +22,13 @@ jobs:
         run: npm ci
 
       - name: Prebuild native iOS project
-        run: npx expo prebuild --platform ios --clean
+        run: npx expo prebuild --platform ios --clean --no-install
 
       - name: Install CocoaPods
         run: |
           cd ios
-          pod install
+          cat Podfile.properties.json || true
+          pod install --repo-update
 
       - name: Disable code signing in Pods targets
         run: |
