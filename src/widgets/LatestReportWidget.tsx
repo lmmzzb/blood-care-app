@@ -29,8 +29,6 @@ const INITIAL_DATA: ProfileReportWidgetData = {
   profileName: '本人',
   profileRelation: '自己',
   profileColor: '#0D9488',
-  reportId: null,
-  reportDate: null,
   reportTypeLabel: '血常规',
   hospitalName: '',
   totalValueCount: 0,
@@ -262,7 +260,7 @@ function LatestReportWidgetLayout(
             foregroundStyle(textMain),
             lineLimit(1),
           ]}>
-          {data.reportTypeLabel} · {data.reportDate}
+          {data.reportDate ? `${data.reportTypeLabel} · ${data.reportDate}` : data.reportTypeLabel}
         </Text>
         <Spacer />
         <Text

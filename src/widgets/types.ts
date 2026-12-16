@@ -9,6 +9,8 @@ export interface WidgetDoseItem {
   status: 'taken' | 'skipped' | 'none';
 }
 
+// NOTE: Keep optional fields omitted (undefined) rather than `null`, because
+// `expo-widgets` persists props directly into iOS `UserDefaults`, which rejects `NSNull`.
 export interface ProfileMedicationWidgetData {
   profileId: string;
   profileName: string;
@@ -19,12 +21,12 @@ export interface ProfileMedicationWidgetData {
   takenCount: number;
   skippedCount: number;
   pendingCount: number;
-  nextDoseTime: string | null;
-  nextDoseName: string | null;
-  nextDoseDosage: string | null;
-  holdWarningTitle: string | null;
+  nextDoseTime?: string;
+  nextDoseName?: string;
+  nextDoseDosage?: string;
+  holdWarningTitle?: string;
   lowStockCount: number;
-  lowStockText: string | null;
+  lowStockText?: string;
   items: WidgetDoseItem[];
 }
 
@@ -34,21 +36,21 @@ export interface ProfileRecheckMilestoneWidgetData {
   profileRelation: string;
   profileColor: string;
   dateStr: string;
-  recheckTitle: string | null;
-  recheckDateStr: string | null;
-  recheckTimeStr: string | null;
-  recheckDays: number | null;
+  recheckTitle?: string;
+  recheckDateStr?: string;
+  recheckTimeStr?: string;
+  recheckDays?: number;
   recheckIsToday: boolean;
   recheckIsFuture: boolean;
   recheckBadgeText: string;
   recheckSubText: string;
-  milestoneTitle: string | null;
-  milestoneDateStr: string | null;
-  milestoneDays: number | null;
+  milestoneTitle?: string;
+  milestoneDateStr?: string;
+  milestoneDays?: number;
   milestoneIsToday: boolean;
   milestoneIsFuture: boolean;
   milestoneCountText: string;
-  milestoneBadgeText: string | null;
+  milestoneBadgeText?: string;
   milestoneColor: string;
 }
 
@@ -66,8 +68,8 @@ export interface ProfileReportWidgetData {
   profileName: string;
   profileRelation: string;
   profileColor: string;
-  reportId: string | null;
-  reportDate: string | null;
+  reportId?: string;
+  reportDate?: string;
   reportTypeLabel: string;
   hospitalName: string;
   totalValueCount: number;

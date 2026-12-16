@@ -38,12 +38,7 @@ const INITIAL_DATA: ProfileMedicationWidgetData = {
   takenCount: 0,
   skippedCount: 0,
   pendingCount: 0,
-  nextDoseTime: null,
-  nextDoseName: null,
-  nextDoseDosage: null,
-  holdWarningTitle: null,
   lowStockCount: 0,
-  lowStockText: null,
   items: [],
 };
 

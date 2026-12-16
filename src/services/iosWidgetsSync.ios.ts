@@ -44,6 +44,28 @@ import type {
 
 const TIMELINE_DAYS = 7;
 
+/**
+ * Strip `null`, `undefined`, and non-finite numbers recursively before passing
+ * objects to `expo-widgets` (`UserDefaults` on iOS throws `NSInvalidArgumentException` on `NSNull`).
+ */
+function stripNullishForPlist<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value
+      .filter((item) => item !== null && item !== undefined)
+      .map((item) => stripNullishForPlist(item)) as unknown as T;
+  }
+  if (value !== null && typeof value === 'object' && !(value instanceof Date)) {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (v === null || v === undefined) continue;
+      if (typeof v === 'number' && !Number.isFinite(v)) continue;
+      out[k] = stripNullishForPlist(v);
+    }
+    return out as T;
+  }
+  return value;
+}
+
 const SHORT_INDICATOR_NAMES: Record<string, string> = {
   WBC: '白细胞',
   NEUT_ABS: '中性粒#',
@@ -164,26 +186,28 @@ function buildMedicationDataForProfile(params: {
     ? firstLow.forecast.isOutOfStock
       ? `「${firstLow.plan.name}」余药已用完`
       : `「${firstLow.plan.name}」约剩 ${firstLow.forecast.estimatedDaysLeft} 天`
-    : null;
+    : undefined;
 
-  return {
+  return stripNullishForPlist<ProfileMedicationWidgetData>({
     profileId: profile.id,
     profileName: profile.name,
-    profileRelation: profile.relation,
-    profileColor: profile.avatarColor,
+    profileRelation: profile.relation ?? '',
+    profileColor: profile.avatarColor || '#0D9488',
     dateStr,
     totalCount: slots.length,
     takenCount,
     skippedCount,
     pendingCount: pendingSlots.length,
-    nextDoseTime: nextPending?.time ?? null,
-    nextDoseName: nextPending?.plan.name ?? null,
-    nextDoseDosage: nextPending ? formatSlotDosageText(nextPending.plan, nextPending.time) : null,
-    holdWarningTitle: holdWarning.shouldWarn ? holdWarning.recheckTitle : null,
+    ...(nextPending?.time ? { nextDoseTime: nextPending.time } : {}),
+    ...(nextPending?.plan.name ? { nextDoseName: nextPending.plan.name } : {}),
+    ...(nextPending ? { nextDoseDosage: formatSlotDosageText(nextPending.plan, nextPending.time) } : {}),
+    ...(holdWarning.shouldWarn && holdWarning.recheckTitle
+      ? { holdWarningTitle: holdWarning.recheckTitle }
+      : {}),
     lowStockCount: lowStocks.length,
-    lowStockText,
+    ...(lowStockText ? { lowStockText } : {}),
     items,
-  };
+  });
 }
 
 function buildRecheckMilestoneDataForProfile(params: {
@@ -244,29 +268,33 @@ function buildRecheckMilestoneDataForProfile(params: {
         )
       : null;
 
-  return {
+  return stripNullishForPlist<ProfileRecheckMilestoneWidgetData>({
     profileId: profile.id,
     profileName: profile.name,
-    profileRelation: profile.relation,
-    profileColor: profile.avatarColor,
+    profileRelation: profile.relation ?? '',
+    profileColor: profile.avatarColor || '#0D9488',
     dateStr,
-    recheckTitle: nextRecheck?.title ?? null,
-    recheckDateStr: nextRecheck?.nextDateStr ?? null,
-    recheckTimeStr: nextRecheck?.remindTime ?? null,
-    recheckDays: recheckStats?.days ?? null,
+    ...(nextRecheck?.title ? { recheckTitle: nextRecheck.title } : {}),
+    ...(nextRecheck?.nextDateStr ? { recheckDateStr: nextRecheck.nextDateStr } : {}),
+    ...(nextRecheck?.remindTime ? { recheckTimeStr: nextRecheck.remindTime } : {}),
+    ...(recheckStats?.days !== undefined && recheckStats?.days !== null
+      ? { recheckDays: recheckStats.days }
+      : {}),
     recheckIsToday: Boolean(recheckStats?.isToday),
     recheckIsFuture: Boolean(recheckStats?.isFuture),
     recheckBadgeText,
     recheckSubText,
-    milestoneTitle: topMilestone?.title ?? null,
-    milestoneDateStr: topMilestone?.eventDate ?? null,
-    milestoneDays: milestoneStats?.days ?? null,
+    ...(topMilestone?.title ? { milestoneTitle: topMilestone.title } : {}),
+    ...(topMilestone?.eventDate ? { milestoneDateStr: topMilestone.eventDate } : {}),
+    ...(milestoneStats?.days !== undefined && milestoneStats?.days !== null
+      ? { milestoneDays: milestoneStats.days }
+      : {}),
     milestoneIsToday: Boolean(milestoneStats?.isToday),
     milestoneIsFuture: Boolean(milestoneStats?.isFuture),
     milestoneCountText,
-    milestoneBadgeText,
+    ...(milestoneBadgeText ? { milestoneBadgeText } : {}),
     milestoneColor: topMilestone?.color ?? '#D97706',
-  };
+  });
 }
 
 function buildReportDataForProfile(params: {
@@ -279,20 +307,18 @@ function buildReportDataForProfile(params: {
   const latestReport = memberReports[0] ?? null;
 
   if (!latestReport) {
-    return {
+    return stripNullishForPlist<ProfileReportWidgetData>({
       profileId: profile.id,
       profileName: profile.name,
-      profileRelation: profile.relation,
-      profileColor: profile.avatarColor,
-      reportId: null,
-      reportDate: null,
+      profileRelation: profile.relation ?? '',
+      profileColor: profile.avatarColor || '#0D9488',
       reportTypeLabel: '暂无报告',
       hospitalName: '',
       totalValueCount: 0,
       abnormalCount: 0,
       criticalCount: 0,
       indicators: [],
-    };
+    });
   }
 
   const ruleMap = new Map(alertRules.map((r) => [r.code, r]));
@@ -352,20 +378,20 @@ function buildReportDataForProfile(params: {
     isCritical,
   }));
 
-  return {
+  return stripNullishForPlist<ProfileReportWidgetData>({
     profileId: profile.id,
     profileName: profile.name,
-    profileRelation: profile.relation,
-    profileColor: profile.avatarColor,
-    reportId: latestReport.id,
-    reportDate: latestReport.reportDate,
+    profileRelation: profile.relation ?? '',
+    profileColor: profile.avatarColor || '#0D9488',
+    ...(latestReport.id ? { reportId: latestReport.id } : {}),
+    ...(latestReport.reportDate ? { reportDate: latestReport.reportDate } : {}),
     reportTypeLabel,
-    hospitalName: latestReport.hospitalName,
+    hospitalName: latestReport.hospitalName ?? '',
     totalValueCount: latestReport.values.length,
     abnormalCount,
     criticalCount,
     indicators,
-  };
+  });
 }
 
 export async function syncIosWidgetsNow(): Promise<void> {
@@ -479,12 +505,14 @@ export async function syncIosWidgetsNow(): Promise<void> {
         });
       }
 
-      widgets.medicationWidget.updateTimeline(medicationTimeline);
-      widgets.recheckMilestoneWidget.updateTimeline(recheckTimeline);
-      widgets.latestReportWidget.updateSnapshot({
-        activeProfileId,
-        byProfileId: reportByProfile,
-      });
+      widgets.medicationWidget.updateTimeline(stripNullishForPlist(medicationTimeline));
+      widgets.recheckMilestoneWidget.updateTimeline(stripNullishForPlist(recheckTimeline));
+      widgets.latestReportWidget.updateSnapshot(
+        stripNullishForPlist({
+          activeProfileId,
+          byProfileId: reportByProfile,
+        })
+      );
     } catch (err) {
       if (__DEV__) {
         console.warn('[iosWidgetsSync] Failed to push widget snapshot:', err);
