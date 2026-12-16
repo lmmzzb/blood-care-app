@@ -1,4 +1,4 @@
-import type { Widget, WidgetConfigurationEnum } from 'expo-widgets';
+import type { Widget } from 'expo-widgets';
 import { Platform } from 'react-native';
 
 import {
@@ -87,7 +87,6 @@ let loadAttempted = false;
 let syncTimer: ReturnType<typeof setTimeout> | null = null;
 let syncInFlight: Promise<void> | null = null;
 let syncPendingAgain = false;
-let lastEnumOptionsJson = '';
 
 function getLoadedWidgets(): LoadedWidgets | null {
   if (Platform.OS !== 'ios') return null;
@@ -435,22 +434,6 @@ export async function syncIosWidgetsNow(): Promise<void> {
       const activeProfileId = profiles.some((p) => p.id === normalizedActive)
         ? normalizedActive
         : (profiles[0]?.id ?? normalizedActive);
-
-      const enumOptions: WidgetConfigurationEnum[] = [
-        { name: '跟随当前成员', value: 'follow_active', subtitle: '与 App 内切换同步' },
-        ...profiles.map((p) => ({
-          name: p.relation ? `${p.name}（${p.relation}）` : p.name,
-          value: p.id,
-          subtitle: '固定显示该成员（防串号）',
-        })),
-      ];
-      const nextEnumJson = JSON.stringify(enumOptions);
-      if (nextEnumJson !== lastEnumOptionsJson) {
-        lastEnumOptionsJson = nextEnumJson;
-        widgets.medicationWidget.setConfigurationParameterEnum('profileId', enumOptions);
-        widgets.recheckMilestoneWidget.setConfigurationParameterEnum('profileId', enumOptions);
-        widgets.latestReportWidget.setConfigurationParameterEnum('profileId', enumOptions);
-      }
 
       const medicationTimeline: { date: Date; props: MedicationWidgetProps }[] = [];
       const recheckTimeline: { date: Date; props: RecheckMilestoneWidgetProps }[] = [];

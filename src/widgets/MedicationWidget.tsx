@@ -100,7 +100,7 @@ function MedicationWidgetLayout(
           所选成员档案未同步或已移除
         </Text>
         <Text modifiers={[font({ size: 11 }), foregroundStyle(textSub), lineLimit(2)]}>
-          长按小组件编辑选择成员，或打开 App 同步数据
+          打开 App 切换成员或同步用药数据
         </Text>
       </VStack>
     );

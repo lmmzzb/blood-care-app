@@ -90,7 +90,7 @@ function LatestReportWidgetLayout(
           所选成员档案不可用
         </Text>
         <Text modifiers={[font({ size: 11 }), foregroundStyle(textSub), lineLimit(2)]}>
-          长按小组件编辑重新选择成员
+          请打开 App 切换成员或同步检验报告
         </Text>
       </VStack>
     );
