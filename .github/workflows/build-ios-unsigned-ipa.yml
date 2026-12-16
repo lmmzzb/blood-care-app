@@ -6,11 +6,28 @@ on:
 jobs:
   build-unsigned-ios:
     name: Build Unsigned iOS IPA (with Widget Extension)
-    runs-on: macos-15
+    runs-on: macos-26
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Select Xcode 26 (Swift 6.2+)
+        run: |
+          echo "Available Xcode installations:"
+          ls -d /Applications/Xcode*.app || true
+          XCODE_26=""
+          if [ -d "/Applications/Xcode_26.4.app" ]; then
+            XCODE_26="/Applications/Xcode_26.4.app"
+          else
+            XCODE_26=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort | tail -n 1 || true)
+          fi
+          if [ -n "$XCODE_26" ]; then
+            echo "Selecting $XCODE_26"
+            sudo xcode-select -s "${XCODE_26}/Contents/Developer"
+          fi
+          xcodebuild -version
+          swift --version
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
