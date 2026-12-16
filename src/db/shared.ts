@@ -1332,6 +1332,138 @@ export function listRestingCycleMedications(
   return result;
 }
 
+export interface DuplicateReportCandidateInput {
+  editId?: string;
+  profileId?: string;
+  reportDate: string;
+  reportType?: ReportType;
+  sourceFileName?: string | null;
+  values: Array<{ indicatorCode: string; value: number }>;
+}
+
+export interface DuplicateReportMatch {
+  existing: ReportWithValues;
+  reason: 'exact_values' | 'high_overlap_same_values' | 'same_file';
+  overlapCount: number;
+  sameValueCount: number;
+  overlapRatio: number;
+}
+
+const GENERIC_REPORT_FILENAMES = new Set([
+  '化验单图片.jpg',
+  '文本粘贴解析',
+  'image.jpg',
+  'image.png',
+  'photo.jpg',
+  'photo.png',
+]);
+
+/**
+ * Detect whether a report being imported/saved is likely a duplicate of an existing report
+ * for the same member on the same `reportDate`. Allows legitimate same-day re-tests
+ * when measured values differ.
+ */
+export function findDuplicateReportCandidate(
+  candidate: DuplicateReportCandidateInput,
+  existingReports: ReportWithValues[]
+): DuplicateReportMatch | null {
+  const targetDate = candidate.reportDate.trim();
+  const targetProfileId = normalizeProfileId(candidate.profileId);
+  if (!targetDate || candidate.values.length === 0) return null;
+
+  const candMap = new Map<string, number>();
+  for (const item of candidate.values) {
+    const code = item.indicatorCode.trim().toUpperCase();
+    if (!code || Number.isNaN(item.value)) continue;
+    candMap.set(code, item.value);
+  }
+  if (candMap.size === 0) return null;
+
+  const candFile = candidate.sourceFileName?.trim() || '';
+  const hasSpecificFileName = Boolean(candFile) && !GENERIC_REPORT_FILENAMES.has(candFile.toLowerCase());
+
+  let bestMatch: DuplicateReportMatch | null = null;
+
+  for (const existing of existingReports) {
+    if (candidate.editId && existing.id === candidate.editId) continue;
+    if (normalizeProfileId(existing.profileId) !== targetProfileId) continue;
+    if (existing.reportDate.trim() !== targetDate) continue;
+    if (!existing.values || existing.values.length === 0) continue;
+
+    const existMap = new Map<string, number>();
+    for (const v of existing.values) {
+      const code = v.indicatorCode.trim().toUpperCase();
+      if (!code || Number.isNaN(v.value)) continue;
+      existMap.set(code, v.value);
+    }
+    if (existMap.size === 0) continue;
+
+    let overlapCount = 0;
+    let sameValueCount = 0;
+    for (const [code, candVal] of candMap.entries()) {
+      const existVal = existMap.get(code);
+      if (existVal !== undefined) {
+        overlapCount++;
+        if (Math.abs(candVal - existVal) <= 1e-6) {
+          sameValueCount++;
+        }
+      }
+    }
+    if (overlapCount === 0) continue;
+
+    const minSize = Math.min(candMap.size, existMap.size);
+    const maxSize = Math.max(candMap.size, existMap.size);
+    const overlapRatio = overlapCount / minSize;
+    const unionSize = candMap.size + existMap.size - overlapCount;
+    const jaccardRatio = unionSize > 0 ? overlapCount / unionSize : 0;
+    const allOverlapSameValue = sameValueCount === overlapCount;
+
+    let reason: DuplicateReportMatch['reason'] | null = null;
+    if (allOverlapSameValue) {
+      if (candMap.size === existMap.size && overlapCount === candMap.size) {
+        reason = 'exact_values';
+      } else if (minSize >= 2 && overlapRatio >= 0.8 && (jaccardRatio >= 0.6 || overlapCount >= 3)) {
+        reason = 'high_overlap_same_values';
+      } else if (minSize === 1 && maxSize <= 2 && overlapCount === 1) {
+        reason = 'exact_values';
+      }
+    }
+
+    if (
+      !reason &&
+      hasSpecificFileName &&
+      existing.sourceFileName?.trim() === candFile &&
+      overlapRatio >= 0.7 &&
+      (!candidate.reportType ||
+        !existing.reportType ||
+        candidate.reportType === existing.reportType)
+    ) {
+      reason = 'same_file';
+    }
+
+    if (!reason) continue;
+
+    const candidateMatch: DuplicateReportMatch = {
+      existing,
+      reason,
+      overlapCount,
+      sameValueCount,
+      overlapRatio,
+    };
+
+    if (
+      !bestMatch ||
+      candidateMatch.sameValueCount > bestMatch.sameValueCount ||
+      (candidateMatch.sameValueCount === bestMatch.sameValueCount &&
+        candidateMatch.overlapCount > bestMatch.overlapCount)
+    ) {
+      bestMatch = candidateMatch;
+    }
+  }
+
+  return bestMatch;
+}
+
 export interface StorageDriver {
   initDatabase(): Promise<void>;
   seedDemoData(): Promise<void>;

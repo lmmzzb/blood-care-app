@@ -4,7 +4,7 @@ import { File } from 'expo-file-system';
 import { Image } from 'expo-image';
 import * as ImagePicker from 'expo-image-picker';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -46,6 +46,7 @@ import {
   DEFAULT_PROFILE_ID,
   addDaysToDateStr,
   completeRecheckPlanCycle,
+  findDuplicateReportCandidate,
   formatDateStr,
   getAISettings,
   getActiveProfileId,
@@ -53,11 +54,13 @@ import {
   getRecheckPlans,
   getReportById,
   listProfiles,
+  listReports,
   normalizeProfileId,
   parseValidDateUtc,
   saveCustomIndicators,
   saveRecheckPlans,
   saveReportWithValues,
+  type DuplicateReportMatch,
 } from '@/db/database';
 import { cancelRecheckReminder, scheduleRecheckReminder } from '@/services/notifications';
 import {
@@ -78,6 +81,7 @@ import type {
   ReportSourceType,
   ReportType,
   ReportValueInput,
+  ReportWithValues,
 } from '@/types/domain';
 
 interface EditableRow extends ReportValueInput {
@@ -216,6 +220,11 @@ export default function ImportReportScreen() {
   // Member profile attribution
   const [profiles, setProfiles] = useState<MemberProfile[]>([]);
   const [selectedProfileId, setSelectedProfileId] = useState<string>(DEFAULT_PROFILE_ID);
+  const [existingReportsForProfile, setExistingReportsForProfile] = useState<ReportWithValues[]>([]);
+  const [duplicatePrompt, setDuplicatePrompt] = useState<{
+    match: DuplicateReportMatch;
+    validValues: ReportValueInput[];
+  } | null>(null);
 
   // Form validation state
   const [saveErrors, setSaveErrors] = useState<{
@@ -233,8 +242,41 @@ export default function ImportReportScreen() {
       getCustomIndicators().then((customs) => {
         setCustomIndicators(customs);
       });
-    }, [])
+      if (!editId) {
+        listReports(selectedProfileId).then(setExistingReportsForProfile);
+      }
+    }, [editId, selectedProfileId])
   );
+
+  useEffect(() => {
+    if (editId) return;
+    listReports(selectedProfileId).then(setExistingReportsForProfile);
+  }, [editId, selectedProfileId]);
+
+  const duplicateMatchHint = useMemo(() => {
+    if (editId || parseValidDateUtc(reportDate) === null) return null;
+    const numericVals = rows
+      .map((r) => {
+        const trimmed = r.valueStr.trim();
+        if (!trimmed) return null;
+        const num = Number.parseFloat(trimmed);
+        if (Number.isNaN(num)) return null;
+        return { indicatorCode: r.indicatorCode, value: num };
+      })
+      .filter((x): x is { indicatorCode: string; value: number } => x !== null);
+    if (numericVals.length === 0) return null;
+    return findDuplicateReportCandidate(
+      {
+        editId,
+        profileId: selectedProfileId,
+        reportDate: reportDate.trim(),
+        reportType,
+        sourceFileName,
+        values: numericVals,
+      },
+      existingReportsForProfile
+    );
+  }, [editId, reportDate, rows, selectedProfileId, reportType, sourceFileName, existingReportsForProfile]);
 
   useEffect(() => {
     if (mode === 'text' && !editId) setTextModalOpen(true);
@@ -774,63 +816,42 @@ export default function ImportReportScreen() {
     setPickerOpen(true);
   };
 
-  const handleSave = async () => {
-    const nextErrs: { reportDate?: string; values?: string; invalidIndices: number[] } = {
-      invalidIndices: [],
-    };
-    if (parseValidDateUtc(reportDate) === null) {
-      nextErrs.reportDate = '请按 YYYY-MM-DD 格式填写有效的检查日期（如 2026-11-26）';
-    }
-
-    const validValues: ReportValueInput[] = [];
-    rows.forEach((row, idx) => {
-      const trimmed = row.valueStr.trim();
-      if (!trimmed) return;
-      const num = Number.parseFloat(trimmed);
-      if (Number.isNaN(num)) {
-        nextErrs.invalidIndices.push(idx);
-      } else {
-        validValues.push({
-          indicatorCode: row.indicatorCode,
-          indicatorName: row.indicatorName,
-          value: num,
-          unit: row.unit.trim(),
-          refLow: row.refLow,
-          refHigh: row.refHigh,
-          flag: computeFlag(num, row.refLow, row.refHigh),
-        });
-      }
-    });
-
-    if (nextErrs.invalidIndices.length > 0) {
-      const badNames = nextErrs.invalidIndices
-        .map((i) => rows[i]?.indicatorName || `第${i + 1}项`)
-        .join('、');
-      nextErrs.values = `以下指标的实测数值格式无效：${badNames}`;
-    } else if (validValues.length === 0) {
-      nextErrs.values = `请至少填写一项有效的${REPORT_TYPE_LABELS[reportType]}指标实测值`;
-    }
-
-    if (nextErrs.reportDate || nextErrs.values) {
-      setSaveErrors(nextErrs);
-      return;
-    }
-    setSaveErrors({ invalidIndices: [] });
+  const commitReportSave = async (
+    validValues: ReportValueInput[],
+    overwriteExisting?: ReportWithValues
+  ) => {
+    const targetId = overwriteExisting ? overwriteExisting.id : editId;
+    const targetCreatedAt = overwriteExisting ? overwriteExisting.createdAt : editingCreatedAt;
+    const mergedAttachments = overwriteExisting
+      ? Array.from(new Set([...attachments, ...(overwriteExisting.attachments ?? [])])).slice(
+          0,
+          MAX_REPORT_ATTACHMENTS
+        )
+      : attachments;
+    const mergedNote =
+      patientNote.trim() || !overwriteExisting
+        ? patientNote
+        : overwriteExisting.patientNote;
+    const mergedStage =
+      treatmentStage.trim() || !overwriteExisting
+        ? treatmentStage.trim()
+        : overwriteExisting.treatmentStage ?? '';
+    const mergedPinned = overwriteExisting ? Boolean(pinned || overwriteExisting.pinned) : pinned;
 
     const saved = await saveReportWithValues(
       {
-        id: editId,
+        id: targetId,
         profileId: selectedProfileId,
         reportType,
-        createdAt: editingCreatedAt,
+        createdAt: targetCreatedAt,
         reportDate: reportDate.trim(),
         hospitalName: hospitalName.trim() || '医院门诊检验科',
-        patientNote,
+        patientNote: mergedNote,
         sourceType,
         sourceFileName,
-        pinned,
-        treatmentStage: treatmentStage.trim(),
-        attachments,
+        pinned: mergedPinned,
+        treatmentStage: mergedStage,
+        attachments: mergedAttachments,
       },
       validValues
     );
@@ -846,7 +867,7 @@ export default function ImportReportScreen() {
       'chimerism',
     ]);
 
-    if (!editId && recheckableTypes.has(reportType)) {
+    if (!editId && !overwriteExisting && recheckableTypes.has(reportType)) {
       const plans = await getRecheckPlans();
       const targetPlan = plans.find(
         (p) =>
@@ -919,6 +940,71 @@ export default function ImportReportScreen() {
     }
 
     router.replace(`/report/${saved.id}`);
+  };
+
+  const handleSave = async () => {
+    const nextErrs: { reportDate?: string; values?: string; invalidIndices: number[] } = {
+      invalidIndices: [],
+    };
+    if (parseValidDateUtc(reportDate) === null) {
+      nextErrs.reportDate = '请按 YYYY-MM-DD 格式填写有效的检查日期（如 2026-11-26）';
+    }
+
+    const validValues: ReportValueInput[] = [];
+    rows.forEach((row, idx) => {
+      const trimmed = row.valueStr.trim();
+      if (!trimmed) return;
+      const num = Number.parseFloat(trimmed);
+      if (Number.isNaN(num)) {
+        nextErrs.invalidIndices.push(idx);
+      } else {
+        validValues.push({
+          indicatorCode: row.indicatorCode,
+          indicatorName: row.indicatorName,
+          value: num,
+          unit: row.unit.trim(),
+          refLow: row.refLow,
+          refHigh: row.refHigh,
+          flag: computeFlag(num, row.refLow, row.refHigh),
+        });
+      }
+    });
+
+    if (nextErrs.invalidIndices.length > 0) {
+      const badNames = nextErrs.invalidIndices
+        .map((i) => rows[i]?.indicatorName || `第${i + 1}项`)
+        .join('、');
+      nextErrs.values = `以下指标的实测数值格式无效：${badNames}`;
+    } else if (validValues.length === 0) {
+      nextErrs.values = `请至少填写一项有效的${REPORT_TYPE_LABELS[reportType]}指标实测值`;
+    }
+
+    if (nextErrs.reportDate || nextErrs.values) {
+      setSaveErrors(nextErrs);
+      return;
+    }
+    setSaveErrors({ invalidIndices: [] });
+
+    if (!editId) {
+      const latestReports = await listReports(selectedProfileId);
+      setExistingReportsForProfile(latestReports);
+      const dupMatch = findDuplicateReportCandidate(
+        {
+          profileId: selectedProfileId,
+          reportDate: reportDate.trim(),
+          reportType,
+          sourceFileName,
+          values: validValues,
+        },
+        latestReports
+      );
+      if (dupMatch) {
+        setDuplicatePrompt({ match: dupMatch, validValues });
+        return;
+      }
+    }
+
+    await commitReportSave(validValues);
   };
 
   const usedCodes = new Set(rows.map((r) => r.indicatorCode));
@@ -1123,6 +1209,35 @@ export default function ImportReportScreen() {
                 </Text>
               </Pressable>
             )}
+          </View>
+        )}
+
+        {!parsing && duplicateMatchHint && (
+          <View
+            style={[
+              styles.dupWarningBox,
+              { backgroundColor: '#FFFBEB', borderColor: '#F59E0B' },
+            ]}>
+            <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 7 }}>
+              <Ionicons name="warning-outline" size={16} color="#D97706" style={{ marginTop: 1 }} />
+              <View style={{ flex: 1, gap: 3 }}>
+                <Text style={{ fontSize: 12, fontWeight: '800', color: '#92400E' }}>
+                  检测到疑似重复报告（{duplicateMatchHint.existing.reportDate} ·{' '}
+                  {duplicateMatchHint.existing.hospitalName || '医院门诊检验科'}）
+                </Text>
+                <Text style={{ fontSize: 11, lineHeight: 16, color: '#B45309' }}>
+                  已有报告包含 {duplicateMatchHint.existing.values.length} 项指标（其中{' '}
+                  {duplicateMatchHint.sameValueCount} 项与本次数值完全一致），点击底部保存时可选择覆盖更新或取消重复导入。
+                </Text>
+              </View>
+            </View>
+            <Pressable
+              onPress={() => router.push(`/report/${duplicateMatchHint.existing.id}`)}
+              style={{ alignSelf: 'flex-start', marginLeft: 23 }}>
+              <Text style={{ fontSize: 12, fontWeight: '700', color: '#B45309' }}>
+                查看已有报告详情 →
+              </Text>
+            </Pressable>
           </View>
         )}
 
@@ -1902,6 +2017,129 @@ export default function ImportReportScreen() {
         </KeyboardModalContainer>
       </Modal>
 
+      {/* Duplicate Report Guard Modal */}
+      <Modal
+        visible={duplicatePrompt !== null}
+        animationType="fade"
+        transparent
+        onRequestClose={() => setDuplicatePrompt(null)}>
+        <View style={[styles.modalOverlay, { justifyContent: 'center', padding: 20 }]}>
+          <Pressable
+            style={StyleSheet.absoluteFill}
+            onPress={() => setDuplicatePrompt(null)}
+          />
+          {duplicatePrompt ? (
+            <View
+              style={[
+                styles.modalCard,
+                {
+                  backgroundColor: palette.card,
+                  borderRadius: 20,
+                  gap: 12,
+                },
+              ]}>
+              <View style={styles.modalHeader}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}>
+                  <Ionicons name="copy-outline" size={20} color="#D97706" />
+                  <Text style={[styles.modalTitle, { color: palette.text }]}>发现疑似重复报告</Text>
+                </View>
+                <Pressable onPress={() => setDuplicatePrompt(null)} hitSlop={8}>
+                  <Ionicons name="close" size={22} color={palette.textSecondary} />
+                </Pressable>
+              </View>
+
+              <View
+                style={[
+                  styles.dupSummaryCard,
+                  { backgroundColor: palette.cardAlt, borderColor: palette.border },
+                ]}>
+                <Text style={{ fontSize: 13, fontWeight: '800', color: palette.text }}>
+                  已有记录：{duplicatePrompt.match.existing.reportDate} ·{' '}
+                  {duplicatePrompt.match.existing.hospitalName || '医院门诊检验科'}
+                </Text>
+                <Text style={{ fontSize: 12, color: palette.textSecondary, lineHeight: 18 }}>
+                  分类：【
+                  {REPORT_TYPE_LABELS[
+                    normalizeReportType(duplicatePrompt.match.existing.reportType)
+                  ]}
+                  】 · 共 {duplicatePrompt.match.existing.values.length} 项指标（与本次重合{' '}
+                  {duplicatePrompt.match.overlapCount} 项，其中{' '}
+                  {duplicatePrompt.match.sameValueCount} 项数值完全一致）
+                </Text>
+                {duplicatePrompt.match.existing.sourceFileName ? (
+                  <Text style={{ fontSize: 11, color: palette.textMuted }}>
+                    原导入来源：{duplicatePrompt.match.existing.sourceFileName}
+                  </Text>
+                ) : null}
+              </View>
+
+              <Text style={{ fontSize: 12, color: palette.textSecondary, lineHeight: 18 }}>
+                保存两份完全相同的报告会导致趋势折线图同日重复及统计异常，请选择处理方式：
+              </Text>
+
+              <View style={{ gap: 8 }}>
+                <Pressable
+                  onPress={() => {
+                    const { match, validValues } = duplicatePrompt;
+                    setDuplicatePrompt(null);
+                    void commitReportSave(validValues, match.existing);
+                  }}
+                  style={[styles.conflictActionBtn, { backgroundColor: palette.primary }]}>
+                  <Text style={{ color: '#FFFFFF', fontSize: 13, fontWeight: '800' }}>
+                    覆盖更新原报告（推荐，不重复记录）
+                  </Text>
+                </Pressable>
+
+                <Pressable
+                  onPress={() => {
+                    const { validValues } = duplicatePrompt;
+                    setDuplicatePrompt(null);
+                    void commitReportSave(validValues);
+                  }}
+                  style={[
+                    styles.conflictActionBtn,
+                    {
+                      backgroundColor: palette.cardAlt,
+                      borderWidth: 1,
+                      borderColor: palette.border,
+                    },
+                  ]}>
+                  <Text style={{ color: palette.text, fontSize: 13, fontWeight: '700' }}>
+                    仍保留两份，继续新增报告
+                  </Text>
+                </Pressable>
+
+                <Pressable
+                  onPress={() => {
+                    setDuplicatePrompt(null);
+                    router.back();
+                  }}
+                  style={[
+                    styles.conflictActionBtn,
+                    {
+                      backgroundColor: '#FEF2F2',
+                      borderWidth: 1,
+                      borderColor: '#FECACA',
+                    },
+                  ]}>
+                  <Text style={{ color: '#B91C1C', fontSize: 13, fontWeight: '700' }}>
+                    放弃本次导入，直接返回
+                  </Text>
+                </Pressable>
+
+                <Pressable
+                  onPress={() => setDuplicatePrompt(null)}
+                  style={[styles.conflictActionBtn, { paddingVertical: 8 }]}>
+                  <Text style={{ color: palette.textMuted, fontSize: 12, fontWeight: '700' }}>
+                    继续留在本页修改日期或指标
+                  </Text>
+                </Pressable>
+              </View>
+            </View>
+          ) : null}
+        </View>
+      </Modal>
+
       {/* Category Switch Conflict Resolution Modal */}
       <Modal
         visible={typeConflictPrompt !== null}
@@ -2171,6 +2409,18 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     borderRadius: 9,
     borderWidth: 1,
+  },
+  dupWarningBox: {
+    padding: 10,
+    borderRadius: 10,
+    borderWidth: 1,
+    gap: 5,
+  },
+  dupSummaryCard: {
+    padding: 11,
+    borderRadius: 11,
+    borderWidth: 1,
+    gap: 3,
   },
   rawPreview: {
     marginTop: 6,

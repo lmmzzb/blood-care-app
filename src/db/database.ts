@@ -25,6 +25,7 @@ export {
   createId,
   evaluateBloodDrawHoldWarning,
   filterByProfile,
+  findDuplicateReportCandidate,
   findNearestEventForDate,
   formatDateStr,
   formatMedicationDosageSummary,
@@ -41,7 +42,12 @@ export {
   resolveSavedReportType,
   roundStockQty,
 } from '@/db/shared';
-export type { EventRelationSummary, MedicationStockForecast } from '@/db/shared';
+export type {
+  DuplicateReportCandidateInput,
+  DuplicateReportMatch,
+  EventRelationSummary,
+  MedicationStockForecast,
+} from '@/db/shared';
 
 export const initDatabase = storageDriver.initDatabase;
 export const seedDemoData = storageDriver.seedDemoData;
