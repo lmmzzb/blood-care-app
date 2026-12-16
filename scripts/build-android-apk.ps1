@@ -23,10 +23,18 @@ if (-not (Test-Path $env:ANDROID_HOME)) {
 
 $AndroidDir = Join-Path $ProjectRoot 'android'
 $HasAndroidDir = Test-Path $AndroidDir
+$WidgetConfigFile = Join-Path $AndroidDir 'app\src\main\expo-widgets-layout-registry.config.json'
+$AppJsonFile = Join-Path $ProjectRoot 'app.json'
+$AppJsonRaw = Get-Content $AppJsonFile -Raw -Encoding UTF8
+$AndroidWidgetsConfigured = $AppJsonRaw -match '"enableAndroid"\s*:\s*true'
+$MissingWidgetPrebuild = $AndroidWidgetsConfigured -and -not (Test-Path $WidgetConfigFile)
+$ConfigNewerThanPrebuild = $HasAndroidDir -and (Test-Path $WidgetConfigFile) -and (
+  (Get-Item $AppJsonFile).LastWriteTime -gt (Get-Item $WidgetConfigFile).LastWriteTime
+)
 
 if ($Fast) {
-  if (-not $HasAndroidDir) {
-    throw 'android/ directory not found. Cannot run fast incremental build; run "npm run apk" first.'
+  if (-not $HasAndroidDir -or $MissingWidgetPrebuild) {
+    throw 'android/ directory or widget native config is out of date. Run "npm run apk" (without -Fast) first.'
   }
   if (-not (Test-Path (Join-Path $AndroidDir 'local.properties'))) {
     & node (Join-Path $PSScriptRoot 'sync-android-config.js')
@@ -35,8 +43,8 @@ if ($Fast) {
     }
   }
 } else {
-  if (-not $HasAndroidDir) {
-    Write-Host '[build-android-apk] android/ not found, running expo prebuild...'
+  if (-not $HasAndroidDir -or $MissingWidgetPrebuild -or $ConfigNewerThanPrebuild) {
+    Write-Host '[build-android-apk] Running expo prebuild for Android native & widget config...'
     Push-Location $ProjectRoot
     try {
       & npx.cmd expo prebuild --platform android --no-install
