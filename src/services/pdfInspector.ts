@@ -10,6 +10,7 @@ export interface PdfInspectionResult {
   extractedText: string;
   embeddedJpegBase64: string | null;
   embeddedImage: EmbeddedImageAsset | null;
+  imageCount: number;
   diagnostics: string;
   pageCount: number;
   isEncrypted: boolean;
@@ -1502,6 +1503,7 @@ export function inspectPdfBytes(bytes: Uint8Array): PdfInspectionResult {
     extractedText: pageLines.join('\n').trim(),
     embeddedJpegBase64: embeddedImage?.mimeType === 'image/jpeg' ? embeddedImage.base64 : null,
     embeddedImage,
+    imageCount: imageObjs.length,
     diagnostics,
     pageCount,
     isEncrypted: hasEncrypt,

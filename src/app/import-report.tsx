@@ -4,7 +4,7 @@ import { File } from 'expo-file-system';
 import { Image } from 'expo-image';
 import * as ImagePicker from 'expo-image-picker';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -164,6 +164,14 @@ export default function ImportReportScreen() {
   const [extractedPreview, setExtractedPreview] = useState<string>('');
   const [showRawText, setShowRawText] = useState(false);
   const [aiEnabled, setAiEnabled] = useState(false);
+  const [aiReadyToUse, setAiReadyToUse] = useState(false);
+  const [aiSuggestedHint, setAiSuggestedHint] = useState(false);
+  const lastImportSourceRef = useRef<
+    | { kind: 'pdf'; bytes: Uint8Array }
+    | { kind: 'image'; base64: string; mimeType: string }
+    | { kind: 'text'; text: string }
+    | null
+  >(null);
 
   const handleProgressUpdate = (update: OcrProgressUpdate) => {
     if (typeof update === 'string') {
@@ -218,7 +226,13 @@ export default function ImportReportScreen() {
 
   useFocusEffect(
     useCallback(() => {
-      getAISettings().then((s) => setAiEnabled(s.enabled));
+      getAISettings().then((s) => {
+        setAiEnabled(s.enabled);
+        setAiReadyToUse(s.enabled && Boolean(s.apiKey.trim()));
+      });
+      getCustomIndicators().then((customs) => {
+        setCustomIndicators(customs);
+      });
     }, [])
   );
 
@@ -276,11 +290,17 @@ export default function ImportReportScreen() {
     hospitalName: string;
     values: ReportValueInput[];
     extractedText?: string;
+    summaryNote?: string;
+    aiSuggested?: boolean;
     warning?: string;
   }) => {
     if (result.reportDate) setReportDate(result.reportDate);
     if (result.hospitalName) setHospitalName(result.hospitalName);
     if (result.extractedText !== undefined) setExtractedPreview(result.extractedText);
+    if (result.summaryNote) {
+      const noteText = result.summaryNote;
+      setPatientNote((prev) => (prev.trim() ? prev : noteText));
+    }
     const detectedType =
       result.values.length > 0
         ? inferReportTypeFromValues(result.values, customIndicators)
@@ -292,13 +312,74 @@ export default function ImportReportScreen() {
         setPinned(true);
       }
     }
+    setAiSuggestedHint(Boolean(result.aiSuggested) || result.values.length === 0);
     setRows(toEditableRows(result.values));
     setStatusMessage(
       result.warning ??
         (result.values.length > 0
           ? `已自动归类为【${REPORT_TYPE_LABELS[detectedType]}】，识别出 ${result.values.length} 项指标，请核对数值后点击保存。`
-          : '未识别到有效指标，请手动添加或调整文本。')
+          : '未识别到有效指标（如属非标准或专病复杂报告，建议前往「设置」开启 AI 识别，也可手动添加指标）。')
     );
+  };
+
+  const runPdfParse = async (bytes: Uint8Array) => {
+    setParsing(true);
+    setProgressPct(8);
+    setProgressStage('prepare');
+    setStatusMessage('正在读取并解析 PDF 报告...');
+    try {
+      const [aiSettings, latestCustoms] = await Promise.all([
+        getAISettings(),
+        getCustomIndicators(),
+      ]);
+      setCustomIndicators(latestCustoms);
+      setAiEnabled(aiSettings.enabled);
+      setAiReadyToUse(aiSettings.enabled && Boolean(aiSettings.apiKey.trim()));
+      const result = await parsePdfDocument(bytes, aiSettings, handleProgressUpdate, latestCustoms);
+      setProgressPct(100);
+      setProgressStage('parse');
+      applyParsedResult(result);
+    } catch (err) {
+      setStatusMessage(`PDF 读取失败：${err instanceof Error ? err.message : '未知错误'}`);
+    } finally {
+      setParsing(false);
+    }
+  };
+
+  const runImageParse = async (base64Data: string, mimeType: string) => {
+    const [aiSettings, latestCustoms] = await Promise.all([
+      getAISettings(),
+      getCustomIndicators(),
+    ]);
+    setCustomIndicators(latestCustoms);
+    setAiEnabled(aiSettings.enabled);
+    setAiReadyToUse(aiSettings.enabled && Boolean(aiSettings.apiKey.trim()));
+    setParsing(true);
+    setProgressPct(10);
+    setProgressStage('prepare');
+    setStatusMessage(
+      aiSettings.enabled
+        ? '正在调用外部 AI 模型识别化验单图片...'
+        : '正在准备本地开源 OCR 引擎...'
+    );
+    try {
+      const parsed = await parseReportImageWithSettings(
+        {
+          base64: base64Data,
+          mimeType,
+        },
+        aiSettings,
+        handleProgressUpdate,
+        latestCustoms
+      );
+      setProgressPct(100);
+      setProgressStage('parse');
+      applyParsedResult(parsed);
+    } catch (err) {
+      setStatusMessage(`图片识别失败：${err instanceof Error ? err.message : '未知错误'}`);
+    } finally {
+      setParsing(false);
+    }
   };
 
   const handlePickPdf = async () => {
@@ -312,10 +393,6 @@ export default function ImportReportScreen() {
       const asset = picked.assets[0];
       setSourceType('pdf');
       setSourceFileName(asset.name);
-      setParsing(true);
-      setProgressPct(8);
-      setProgressStage('prepare');
-      setStatusMessage('正在读取并解析 PDF 报告...');
 
       let bytes: Uint8Array;
       if (Platform.OS === 'web') {
@@ -329,16 +406,10 @@ export default function ImportReportScreen() {
         bytes = await new File(asset.uri).bytes();
       }
 
-      const aiSettings = await getAISettings();
-      setAiEnabled(aiSettings.enabled);
-      const result = await parsePdfDocument(bytes, aiSettings, handleProgressUpdate);
-      setProgressPct(100);
-      setProgressStage('parse');
-      applyParsedResult(result);
+      lastImportSourceRef.current = { kind: 'pdf', bytes };
+      await runPdfParse(bytes);
     } catch (err) {
       setStatusMessage(`PDF 读取失败：${err instanceof Error ? err.message : '未知错误'}`);
-    } finally {
-      setParsing(false);
     }
   };
 
@@ -384,46 +455,26 @@ export default function ImportReportScreen() {
         );
       }
 
-      const aiSettings = await getAISettings();
-      setAiEnabled(aiSettings.enabled);
-
       if (!base64Data) {
         setStatusMessage('已将化验单原图留档至本报告，但未能读取图片像素数据，请重试或手动录入。');
         return;
       }
 
-      setParsing(true);
-      setProgressPct(10);
-      setProgressStage('prepare');
-      setStatusMessage(
-        aiSettings.enabled
-          ? '正在调用外部 AI 视觉模型识别化验单图片...'
-          : '正在准备本地开源 OCR 引擎...'
-      );
-      const parsed = await parseReportImageWithSettings(
-        {
-          base64: base64Data,
-          mimeType: asset.mimeType ?? 'image/jpeg',
-        },
-        aiSettings,
-        handleProgressUpdate
-      );
-      setProgressPct(100);
-      setProgressStage('parse');
-      applyParsedResult(parsed);
+      const mimeType = asset.mimeType ?? 'image/jpeg';
+      lastImportSourceRef.current = { kind: 'image', base64: base64Data, mimeType };
+      await runImageParse(base64Data, mimeType);
     } catch (err) {
       setStatusMessage(`图片识别失败：${err instanceof Error ? err.message : '未知错误'}`);
-    } finally {
-      setParsing(false);
     }
   };
 
   const handleParseText = async (inputText: string) => {
     const clean = inputText.trim();
     if (!clean) {
-      Alert.alert('提示', '请先输入或粘贴血常规化验单文本');
+      Alert.alert('提示', '请先输入或粘贴检验报告单文本');
       return;
     }
+    lastImportSourceRef.current = { kind: 'text', text: clean };
     setTextModalOpen(false);
     setSourceType('text');
     setSourceFileName('文本粘贴解析');
@@ -433,31 +484,83 @@ export default function ImportReportScreen() {
     setStatusMessage('正在解析化验单文本...');
 
     try {
-      const aiSettings = await getAISettings();
+      const [aiSettings, latestCustoms] = await Promise.all([
+        getAISettings(),
+        getCustomIndicators(),
+      ]);
+      setCustomIndicators(latestCustoms);
       setAiEnabled(aiSettings.enabled);
-      if (aiSettings.enabled && aiSettings.apiKey.trim()) {
-        try {
-          setProgressPct(55);
-          setProgressStage('recognize');
-          setStatusMessage('正在调用外部 AI 模型解析文本...');
-          const aiParsed = await callOpenAICompatibleParser(aiSettings, { text: clean });
-          if (aiParsed.values.length > 0) {
-            setProgressPct(100);
-            setProgressStage('parse');
-            applyParsedResult({ ...aiParsed, extractedText: clean });
-            return;
+      setAiReadyToUse(aiSettings.enabled && Boolean(aiSettings.apiKey.trim()));
+      let aiWarning: string | undefined;
+      if (aiSettings.enabled) {
+        if (aiSettings.apiKey.trim()) {
+          try {
+            setProgressPct(55);
+            setProgressStage('recognize');
+            setStatusMessage('正在调用外部 AI 模型解析文本...');
+            const aiParsed = await callOpenAICompatibleParser(
+              aiSettings,
+              { text: clean },
+              latestCustoms
+            );
+            if (aiParsed.values.length > 0 || aiParsed.summaryNote) {
+              setProgressPct(100);
+              setProgressStage('parse');
+              applyParsedResult({
+                ...aiParsed,
+                extractedText: clean,
+                warning:
+                  aiParsed.values.length === 0
+                    ? 'AI 已读取该文本，但未提取到定量数值（已回填结论备注，请核对或手动添加指标）。'
+                    : undefined,
+              });
+              return;
+            }
+          } catch (err) {
+            aiWarning = `外部 AI 解析失败，已降级为本地规则解析（${err instanceof Error ? err.message : '网络异常'}）`;
           }
-        } catch {
-          // Fallback silently to local parser
+        } else {
+          aiWarning = '已开启外部 AI 识别但尚未填写 API Key，已改用本地规则解析。';
         }
       }
       setProgressPct(80);
       setProgressStage('parse');
-      const localParsed = parseCbcTextToValues(clean);
+      const localParsed = parseCbcTextToValues(clean, latestCustoms);
       setProgressPct(100);
-      applyParsedResult({ ...localParsed, extractedText: clean });
+      applyParsedResult({
+        ...localParsed,
+        extractedText: clean,
+        aiSuggested: localParsed.values.length === 0 && !aiSettings.enabled,
+        warning:
+          localParsed.values.length === 0
+            ? aiWarning ??
+              (aiSettings.enabled
+                ? '已读取文本，但未能提取到定量指标，请手动添加或调整文本。'
+                : '未能从粘贴文本中自动匹配到内置标准指标（如属分子病理、骨髓形态、流式 MRD 或非标准版式报告，建议前往「设置」开启 AI 识别，或手动添加指标）。')
+            : aiWarning,
+      });
     } finally {
       setParsing(false);
+    }
+  };
+
+  const handleRetryWithEnabledAi = async () => {
+    const src = lastImportSourceRef.current;
+    if (!src || parsing) return;
+    const aiSettings = await getAISettings();
+    setAiEnabled(aiSettings.enabled);
+    const ready = aiSettings.enabled && Boolean(aiSettings.apiKey.trim());
+    setAiReadyToUse(ready);
+    if (!ready) {
+      router.push('/settings');
+      return;
+    }
+    if (src.kind === 'pdf') {
+      await runPdfParse(src.bytes);
+    } else if (src.kind === 'image') {
+      await runImageParse(src.base64, src.mimeType);
+    } else {
+      await handleParseText(src.text);
     }
   };
 
@@ -1000,10 +1103,23 @@ export default function ImportReportScreen() {
             <Text style={[styles.statusText, { color: palette.textSecondary }]}>
               {statusMessage}
             </Text>
-            {statusMessage.includes('设置') && (
+            {aiSuggestedHint && aiReadyToUse && lastImportSourceRef.current ? (
+              <Pressable
+                onPress={() => void handleRetryWithEnabledAi()}
+                style={[
+                  styles.aiRetryBtn,
+                  { backgroundColor: palette.infoSoft, borderColor: palette.info },
+                ]}>
+                <Ionicons name="sparkles" size={14} color={palette.info} />
+                <Text style={{ color: palette.info, fontWeight: '800', fontSize: 13 }}>
+                  使用已开启的 AI 重新识别当前报告
+                </Text>
+              </Pressable>
+            ) : null}
+            {(aiSuggestedHint || statusMessage.includes('设置')) && (
               <Pressable onPress={() => router.push('/settings')} style={{ marginTop: 6 }}>
                 <Text style={{ color: palette.primary, fontWeight: '700', fontSize: 13 }}>
-                  前往「设置」调整识别配置 →
+                  {aiReadyToUse ? '前往「设置」调整 AI 接口配置 →' : '前往「设置」开启 / 配置 AI 识别 →'}
                 </Text>
               </Pressable>
             )}
@@ -1476,7 +1592,7 @@ export default function ImportReportScreen() {
                 value={pastedText}
                 onChangeText={setPastedText}
                 multiline
-                placeholder="粘贴血常规、肝肾功或凝血化验单文字..."
+                placeholder="粘贴血常规、生化、骨髓、流式MRD或基因检测报告文字..."
                 placeholderTextColor={palette.textMuted}
                 style={[
                   styles.pasteBox,
@@ -2045,6 +2161,17 @@ const styles = StyleSheet.create({
   },
   statusBox: { padding: 10, borderRadius: 10 },
   statusText: { fontSize: 12, lineHeight: 18 },
+  aiRetryBtn: {
+    marginTop: 8,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    borderRadius: 9,
+    borderWidth: 1,
+  },
   rawPreview: {
     marginTop: 6,
     padding: 10,

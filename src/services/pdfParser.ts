@@ -38,6 +38,8 @@ export interface ParsedReportResult {
   values: ReportValueInput[];
   extractedText: string;
   parseMethod: 'ai_vision' | 'ai_text' | 'local_text' | 'local_ocr';
+  summaryNote?: string;
+  aiSuggested?: boolean;
   warning?: string;
 }
 
@@ -185,14 +187,41 @@ function matchBareLeukocyteByUnit(
   return undefined;
 }
 
-export function parseCbcTextToValues(rawText: string): {
+const REFERENCE_LITERATURE_HEADER_RE =
+  /^\s*(?:以下信息来自(?:相关)?指南及文献|参考文献\s*[：:]?$|声明\s*[：:]$)/;
+
+/**
+ * Truncate trailing guideline/literature/disclaimer boilerplate when enough main report text precedes it,
+ * preventing reference percentages (e.g. "NPM1 28-35%") from being misread as patient test results.
+ */
+function stripReferenceLiteratureSection(rawText: string): string {
+  const lines = rawText.split(/\r?\n/);
+  const kept: string[] = [];
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (REFERENCE_LITERATURE_HEADER_RE.test(trimmed)) {
+      const prefixLen = kept.join('').replace(/\s+/g, '').length;
+      if (prefixLen >= 25) {
+        break;
+      }
+    }
+    kept.push(line);
+  }
+  return kept.join('\n');
+}
+
+export function parseCbcTextToValues(
+  rawText: string,
+  customDefs?: CustomIndicatorDef[]
+): {
   reportDate: string;
   hospitalName: string;
   values: ReportValueInput[];
 } {
   const reportDate = extractReportDate(rawText);
   const hospitalName = extractHospitalName(rawText);
-  const lines = rawText
+  const mainBodyText = stripReferenceLiteratureSection(rawText);
+  const lines = mainBodyText
     .split(/\r?\n/)
     .map((l) => normalizeReportLine(l))
     .filter(Boolean)
@@ -235,7 +264,7 @@ export function parseCbcTextToValues(rawText: string): {
           !isLikelyUnitOrRangeOnly(candClean) &&
           Boolean(
             matchBareLeukocyteByUnit(candSplit.labelPart, candClean, matchedByCode) ??
-              matchIndicatorByName(candSplit.labelPart, undefined, candClean)
+              matchIndicatorByName(candSplit.labelPart, customDefs, candClean)
           );
         if (candIsIndicator) break;
         lookaheadParts.push(candClean);
@@ -257,7 +286,7 @@ export function parseCbcTextToValues(rawText: string): {
 
     const def =
       matchBareLeukocyteByUnit(labelPart, rangeSource, matchedByCode) ??
-      matchIndicatorByName(labelPart, undefined, rangeSource);
+      matchIndicatorByName(labelPart, customDefs, rangeSource);
     if (!def || matchedByCode.has(def.code)) continue;
 
     if (consumedUntil > idx && valueSource) {
@@ -356,26 +385,28 @@ export function parseCbcTextToValues(rawText: string): {
 const AI_JSON_SCHEMA_INSTRUCTION = `严格返回纯 JSON（不要输出 Markdown 标题、表格、代码块或多余解释），格式如下：
 {
   "reportDate": "YYYY-MM-DD",
-  "hospitalName": "医院名称，若无则填空字符串",
+  "hospitalName": "医院或检测机构名称，若无则填空字符串",
+  "summaryNote": "1-2句核心文字结论/免疫表型/突变定性/形态学意见摘要（如：检测到FLT3-ITD突变HIGH+、AR值0.546；或可见27.02%异常原始幼稚髓细胞；无明确结论则填空字符串）",
   "indicators": [
     {
-      "code": "标准英文缩写代码，如 WBC, NEUT_PCT, LYMPH_PCT, MONO_PCT, EOS_PCT, BASO_PCT, NEUT_ABS, LYMPH_ABS, MONO_ABS, EOS_ABS, BASO_ABS, RBC, HGB, HCT, MCV, MCH, MCHC, RDW_CV, RDW_SD, RET_PCT, RET_ABS, FERR, PLT, MPV, PDW, PCT(血小板压积%), P_LCR, CRP, HS_CRP, ESR, SAA, ALT, AST, GGT, ALP, TBIL, DBIL, IBIL, TP, ALB, PA, LDH, CREA, UREA, UA, K, NA, CL, MG, CA, PHOS, CSA_C0, CSA_C2, FK506_C0, SIRO_C0, VORI_C0, POSA_C0, PROCAL(降钙素原ng/mL), IL6, CMV_DNA, EBV_DNA, BKV_DNA, G_TEST, GM_TEST, BM_BLAST_PCT, PB_BLAST_PCT, BM_GRAN_PCT, BM_ERY_PCT, BM_LYMPH_PCT, BM_GE_RATIO, BM_MEG_COUNT, MRD_FLOW, PB_MRD_FLOW, MRD_CD34_PCT, WT1_PCT, FLT3_ITD, BCR_ABL_PCT, RUNX1_RUNX1T1, CBFB_MYH11, PML_RARA, NPM1_PCT, KMT2A_MLL, CHIMERISM_TOTAL, CHIMERISM_T, CHIMERISM_B, CHIMERISM_NK, PT, INR, APTT, FIB, D_DIMER，其它项目请保留化验单上的英文缩写",
+      "code": "标准英文缩写代码，如 WBC, NEUT_PCT, LYMPH_PCT, MONO_PCT, EOS_PCT, BASO_PCT, NEUT_ABS, LYMPH_ABS, MONO_ABS, EOS_ABS, BASO_ABS, RBC, HGB, HCT, MCV, MCH, MCHC, RDW_CV, RDW_SD, RET_PCT, RET_ABS, FERR, PLT, MPV, PDW, PCT(血小板压积%), P_LCR, CRP, HS_CRP, ESR, SAA, ALT, AST, GGT, ALP, TBIL, DBIL, IBIL, TP, ALB, PA, LDH, CREA, UREA, UA, K, NA, CL, MG, CA, PHOS, CSA_C0, CSA_C2, FK506_C0, SIRO_C0, VORI_C0, POSA_C0, PROCAL(降钙素原ng/mL), IL6, CMV_DNA, EBV_DNA, BKV_DNA, G_TEST, GM_TEST, BM_BLAST_PCT, PB_BLAST_PCT, BM_GRAN_PCT, BM_ERY_PCT, BM_LYMPH_PCT, BM_GE_RATIO, BM_MEG_COUNT, MRD_FLOW, PB_MRD_FLOW, MRD_CD34_PCT, WT1_PCT, FLT3_ITD, BCR_ABL_PCT, RUNX1_RUNX1T1, CBFB_MYH11, PML_RARA, NPM1_PCT, KMT2A_MLL, CHIMERISM_TOTAL, CHIMERISM_T, CHIMERISM_B, CHIMERISM_NK, PT, INR, APTT, FIB, D_DIMER；其余医院特有项目或甲功/免疫/尿检等请保留化验单上的英文缩写或规范大写代码",
       "name": "中文指标名称",
-      "value": 数值(number，若为<500、<0.01%或阴性/未检出填0),
+      "value": 数值(number，若为<500、<0.01%或阴性/未检出填0；若为粒红比0.3:1取冒号前数值0.3；若定量写在结果解释句中如AR值0.546或可见27.02%异常原始细胞也请提取),
       "unit": "单位",
       "refLow": 参考下限(number或null),
       "refHigh": 参考上限(number或null)
     }
   ]
 }
-注意：只提取化验单上真实存在的结果（如遇到 ----- 或未测项请跳过；注意区分血小板压积 PCT(%) 与降钙素原 PROCAL(ng/mL)），不要臆造数据。`;
+注意：只提取患者本次真实检测结果（遇到 ----- 或未测项请跳过；忽略报告后附带的参考文献/指南科普统计数据；注意区分血小板压积 PCT(%) 与降钙素原 PROCAL(ng/mL)；多列骨髓形态单请优先提取髓片结果），不要臆造数据。`;
 
-const AI_SYSTEM_PROMPT = `你是专业的血液内科（含血常规、肝肾电解质、免疫抑制剂血药浓度、CMV/EBV病原学、骨髓/外周血细胞形态、流式MRD、白血病融合/突变基因定量如WT1/FLT3-ITD、移植供者嵌合率STR、凝血）检验报告结构化提取助手。
-请从用户提供的化验单文本或图片中提取检验信息，${AI_JSON_SCHEMA_INSTRUCTION}`;
+const AI_SYSTEM_PROMPT = `你是专业的临床检验与血液内科报告（涵盖血常规、生化肝肾电解质、免疫抑制剂血药浓度、CMV/EBV病原学、骨髓/外周血细胞形态、流式MRD、分子病理/基因定量如FLT3-ITD/WT1/融合基因、移植供者嵌合率STR、凝血功能以及甲功/免疫等各类化验单）结构化提取助手。
+无论医院或第三方检验机构的报告排版如何变化，请准确识别并返回结构化 JSON：${AI_JSON_SCHEMA_INSTRUCTION}`;
 
 interface RawAIResponse {
   reportDate?: string;
   hospitalName?: string;
+  summaryNote?: string;
   indicators?: Array<{
     code?: string;
     name?: string;
@@ -417,20 +448,24 @@ function tryParseAiJson(rawContent: string): RawAIResponse | null {
   return null;
 }
 
-function normalizeAiJsonOutput(rawContent: string): {
+function normalizeAiJsonOutput(
+  rawContent: string,
+  customDefs?: CustomIndicatorDef[]
+): {
   reportDate: string;
   hospitalName: string;
+  summaryNote: string;
   values: ReportValueInput[];
 } {
   const parsed = tryParseAiJson(rawContent);
   if (!parsed) {
     console.warn('[pdfParser] AI 未返回标准 JSON，尝试通过 Markdown/文本规则解析');
-    const fallback = parseCbcTextToValues(rawContent);
+    const fallback = parseCbcTextToValues(rawContent, customDefs);
     if (fallback.values.length > 0) {
-      return fallback;
+      return { ...fallback, summaryNote: '' };
     }
     throw new Error(
-      `AI 返回内容无法解析为血常规指标（片段：${rawContent.trim().slice(0, 100)}）`
+      `AI 返回内容无法解析为检验指标（片段：${rawContent.trim().slice(0, 100)}）`
     );
   }
 
@@ -453,8 +488,8 @@ function normalizeAiJsonOutput(rawContent: string): {
         : item.code;
 
     const def =
-      (normalizedCodeHint ? getIndicatorDef(normalizedCodeHint) : undefined) ??
-      (item.name ? matchIndicatorByName(item.name, undefined, item.unit) : undefined);
+      (normalizedCodeHint ? getIndicatorDef(normalizedCodeHint, customDefs) : undefined) ??
+      (item.name ? matchIndicatorByName(item.name, customDefs, item.unit) : undefined);
 
     const code = def?.code ?? (item.code?.toUpperCase() || item.name || 'UNKNOWN');
     if (dedup.has(code)) continue;
@@ -481,31 +516,44 @@ function normalizeAiJsonOutput(rawContent: string): {
   return {
     reportDate: validDate,
     hospitalName: parsed.hospitalName?.trim() || '',
+    summaryNote: parsed.summaryNote?.trim() || '',
     values: Array.from(dedup.values()),
   };
 }
 
+function buildCustomIndicatorHint(customDefs?: CustomIndicatorDef[]): string {
+  if (!customDefs || customDefs.length === 0) return '';
+  const list = customDefs
+    .slice(0, 20)
+    .map((c) => `${c.code}(${c.nameCn})`)
+    .join('、');
+  return `\n用户自定义指标参考：${list}。`;
+}
+
 export async function callOpenAICompatibleParser(
   settings: AISettings,
-  input: { text?: string; imageBase64?: string; mimeType?: string }
-): Promise<{ reportDate: string; hospitalName: string; values: ReportValueInput[] }> {
+  input: { text?: string; imageBase64?: string; mimeType?: string },
+  customDefs?: CustomIndicatorDef[]
+): Promise<{ reportDate: string; hospitalName: string; summaryNote: string; values: ReportValueInput[] }> {
   const baseUrl = settings.apiBaseUrl.replace(/\/+$/, '');
   if (!settings.apiKey.trim()) {
     throw new Error('尚未配置 AI API Key');
   }
 
+  const customHint = buildCustomIndicatorHint(customDefs);
   const userContent: Array<Record<string, unknown>> = [];
   if (input.text) {
+    const cleanedText = stripReferenceLiteratureSection(input.text);
     userContent.push({
       type: 'text',
-      text: `请提取以下血常规化验单文本中的结构化指标，${AI_JSON_SCHEMA_INSTRUCTION}\n\n化验单文本：\n${input.text}`,
+      text: `请提取以下医学检验报告单文本中的报告日期、医院名称、核心结论及各项检测指标，${AI_JSON_SCHEMA_INSTRUCTION}${customHint}\n\n报告单文本：\n${cleanedText}`,
     });
   }
   if (input.imageBase64) {
     const mime = input.mimeType || 'image/jpeg';
     userContent.push({
       type: 'text',
-      text: `请识别这张血常规化验单图片中的报告日期、医院名称及各项指标数值，${AI_JSON_SCHEMA_INSTRUCTION}`,
+      text: `请识别这张医学检验报告单图片中的报告日期、医院名称、核心结论及各项检测指标数值，${AI_JSON_SCHEMA_INSTRUCTION}${customHint}`,
     });
     userContent.push({
       type: 'image_url',
@@ -546,13 +594,21 @@ export async function callOpenAICompatibleParser(
     throw new Error('AI 接口未返回有效内容');
   }
 
-  return normalizeAiJsonOutput(content);
+  return normalizeAiJsonOutput(content, customDefs);
+}
+
+function isLikelyUnsupportedVisionError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return /(?:400|404|415|422)|image_url|vision|multimodal|unsupported|not a multimodal|cannot read.*image/i.test(
+    msg
+  );
 }
 
 export async function parseReportImageWithSettings(
   input: { base64: string; mimeType?: string },
   aiSettings: AISettings,
-  onProgress?: LocalOcrProgressCallback
+  onProgress?: LocalOcrProgressCallback,
+  customDefs?: CustomIndicatorDef[]
 ): Promise<ParsedReportResult> {
   if (aiSettings.enabled) {
     if (!aiSettings.apiKey.trim()) {
@@ -562,6 +618,7 @@ export async function parseReportImageWithSettings(
         values: [],
         extractedText: '',
         parseMethod: 'ai_vision',
+        aiSuggested: true,
         warning:
           '已开启外部 AI 接口识别，但尚未填写 API Key。请前往「设置」填写 API Key，或关闭 AI 开关改用本地开源 OCR。',
       };
@@ -572,20 +629,66 @@ export async function parseReportImageWithSettings(
       percent: 45,
       message: '正在调用外部 AI 视觉模型识别化验单图片...',
     });
-    const aiResult = await callOpenAICompatibleParser(aiSettings, {
-      imageBase64: input.base64,
-      mimeType: input.mimeType ?? 'image/jpeg',
-    });
-    onProgress?.({
-      stage: 'parse',
-      percent: 96,
-      message: '正在整理 AI 识别结果...',
-    });
-    return {
-      ...aiResult,
-      extractedText: '（通过外部 AI 视觉模型从图片中识别）',
-      parseMethod: 'ai_vision',
-    };
+    try {
+      const aiResult = await callOpenAICompatibleParser(
+        aiSettings,
+        {
+          imageBase64: input.base64,
+          mimeType: input.mimeType ?? 'image/jpeg',
+        },
+        customDefs
+      );
+      onProgress?.({
+        stage: 'parse',
+        percent: 96,
+        message: '正在整理 AI 识别结果...',
+      });
+      return {
+        ...aiResult,
+        extractedText: '（通过外部 AI 视觉模型从图片中识别）',
+        parseMethod: 'ai_vision',
+        warning:
+          aiResult.values.length === 0
+            ? 'AI 已读取该图片，但未提取到定量检验数值（请查看上方备注结论或手动补充指标）。'
+            : undefined,
+      };
+    } catch (visionErr) {
+      if (!isLikelyUnsupportedVisionError(visionErr)) {
+        throw visionErr;
+      }
+      // If user configured a text-only LLM (e.g. DeepSeek), extract text locally via PP-OCRv6 first and pass text to AI
+      onProgress?.({
+        stage: 'prepare',
+        percent: 25,
+        message: '当前 AI 模型可能不支持直接识图，正在通过本地 OCR 提取文字后交给 AI 解析...',
+      });
+      const ocrOut = await recognizeImageWithLocalOcr(
+        {
+          base64: input.base64,
+          mimeType: input.mimeType ?? 'image/jpeg',
+        },
+        onProgress
+      );
+      const ocrText = ocrOut.text || ocrOut.fallbackText;
+      if (!ocrText.trim()) {
+        throw visionErr;
+      }
+      onProgress?.({
+        stage: 'recognize',
+        percent: 92,
+        message: '正在将 OCR 识别文本发送给 AI 整理结构化指标...',
+      });
+      const aiTextResult = await callOpenAICompatibleParser(
+        aiSettings,
+        { text: ocrText },
+        customDefs
+      );
+      return {
+        ...aiTextResult,
+        extractedText: ocrText,
+        parseMethod: 'ai_text',
+      };
+    }
   }
 
   const ocrOut = await recognizeImageWithLocalOcr(
@@ -596,10 +699,10 @@ export async function parseReportImageWithSettings(
     onProgress
   );
 
-  let parsed = parseCbcTextToValues(ocrOut.text);
+  let parsed = parseCbcTextToValues(ocrOut.text, customDefs);
   let usedText = ocrOut.text;
   if (parsed.values.length === 0 && ocrOut.fallbackText && ocrOut.fallbackText !== ocrOut.text) {
-    const fallbackParsed = parseCbcTextToValues(ocrOut.fallbackText);
+    const fallbackParsed = parseCbcTextToValues(ocrOut.fallbackText, customDefs);
     if (fallbackParsed.values.length > 0) {
       parsed = fallbackParsed;
       usedText = ocrOut.fallbackText;
@@ -610,9 +713,10 @@ export async function parseReportImageWithSettings(
     ...parsed,
     extractedText: usedText,
     parseMethod: 'local_ocr',
+    aiSuggested: parsed.values.length === 0,
     warning:
       parsed.values.length === 0
-        ? `已通过本地开源 OCR 识别出 ${ocrOut.detectionCount} 处文字块，但未能自动匹配到标准指标。请展开下方识别文本核对，或前往「设置」开启 AI 识别。`
+        ? `已通过本地开源 OCR 识别出 ${ocrOut.detectionCount} 处文字块，但未能自动匹配到内置标准指标（如属骨髓形态、流式 MRD、分子病理或非标准版式报告，建议前往「设置」开启 AI 识别；也可展开下方识别文本核对或手动添加）。`
         : undefined,
   };
 }
@@ -620,7 +724,8 @@ export async function parseReportImageWithSettings(
 export async function parsePdfDocument(
   bytes: Uint8Array,
   aiSettings: AISettings,
-  onProgress?: LocalOcrProgressCallback
+  onProgress?: LocalOcrProgressCallback,
+  customDefs?: CustomIndicatorDef[]
 ): Promise<ParsedReportResult> {
   const inspected = inspectPdfBytes(bytes);
   let extractedText = inspected.extractedText;
@@ -637,7 +742,7 @@ export async function parsePdfDocument(
   ): Promise<{
     result: ParsedReportResult | null;
     warning?: string;
-    meta?: { reportDate: string; hospitalName: string };
+    meta?: { reportDate: string; hospitalName: string; summaryNote?: string };
   }> => {
     if (text.length < 20) return { result: null };
     let warning: string | undefined;
@@ -650,13 +755,23 @@ export async function parsePdfDocument(
             percent: 55,
             message: '正在调用外部 AI 模型解析 PDF 文本...',
           });
-          const aiResult = await callOpenAICompatibleParser(aiSettings, { text });
+          const aiResult = await callOpenAICompatibleParser(aiSettings, { text }, customDefs);
           if (aiResult.values.length > 0) {
             return {
               result: {
                 ...aiResult,
                 extractedText: text,
                 parseMethod: 'ai_text',
+              },
+            };
+          }
+          if (aiResult.summaryNote) {
+            return {
+              result: null,
+              meta: {
+                reportDate: aiResult.reportDate,
+                hospitalName: aiResult.hospitalName,
+                summaryNote: aiResult.summaryNote,
               },
             };
           }
@@ -668,7 +783,7 @@ export async function parsePdfDocument(
       }
     }
 
-    const localResult = parseCbcTextToValues(text);
+    const localResult = parseCbcTextToValues(text, customDefs);
     const meta = { reportDate: localResult.reportDate, hospitalName: localResult.hospitalName };
     if (localResult.values.length > 0) {
       return {
@@ -692,9 +807,12 @@ export async function parsePdfDocument(
   let partialMeta = initialTextAttempt.meta ?? null;
 
   // Case 1.5 (Web & Native WebView): Fallback to PDF.js for encrypted/CMap/vector-outlined/multi-page PDFs.
-  // Skip redundant WebView PDF.js rendering when pure-JS already extracted the full 1-page scan image.
+  // Only skip WebView PDF.js rendering when pure-JS already extracted a single full-page image.
   const canSkipWebRender =
-    inspected.pageCount === 1 && !inspected.isEncrypted && Boolean(embeddedImage);
+    inspected.pageCount === 1 &&
+    !inspected.isEncrypted &&
+    Boolean(embeddedImage) &&
+    inspected.imageCount === 1;
   let usedWebRender = false;
   let renderedPageCount = 1;
   if (!canSkipWebRender) {
@@ -705,7 +823,9 @@ export async function parsePdfDocument(
     });
     const webInspection = await inspectPdfOnWeb(bytes).catch(() => null);
     if (webInspection) {
-      if (webInspection.extractedText.length >= 20) {
+      const prevTrimmed = extractedText.trim();
+      const webTrimmed = webInspection.extractedText.trim();
+      if (webTrimmed.length >= 20 && webTrimmed !== prevTrimmed) {
         extractedText = webInspection.extractedText;
         const webTextAttempt = await tryExtractFromText(extractedText);
         if (webTextAttempt.result) return webTextAttempt.result;
@@ -713,7 +833,10 @@ export async function parsePdfDocument(
         partialMeta = webTextAttempt.meta ?? partialMeta;
       }
       const webPageCount = webInspection.renderedPageCount ?? 1;
-      if (webInspection.renderedImageBase64 && (!embeddedImage || webPageCount > 1)) {
+      if (
+        webInspection.renderedImageBase64 &&
+        (!embeddedImage || webPageCount > 1 || inspected.imageCount > 1)
+      ) {
         embeddedImage = {
           base64: webInspection.renderedImageBase64,
           mimeType: webInspection.renderedMimeType,
@@ -732,9 +855,11 @@ export async function parsePdfDocument(
         return {
           reportDate: partialMeta?.reportDate ?? formatDateStr(),
           hospitalName: partialMeta?.hospitalName ?? '',
+          summaryNote: partialMeta?.summaryNote,
           values: [],
           extractedText,
           parseMethod: 'ai_vision',
+          aiSuggested: true,
           warning: usedWebRender
             ? renderedPageCount > 1
               ? `检测到该多页 PDF 无可直接提取的文本层，已在本地将前 ${renderedPageCount} 页拼接为图像。当前已开启 AI 识别但尚未填写 API Key，请前往「设置」填写，或关闭 AI 开关改用本地开源 OCR。`
@@ -746,24 +871,33 @@ export async function parsePdfDocument(
       onProgress?.({
         stage: 'recognize',
         percent: 50,
-        message: '正在调用外部 AI 视觉模型识别扫描 PDF...',
+        message: '正在调用外部 AI 模型识别扫描 PDF...',
       });
-      const aiResult = await callOpenAICompatibleParser(aiSettings, {
-        imageBase64: embeddedImage.base64,
-        mimeType: embeddedImage.mimeType,
-      });
+      const imgAiResult = await parseReportImageWithSettings(
+        {
+          base64: embeddedImage.base64,
+          mimeType: embeddedImage.mimeType,
+        },
+        aiSettings,
+        onProgress,
+        customDefs
+      );
       return {
-        reportDate: aiResult.reportDate || partialMeta?.reportDate || formatDateStr(),
-        hospitalName: aiResult.hospitalName || partialMeta?.hospitalName || '',
-        values: aiResult.values,
+        reportDate: imgAiResult.reportDate || partialMeta?.reportDate || formatDateStr(),
+        hospitalName: imgAiResult.hospitalName || partialMeta?.hospitalName || '',
+        summaryNote: imgAiResult.summaryNote || partialMeta?.summaryNote,
+        values: imgAiResult.values,
         extractedText:
           extractedText ||
-          (usedWebRender
-            ? renderedPageCount > 1
-              ? `（已本地将 PDF 前 ${renderedPageCount} 页垂直拼接并调用 AI 视觉模型识别）`
-              : '（已本地渲染 PDF 页面并调用 AI 视觉模型识别）'
-            : '（通过 AI 视觉模型从扫描件 PDF 图像中提取）'),
-        parseMethod: 'ai_vision',
+          (imgAiResult.parseMethod === 'ai_text'
+            ? imgAiResult.extractedText
+            : usedWebRender
+              ? renderedPageCount > 1
+                ? `（已本地将 PDF 前 ${renderedPageCount} 页垂直拼接并调用 AI 视觉模型识别）`
+                : '（已本地渲染 PDF 页面并调用 AI 视觉模型识别）'
+              : '（通过 AI 视觉模型从扫描件 PDF 图像中提取）'),
+        parseMethod: imgAiResult.parseMethod,
+        warning: imgAiResult.warning,
       };
     }
 
@@ -772,7 +906,8 @@ export async function parsePdfDocument(
       const ocrResult = await parseReportImageWithSettings(
         { base64: embeddedImage.base64, mimeType: embeddedImage.mimeType },
         aiSettings,
-        onProgress
+        onProgress,
+        customDefs
       );
       return {
         ...ocrResult,
@@ -787,6 +922,7 @@ export async function parsePdfDocument(
         values: [],
         extractedText,
         parseMethod: 'local_ocr',
+        aiSuggested: true,
         warning: err instanceof Error ? err.message : '本地 OCR 识别扫描 PDF 失败，请稍后重试。',
       };
     }
@@ -796,12 +932,16 @@ export async function parsePdfDocument(
     return {
       reportDate: partialMeta?.reportDate ?? formatDateStr(),
       hospitalName: partialMeta?.hospitalName ?? '',
+      summaryNote: partialMeta?.summaryNote,
       values: [],
       extractedText,
       parseMethod: 'local_text',
+      aiSuggested: !aiSettings.enabled,
       warning:
         aiFallbackWarning ??
-        '已提取 PDF 文本，但未能自动匹配到标准指标，请展开查看原始文本或手动添加指标。',
+        (aiSettings.enabled
+          ? '已提取 PDF 文本，但未能从中抽出定量指标（请参考上方备注结论或手动添加指标）。'
+          : '已提取 PDF 文本，但未能自动匹配到内置标准指标（如属分子病理、骨髓形态、流式 MRD 或非标准表格单，建议前往「设置」开启 AI 识别；也可展开下方原始文本核对或手动添加）。'),
     };
   }
 
@@ -812,8 +952,9 @@ export async function parsePdfDocument(
     values: [],
     extractedText: '',
     parseMethod: 'local_text',
+    aiSuggested: !aiSettings.enabled,
     warning:
-      `未能从该 PDF 离线提取出文本或图像（可能是文字转曲或特殊编码）。建议截图后使用「拍照/相册选图」，或复制内容使用「粘贴文本」功能。\n[PDF结构诊断：${inspected.diagnostics}]`,
+      `未能从该 PDF 离线提取出文本或图像（可能是文字转曲或特殊编码）。建议截图后使用「拍照/相册选图」，或复制内容使用「粘贴文本」功能，也可前往「设置」开启 AI 识别。\n[PDF结构诊断：${inspected.diagnostics}]`,
   };
 }
 

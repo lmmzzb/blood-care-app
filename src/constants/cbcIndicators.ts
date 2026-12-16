@@ -1644,7 +1644,7 @@ export function matchIndicatorByName(
     for (const c of customDefs) {
       const codeNorm = normalizeAlias(c.code);
       const nameNorm = normalizeAlias(c.nameCn);
-      if (norm === codeNorm || norm === nameNorm) {
+      if (norm === codeNorm || (nameNorm && norm === nameNorm)) {
         return customIndicatorToDefinition(c);
       }
     }
@@ -1661,6 +1661,28 @@ export function matchIndicatorByName(
   if (exact) return exact.def;
 
   const upperRaw = rawName.toUpperCase();
+  if (customDefs && customDefs.length > 0) {
+    for (const c of customDefs) {
+      const codeNorm = normalizeAlias(c.code);
+      const nameNorm = normalizeAlias(c.nameCn);
+      if (nameNorm.length >= 2 && norm.includes(nameNorm)) {
+        return customIndicatorToDefinition(c);
+      }
+      if (codeNorm.length >= 2) {
+        const isShortAscii = SHORT_ASCII_RE.test(codeNorm);
+        if (isShortAscii) {
+          const escaped = codeNorm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          const boundaryRe = new RegExp(`(^|[^A-Z0-9])${escaped}([^A-Z0-9]|$)`);
+          if (boundaryRe.test(upperRaw)) {
+            return customIndicatorToDefinition(c);
+          }
+        } else if (norm.includes(codeNorm)) {
+          return customIndicatorToDefinition(c);
+        }
+      }
+    }
+  }
+
   return ALIAS_INDEX.find((item) => {
     if (item.normalized.length < 2) return false;
     if (item.isShortAscii) {
