@@ -74,6 +74,7 @@
         {
           "bundleIdentifier": "com.bloodcare.app.ExpoWidgetsTarget",
           "groupIdentifier": "group.com.necedaxname.appname",
+          "enableAndroid": true,
           "widgets": [
             {
               "name": "MedicationWidget",
@@ -86,6 +87,14 @@
                   "accessoryRectangular"
                 ],
                 "initialLayout": "./src/widgets/MedicationWidget.tsx"
+              },
+              "android": {
+                "minWidth": 250,
+                "minHeight": 110,
+                "targetCellWidth": 4,
+                "targetCellHeight": 2,
+                "resizeMode": "both",
+                "initialLayout": "./src/widgets/MedicationWidget.android.tsx"
               }
             },
             {
@@ -100,6 +109,14 @@
                   "accessoryRectangular"
                 ],
                 "initialLayout": "./src/widgets/RecheckMilestoneWidget.tsx"
+              },
+              "android": {
+                "minWidth": 250,
+                "minHeight": 110,
+                "targetCellWidth": 4,
+                "targetCellHeight": 2,
+                "resizeMode": "both",
+                "initialLayout": "./src/widgets/RecheckMilestoneWidget.android.tsx"
               }
             },
             {
@@ -113,6 +130,14 @@
                   "systemLarge"
                 ],
                 "initialLayout": "./src/widgets/LatestReportWidget.tsx"
+              },
+              "android": {
+                "minWidth": 250,
+                "minHeight": 110,
+                "targetCellWidth": 4,
+                "targetCellHeight": 2,
+                "resizeMode": "both",
+                "initialLayout": "./src/widgets/LatestReportWidget.android.tsx"
               }
             }
           ]
