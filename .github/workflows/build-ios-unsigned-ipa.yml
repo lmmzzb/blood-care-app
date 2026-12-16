@@ -2,6 +2,12 @@ name: Build Unsigned iOS IPA
 
 on:
   workflow_dispatch:
+    inputs:
+      app_version:
+        description: "可选展示版本号（留空则按 1.0.<运行次数> 自动 +1）"
+        required: false
+        default: ""
+        type: string
 
 jobs:
   build-unsigned-ios:
@@ -37,6 +43,31 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Set incrementing iOS version and build number
+        id: version
+        env:
+          INPUT_APP_VERSION: ${{ inputs.app_version }}
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const appJson = JSON.parse(fs.readFileSync("app.json", "utf8"));
+            const buildNum = String(process.env.GITHUB_RUN_NUMBER || "1").trim();
+            const override = String(process.env.INPUT_APP_VERSION || "").trim();
+            const parts = String(appJson.expo.version || "1.0.0").split(".");
+            const major = parts[0] || "1";
+            const minor = parts[1] || "0";
+            const nextVersion = override || `${major}.${minor}.${buildNum}`;
+            appJson.expo.version = nextVersion;
+            appJson.expo.ios = appJson.expo.ios || {};
+            appJson.expo.ios.buildNumber = buildNum;
+            fs.writeFileSync("app.json", JSON.stringify(appJson, null, 2) + "\n", "utf8");
+            const outFile = process.env.GITHUB_OUTPUT;
+            if (outFile) {
+              fs.appendFileSync(outFile, `version=${nextVersion}\nbuild_number=${buildNum}\n`);
+            }
+            console.log(`Configured iOS version=${nextVersion} buildNumber=${buildNum}`);
+          '
 
       - name: Prebuild native iOS project
         run: npx expo prebuild --platform ios --clean --no-install
@@ -112,12 +143,13 @@ jobs:
           mkdir -p build/Payload
           cp -R ios/DerivedData/Build/Products/Release-iphoneos/*.app build/Payload/
           ls -la build/Payload/*.app/PlugIns || true
+          IPA_NAME="blood-care-app-v${{ steps.version.outputs.version }}-b${{ steps.version.outputs.build_number }}-unsigned.ipa"
           cd build
-          zip -r ../blood-care-app-unsigned.ipa Payload
+          zip -r "../${IPA_NAME}" Payload
 
       - name: Upload unsigned IPA artifact
         uses: actions/upload-artifact@v4
         with:
-          name: blood-care-app-unsigned-ipa
-          path: blood-care-app-unsigned.ipa
+          name: blood-care-app-unsigned-ipa-v${{ steps.version.outputs.version }}-b${{ steps.version.outputs.build_number }}
+          path: blood-care-app-v${{ steps.version.outputs.version }}-b${{ steps.version.outputs.build_number }}-unsigned.ipa
           retention-days: 14

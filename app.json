@@ -11,6 +11,7 @@
       "icon": "./assets/expo.icon",
       "supportsTablet": true,
       "bundleIdentifier": "com.bloodcare.app",
+      "buildNumber": "1",
       "deploymentTarget": "17.0"
     },
     "android": {
