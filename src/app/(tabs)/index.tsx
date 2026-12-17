@@ -110,6 +110,10 @@ const EVENT_THEME_COLORS: Array<{ hex: string; label: string }> = [
   { hex: '#EA580C', label: '活力橙' },
 ];
 
+function normalizeEventColor(color?: string): string {
+  return (color?.trim() || DEFAULT_EVENT_COLOR).toUpperCase();
+}
+
 const EVENT_PRESETS: Array<{ title: string; icon: EventIconName; color: string }> = [
   { title: '结疗纪念', icon: 'trophy', color: '#D97706' },
   { title: '移植出仓', icon: 'pulse', color: '#7C3AED' },
@@ -150,6 +154,8 @@ export default function HomeOverviewScreen() {
   const [activeProfileId, setActiveProfileIdState] = useState<string>(DEFAULT_PROFILE_ID);
   const [celebration, setCelebration] = useState<MedicationCelebrationData | null>(null);
   const [expandedMedTimes, setExpandedMedTimes] = useState<Record<string, boolean>>({});
+  const [selectedEventColor, setSelectedEventColor] = useState<'all' | string>('all');
+  const prevProfileIdRef = useRef<string>(DEFAULT_PROFILE_ID);
 
   // Add / Edit Event modal state
   const eventModalScrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
@@ -174,6 +180,10 @@ export default function HomeOverviewScreen() {
           getActiveProfileId(),
         ]);
         const profId = normalizeProfileId(overrideProfileId ?? storedActiveId);
+        if (prevProfileIdRef.current !== profId) {
+          prevProfileIdRef.current = profId;
+          setSelectedEventColor('all');
+        }
         setProfiles(profileList);
         setActiveProfileIdState(profId);
 
@@ -344,6 +354,10 @@ export default function HomeOverviewScreen() {
       color: eventColor,
       pinned: eventPinned,
     });
+    const savedColorHex = normalizeEventColor(eventColor);
+    setSelectedEventColor((prev) =>
+      prev !== 'all' && prev !== savedColorHex ? 'all' : prev
+    );
     setEventModalVisible(false);
     await loadOverview();
   };
@@ -353,6 +367,15 @@ export default function HomeOverviewScreen() {
     const idToDelete = editingEventId;
     const runDelete = async () => {
       await deleteEvent(idToDelete);
+      const deletedColorHex = normalizeEventColor(
+        events.find((ev) => ev.id === idToDelete)?.color
+      );
+      const hasOtherSameColor = events.some(
+        (ev) => ev.id !== idToDelete && normalizeEventColor(ev.color) === deletedColorHex
+      );
+      if (!hasOtherSameColor) {
+        setSelectedEventColor((prev) => (prev === deletedColorHex ? 'all' : prev));
+      }
       setEventModalVisible(false);
       await loadOverview();
     };
@@ -455,6 +478,35 @@ export default function HomeOverviewScreen() {
         : !nextRecheckStats.isFuture
           ? `逾期 ${nextRecheckStats.days} 天`
           : `${nextRecheckStats.days} 天后`;
+
+  const eventColorCountMap = new Map<string, number>();
+  for (const ev of events) {
+    const hex = normalizeEventColor(ev.color);
+    eventColorCountMap.set(hex, (eventColorCountMap.get(hex) ?? 0) + 1);
+  }
+  const eventColorFilterOptions: { hex: string; label: string; count: number }[] = [];
+  const knownEventColorSet = new Set<string>();
+  for (const theme of EVENT_THEME_COLORS) {
+    const hex = theme.hex.toUpperCase();
+    knownEventColorSet.add(hex);
+    const count = eventColorCountMap.get(hex) ?? 0;
+    if (count > 0) {
+      eventColorFilterOptions.push({ hex, label: theme.label, count });
+    }
+  }
+  for (const [hex, count] of eventColorCountMap.entries()) {
+    if (!knownEventColorSet.has(hex)) {
+      eventColorFilterOptions.push({ hex, label: hex, count });
+    }
+  }
+  const effectiveEventColor =
+    selectedEventColor !== 'all' && eventColorCountMap.has(selectedEventColor)
+      ? selectedEventColor
+      : 'all';
+  const displayedEvents =
+    effectiveEventColor === 'all'
+      ? events
+      : events.filter((ev) => normalizeEventColor(ev.color) === effectiveEventColor);
 
   const topMilestone = events[0] ?? null;
   const topMilestoneStats = topMilestone ? computeEventDayStats(topMilestone.eventDate, todayStr) : null;
@@ -596,7 +648,81 @@ export default function HomeOverviewScreen() {
         </Pressable>
       ) : (
         <View style={{ gap: 10 }}>
-          {events.map((ev) => {
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.milestoneFilterRow}>
+            <Pressable
+              onPress={() => setSelectedEventColor('all')}
+              accessibilityRole="button"
+              accessibilityState={{ selected: effectiveEventColor === 'all' }}
+              style={({ pressed }) => [
+                styles.milestoneFilterChip,
+                {
+                  backgroundColor:
+                    effectiveEventColor === 'all' ? palette.primary : palette.card,
+                  borderColor:
+                    effectiveEventColor === 'all' ? palette.primary : palette.border,
+                  opacity: pressed ? 0.85 : 1,
+                },
+              ]}>
+              <Ionicons
+                name="apps"
+                size={13}
+                color={effectiveEventColor === 'all' ? '#FFFFFF' : palette.textSecondary}
+              />
+              <Text
+                style={[
+                  styles.milestoneFilterText,
+                  {
+                    color:
+                      effectiveEventColor === 'all' ? '#FFFFFF' : palette.textSecondary,
+                  },
+                ]}>
+                全部事件 ({events.length})
+              </Text>
+            </Pressable>
+
+            {eventColorFilterOptions.map((opt) => {
+              const active = effectiveEventColor === opt.hex;
+              return (
+                <Pressable
+                  key={opt.hex}
+                  onPress={() =>
+                    setSelectedEventColor((prev) => (prev === opt.hex ? 'all' : opt.hex))
+                  }
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: active }}
+                  style={({ pressed }) => [
+                    styles.milestoneFilterChip,
+                    {
+                      backgroundColor: active ? opt.hex : palette.card,
+                      borderColor: active ? opt.hex : palette.border,
+                      opacity: pressed ? 0.85 : 1,
+                    },
+                  ]}>
+                  <View
+                    style={[
+                      styles.milestoneFilterDot,
+                      {
+                        backgroundColor: active ? '#FFFFFF' : opt.hex,
+                      },
+                    ]}
+                  />
+                  <Text
+                    style={[
+                      styles.milestoneFilterText,
+                      { color: active ? '#FFFFFF' : palette.text },
+                    ]}
+                    numberOfLines={1}>
+                    {opt.label} ({opt.count})
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+
+          {displayedEvents.map((ev) => {
             const stats = computeEventDayStats(ev.eventDate, todayStr);
             const accent = ev.color || DEFAULT_EVENT_COLOR;
             const iconName = (ev.icon as EventIconName) || (DEFAULT_EVENT_ICON as EventIconName);
@@ -1773,6 +1899,31 @@ const styles = StyleSheet.create({
   },
   milestoneDayPrefix: { fontSize: 10, fontWeight: '700' },
   milestoneDayNum: { fontSize: 22, fontWeight: '900' },
+  milestoneFilterRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingVertical: 2,
+  },
+  milestoneFilterChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  milestoneFilterText: {
+    fontSize: 12,
+    fontWeight: '700',
+    maxWidth: 160,
+  },
+  milestoneFilterDot: {
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+  },
   iconPickerGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
