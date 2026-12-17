@@ -4,6 +4,7 @@ import {
   DEFAULT_EVENT_COLOR,
   DEFAULT_EVENT_ICON,
   DEFAULT_INDICATOR_ALERT_RULES,
+  DEFAULT_MEDICATION_TIME_PRESETS,
   DEFAULT_PROFILE_ID,
   PROFILE_AVATAR_COLORS,
   type StorageDriver,
@@ -19,6 +20,7 @@ import {
   normalizeFluidIoLog,
   normalizeHealthLog,
   normalizeIoRetentionDays,
+  normalizeMedicationTimePresets,
   normalizeProfileId,
   normalizeProfiles,
   normalizeRecheckPlans,
@@ -741,6 +743,25 @@ export const storageDriver: StorageDriver = {
     writeWebStore(store);
   },
 
+  getMedicationTimePresets: async (): Promise<string[]> => {
+    await initDatabase();
+    const raw = readWebStore().settings.medication_time_presets;
+    if (!raw) return [...DEFAULT_MEDICATION_TIME_PRESETS];
+    try {
+      return normalizeMedicationTimePresets(JSON.parse(raw));
+    } catch {
+      return [...DEFAULT_MEDICATION_TIME_PRESETS];
+    }
+  },
+
+  setMedicationTimePresets: async (times: string[]): Promise<void> => {
+    await initDatabase();
+    const normalized = normalizeMedicationTimePresets(times);
+    const store = readWebStore();
+    store.settings.medication_time_presets = JSON.stringify(normalized);
+    writeWebStore(store);
+  },
+
   replaceAllFromBackup: async (payload: BackupPayload): Promise<void> => {
     await initDatabase();
     const store = readWebStore();
@@ -822,6 +843,7 @@ export const storageDriver: StorageDriver = {
     store.settings.active_profile_id = DEFAULT_PROFILE_ID;
     store.settings.recheck_plans = JSON.stringify([]);
     store.settings.custom_indicators = JSON.stringify([]);
+    store.settings.medication_time_presets = JSON.stringify(DEFAULT_MEDICATION_TIME_PRESETS);
     store.reports = [];
     store.medications = [];
     store.medicationLogs = [];

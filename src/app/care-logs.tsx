@@ -13,6 +13,7 @@ import {
 
 import { Text, TextInput } from '@/components/AppText';
 
+import { DatePickerField } from '@/components/DateTimePickerField';
 import { FieldErrorText, FormLabel } from '@/components/FormFeedback';
 import { MedicalDisclaimer } from '@/components/MedicalDisclaimer';
 import { ProfileSwitcher } from '@/components/ProfileSwitcher';
@@ -181,7 +182,7 @@ export default function CareLogsScreen() {
   const handleSave = async () => {
     const nextErrs: { dateStr?: string; temp?: string; empty?: string } = {};
     if (parseValidDateUtc(dateStr) === null) {
-      nextErrs.dateStr = '请填写有效的 YYYY-MM-DD 日期';
+      nextErrs.dateStr = '请选择有效的记录日期';
     }
     const tempVal = tempStr.trim() ? Number.parseFloat(tempStr.trim()) : null;
     if (tempVal !== null && (Number.isNaN(tempVal) || tempVal < 34 || tempVal > 43)) {
@@ -355,24 +356,22 @@ export default function CareLogsScreen() {
         <View style={styles.dateRow}>
           <View style={{ flex: 1 }}>
             <FormLabel label="记录日期" required />
-            <TextInput
+            <DatePickerField
               value={dateStr}
-              onChangeText={(t) => {
-                setDateStr(t);
-                if (parseValidDateUtc(t) !== null) {
-                  const existing = logs.find((l) => l.dateStr === t.trim());
-                  if (existing) {
-                    resetFormToDate(t.trim(), logs);
-                    return;
-                  }
-                  setEditingId(null);
-                  setEditingCreatedAt(undefined);
+              onChange={(picked) => {
+                const existing = logs.find((l) => l.dateStr === picked);
+                if (existing) {
+                  resetFormToDate(picked, logs);
+                  return;
                 }
+                setDateStr(picked);
+                setEditingId(null);
+                setEditingCreatedAt(undefined);
                 setErrors((p) => ({ ...p, dateStr: undefined }));
               }}
-              placeholder="YYYY-MM-DD"
-              placeholderTextColor={palette.textMuted}
-              style={[styles.input, { color: palette.text, borderColor: palette.border }]}
+              placeholder="选择记录日期"
+              hasError={Boolean(errors.dateStr)}
+              accessibilityLabel="选择记录日期"
             />
           </View>
           <View style={{ flexDirection: 'row', gap: 6, alignSelf: 'flex-end', paddingBottom: 2 }}>

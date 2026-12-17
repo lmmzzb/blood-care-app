@@ -16,6 +16,7 @@ import {
 
 import { Text, TextInput } from '@/components/AppText';
 
+import { DatePickerField } from '@/components/DateTimePickerField';
 import { FieldErrorText, FormErrorSummary, FormLabel } from '@/components/FormFeedback';
 import { FluidIoQuickModal } from '@/components/FluidIoQuickModal';
 import { KeyboardModalContainer } from '@/components/KeyboardModalContainer';
@@ -325,7 +326,7 @@ export default function HomeOverviewScreen() {
       errs.title = '请填写事件名称，例如「结疗纪念」或「宝宝出生」';
     }
     if (parseValidDateUtc(eventDate) === null) {
-      errs.eventDate = '请按 YYYY-MM-DD 格式填写有效日期，例如 2026-08-11';
+      errs.eventDate = '请选择有效的事件日期';
     }
     if (Object.keys(errs).length > 0) {
       setEventFormErrors(errs);
@@ -1325,7 +1326,7 @@ export default function HomeOverviewScreen() {
                   <Text style={{ fontSize: 12, color: palette.textSecondary }}>
                     {previewStats
                       ? `${eventDate} · ${previewStats.summaryText}${previewStats.approxText ? ` (${previewStats.approxText})` : ''}`
-                      : '请输入有效的 YYYY-MM-DD 日期'}
+                      : '请选择有效的事件日期'}
                   </Text>
                 </View>
               </View>
@@ -1455,30 +1456,18 @@ export default function HomeOverviewScreen() {
                 })}
               </View>
 
-              <FormLabel label="事件日期" required hint="(YYYY-MM-DD)" />
+              <FormLabel label="事件日期" required />
               <View style={styles.dateInputRow}>
-                <TextInput
+                <DatePickerField
                   value={eventDate}
-                  onChangeText={(t) => {
-                    setEventDate(t);
+                  onChange={(picked) => {
+                    setEventDate(picked);
                     setEventFormErrors((p) => ({ ...p, eventDate: undefined }));
                   }}
-                  onFocus={() => {
-                    setTimeout(() => {
-                      eventModalScrollRef.current?.scrollToEnd({ animated: true });
-                    }, 180);
-                  }}
-                  placeholder="2026-08-11"
-                  placeholderTextColor={palette.textMuted}
-                  style={[
-                    styles.input,
-                    {
-                      flex: 1,
-                      color: palette.text,
-                      borderColor: eventFormErrors.eventDate ? palette.high : palette.border,
-                      borderWidth: eventFormErrors.eventDate ? 1.5 : 1,
-                    },
-                  ]}
+                  placeholder="点击选择事件日期"
+                  hasError={Boolean(eventFormErrors.eventDate)}
+                  style={{ flex: 1 }}
+                  accessibilityLabel="选择事件日期"
                 />
                 <Pressable
                   onPress={() => {

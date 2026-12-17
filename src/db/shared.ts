@@ -1247,6 +1247,62 @@ export function shiftDateTimeMinutes(
   };
 }
 
+export const DEFAULT_MEDICATION_TIME_PRESETS = ['08:00', '12:00', '18:00', '20:00', '22:00'];
+export const MAX_MEDICATION_TIME_PRESETS = 5;
+
+export function normalizeMedicationTimePresets(raw: unknown): string[] {
+  if (!Array.isArray(raw)) {
+    return [...DEFAULT_MEDICATION_TIME_PRESETS];
+  }
+  const seen = new Set<string>();
+  const valid: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const clean = item.trim();
+    if (!isValidTimeStr(clean) || seen.has(clean)) continue;
+    seen.add(clean);
+    valid.push(clean);
+  }
+  if (valid.length === 0) {
+    return [...DEFAULT_MEDICATION_TIME_PRESETS];
+  }
+  return valid.length > MAX_MEDICATION_TIME_PRESETS
+    ? valid.slice(valid.length - MAX_MEDICATION_TIME_PRESETS)
+    : valid;
+}
+
+/**
+ * Appends a medication time slot to a max-5 list without chronological sorting.
+ * If adding exceeds 5 slots, removes the front-most unselected slot (or index 0 if all are selected).
+ */
+export function appendMedicationTimeSlot(
+  currentOptions: string[],
+  newTime: string,
+  protectedTimes: string[] = []
+): { nextOptions: string[]; removedTime: string | null } {
+  const clean = newTime.trim();
+  if (!isValidTimeStr(clean)) {
+    return { nextOptions: currentOptions, removedTime: null };
+  }
+  if (currentOptions.includes(clean)) {
+    return { nextOptions: currentOptions, removedTime: null };
+  }
+  const combined = [...currentOptions, clean];
+  if (combined.length <= MAX_MEDICATION_TIME_PRESETS) {
+    return { nextOptions: combined, removedTime: null };
+  }
+  const protectedSet = new Set(protectedTimes);
+  let removeIdx = combined.findIndex(
+    (t, idx) => idx < combined.length - 1 && !protectedSet.has(t)
+  );
+  if (removeIdx === -1) {
+    removeIdx = 0;
+  }
+  const removedTime = combined[removeIdx];
+  const nextOptions = combined.filter((_, idx) => idx !== removeIdx);
+  return { nextOptions, removedTime };
+}
+
 export function resolveIoUnit(category: IoCategory, requestedUnit?: IoUnit | string | null): IoUnit {
   if (category === 'solid_food') return 'g';
   if (category === 'stool') {
@@ -1869,6 +1925,8 @@ export interface StorageDriver {
   setIoRetentionDays(days: IoRetentionDays): Promise<void>;
   getIoCardCollapsed(): Promise<boolean>;
   setIoCardCollapsed(collapsed: boolean): Promise<void>;
+  getMedicationTimePresets(): Promise<string[]>;
+  setMedicationTimePresets(times: string[]): Promise<void>;
   replaceAllFromBackup(payload: BackupPayload): Promise<void>;
   clearAllData(): Promise<void>;
 }

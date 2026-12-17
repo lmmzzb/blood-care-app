@@ -16,6 +16,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Line, Rect, Text as SvgText } from 'react-native-svg';
 
 import { Text } from '@/components/AppText';
+import { DatePickerModal } from '@/components/DateTimePickerField';
 import { FluidIoQuickModal } from '@/components/FluidIoQuickModal';
 import { MedicalDisclaimer } from '@/components/MedicalDisclaimer';
 import { ProfileSwitcher } from '@/components/ProfileSwitcher';
@@ -201,6 +202,7 @@ export default function IoLogsScreen() {
   const [copiedReport, setCopiedReport] = useState(false);
   const [clearConfirmStep, setClearConfirmStep] = useState<0 | 1 | 2>(0);
   const [clearingIo, setClearingIo] = useState(false);
+  const [datePickerOpen, setDatePickerOpen] = useState(false);
 
   // Modal state
   const [modalVisible, setModalVisible] = useState(false);
@@ -601,8 +603,13 @@ export default function IoLogsScreen() {
                 ]}>
                 <Ionicons name="chevron-back" size={16} color={palette.text} />
               </Pressable>
-              <View style={{ alignItems: 'center', paddingHorizontal: 6 }}>
+              <Pressable
+                onPress={() => setDatePickerOpen(true)}
+                hitSlop={4}
+                accessibilityLabel="点击选择查看日期"
+                style={{ alignItems: 'center', paddingHorizontal: 6 }}>
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+                  <Ionicons name="calendar-outline" size={14} color={palette.primary} />
                   <Text style={{ fontSize: 15, fontWeight: '900', color: palette.text }}>
                     {selectedDate}
                   </Text>
@@ -617,7 +624,15 @@ export default function IoLogsScreen() {
                 <Text style={{ fontSize: 10, color: palette.textMuted }}>
                   自然日 00:00–24:00 · {daySummary.entryCount} 笔
                 </Text>
-              </View>
+              </Pressable>
+              <DatePickerModal
+                visible={datePickerOpen}
+                value={selectedDate}
+                minimumDateStr={cutoffDateStr}
+                maximumDateStr={todayStr}
+                onConfirm={(picked) => setSelectedDate(picked)}
+                onClose={() => setDatePickerOpen(false)}
+              />
               <Pressable
                 onPress={() => shiftSelectedDate(1)}
                 disabled={selectedDate >= todayStr}

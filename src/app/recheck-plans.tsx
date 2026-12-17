@@ -14,6 +14,7 @@ import {
 
 import { Text, TextInput } from '@/components/AppText';
 
+import { DatePickerField, TimePickerField } from '@/components/DateTimePickerField';
 import { FieldErrorText, FormErrorSummary, FormLabel } from '@/components/FormFeedback';
 import { KeyboardModalContainer } from '@/components/KeyboardModalContainer';
 import { ProfileSwitcher } from '@/components/ProfileSwitcher';
@@ -218,9 +219,9 @@ export default function RecheckPlansScreen() {
 
     const cleanDate = nextDateStr.trim();
     if (enabled && parseValidDateUtc(cleanDate) === null) {
-      nextErrors.nextDateStr = '请按 YYYY-MM-DD 格式填写有效的复查日期';
+      nextErrors.nextDateStr = '请选择有效的复查日期';
     } else if (!enabled && cleanDate && parseValidDateUtc(cleanDate) === null) {
-      nextErrors.nextDateStr = '复查日期格式无效，请按 YYYY-MM-DD 填写或清空';
+      nextErrors.nextDateStr = '复查日期无效，请重新选择或清空';
     }
 
     const cleanTime = remindTime.trim();
@@ -230,7 +231,7 @@ export default function RecheckPlansScreen() {
       Number.parseInt(timeMatch[1], 10) > 23 ||
       Number.parseInt(timeMatch[2], 10) > 59
     ) {
-      nextErrors.remindTime = '请按 HH:mm 格式填写有效提醒时间（如 08:30）';
+      nextErrors.remindTime = '请选择有效的提醒时间';
     }
 
     if (Object.keys(nextErrors).length > 0) {
@@ -750,24 +751,17 @@ export default function RecheckPlansScreen() {
               <FormLabel
                 label={mode === 'recurring' ? '下次复查日期' : '预约复查日期'}
                 required={enabled}
-                hint="(YYYY-MM-DD)"
               />
-              <TextInput
+              <DatePickerField
                 value={nextDateStr}
-                onChangeText={(t) => {
-                  setNextDateStr(t);
+                onChange={(picked) => {
+                  setNextDateStr(picked);
                   setFormErrors((prev) => ({ ...prev, nextDateStr: undefined }));
                 }}
-                placeholder="2026-12-13"
-                placeholderTextColor={palette.textMuted}
-                style={[
-                  styles.input,
-                  {
-                    color: palette.text,
-                    borderColor: formErrors.nextDateStr ? palette.high : palette.border,
-                    borderWidth: formErrors.nextDateStr ? 1.5 : 1,
-                  },
-                ]}
+                allowClear={!enabled}
+                placeholder={enabled ? '点击选择复查日期' : '点击选择日期（可留空）'}
+                hasError={Boolean(formErrors.nextDateStr)}
+                accessibilityLabel="选择复查日期"
               />
               <FieldErrorText error={formErrors.nextDateStr} />
 
@@ -834,23 +828,16 @@ export default function RecheckPlansScreen() {
                 })}
               </View>
 
-              <FormLabel label="提醒时间" required hint="(HH:mm)" />
-              <TextInput
+              <FormLabel label="提醒时间" required />
+              <TimePickerField
                 value={remindTime}
-                onChangeText={(t) => {
-                  setRemindTime(t);
+                onChange={(picked) => {
+                  setRemindTime(picked);
                   setFormErrors((prev) => ({ ...prev, remindTime: undefined }));
                 }}
-                placeholder="08:30"
-                placeholderTextColor={palette.textMuted}
-                style={[
-                  styles.input,
-                  {
-                    color: palette.text,
-                    borderColor: formErrors.remindTime ? palette.high : palette.border,
-                    borderWidth: formErrors.remindTime ? 1.5 : 1,
-                  },
-                ]}
+                placeholder="点击选择提醒时间"
+                hasError={Boolean(formErrors.remindTime)}
+                accessibilityLabel="选择复查提醒时间"
               />
               <FieldErrorText error={formErrors.remindTime} />
 

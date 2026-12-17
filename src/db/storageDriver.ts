@@ -8,6 +8,7 @@ import {
   DEFAULT_EVENT_ICON,
   DEFAULT_INDICATOR_ALERT_RULES,
   DEFAULT_IO_RETENTION_DAYS,
+  DEFAULT_MEDICATION_TIME_PRESETS,
   DEFAULT_PROFILE_ID,
   MAX_FLUID_IO_LOGS,
   PROFILE_AVATAR_COLORS,
@@ -24,6 +25,7 @@ import {
   normalizeFluidIoLog,
   normalizeHealthLog,
   normalizeIoRetentionDays,
+  normalizeMedicationTimePresets,
   normalizeProfileId,
   normalizeProfiles,
   normalizeRecheckPlans,
@@ -1620,6 +1622,30 @@ export const storageDriver: StorageDriver = {
     );
   },
 
+  getMedicationTimePresets: async (): Promise<string[]> => {
+    await initDatabase();
+    const db = await getDb();
+    const row = await db.getFirstAsync<{ value: string }>(
+      `SELECT value FROM app_settings WHERE key = 'medication_time_presets'`
+    );
+    if (!row?.value) return [...DEFAULT_MEDICATION_TIME_PRESETS];
+    try {
+      return normalizeMedicationTimePresets(JSON.parse(row.value));
+    } catch {
+      return [...DEFAULT_MEDICATION_TIME_PRESETS];
+    }
+  },
+
+  setMedicationTimePresets: async (times: string[]): Promise<void> => {
+    await initDatabase();
+    const normalized = normalizeMedicationTimePresets(times);
+    const db = await getDb();
+    await db.runAsync(
+      `INSERT OR REPLACE INTO app_settings (key, value) VALUES ('medication_time_presets', ?)`,
+      JSON.stringify(normalized)
+    );
+  },
+
   replaceAllFromBackup: async (payload: BackupPayload): Promise<void> => {
     await initDatabase();
     const db = await getDb();
@@ -1861,6 +1887,10 @@ export const storageDriver: StorageDriver = {
       );
       await db.runAsync(
         `INSERT OR REPLACE INTO app_settings (key, value) VALUES ('custom_indicators', '[]')`
+      );
+      await db.runAsync(
+        `INSERT OR REPLACE INTO app_settings (key, value) VALUES ('medication_time_presets', ?)`,
+        JSON.stringify(DEFAULT_MEDICATION_TIME_PRESETS)
       );
     });
   },

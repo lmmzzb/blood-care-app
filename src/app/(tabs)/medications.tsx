@@ -3,6 +3,7 @@ import { useFocusEffect } from 'expo-router';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
+  Keyboard,
   Modal,
   Platform,
   Pressable,
@@ -14,6 +15,7 @@ import {
 
 import { Text, TextInput } from '@/components/AppText';
 
+import { DatePickerField, TimePickerModal } from '@/components/DateTimePickerField';
 import {
   FieldErrorText,
   FormErrorSummary,
@@ -27,9 +29,12 @@ import {
 } from '@/components/MedicationCelebrationModal';
 import { useAppPalette } from '@/constants/palette';
 import {
+  DEFAULT_MEDICATION_TIME_PRESETS,
   DEFAULT_PROFILE_ID,
+  MAX_MEDICATION_TIME_PRESETS,
   MEDICATION_MEAL_TAG_LABELS,
   WEEKDAY_SHORT_LABELS,
+  appendMedicationTimeSlot,
   computeMedicationStockForecast,
   createId,
   deleteMedication,
@@ -45,14 +50,17 @@ import {
   getLogsForDate,
   getLogsForDateRange,
   getMedicationCyclePhase,
+  getMedicationTimePresets,
   getRecheckPlans,
   isMedicationScheduledOnDate,
   listMedications,
+  normalizeMedicationTimePresets,
   normalizeProfileId,
   parseValidDateUtc,
   roundStockQty,
   saveMedication,
   setDoseLogStatus,
+  setMedicationTimePresets,
   subscribeActiveProfileChange,
 } from '@/db/database';
 import {
@@ -87,8 +95,7 @@ const CYCLE_PRESETS: Array<{ label: string; take: number; rest: number }> = [
   { label: '服7停7', take: 7, rest: 7 },
 ];
 
-const PRESET_TIMES = ['07:30', '08:00', '08:30', '12:00', '18:00', '20:00', '22:00'];
-const DAILY_COUNT_PRESETS = [1, 2, 3, 4];
+const DAILY_COUNT_PRESETS = [1, 2, 3, 4, 5];
 const STOCK_UNIT_PRESETS = ['颗', '片', '粒', '袋', '支'];
 const MAX_STOCK_ALERT_DAYS = 15;
 const STOCK_THRESHOLD_DAY_OPTIONS = Array.from(
@@ -204,12 +211,18 @@ export default function MedicationsScreen() {
   const [doseChangeReason, setDoseChangeReason] = useState('');
   const [startDate, setStartDate] = useState(todayStr);
   const [endDate, setEndDate] = useState('');
+  const [savedTimePresets, setSavedTimePresets] = useState<string[]>(
+    DEFAULT_MEDICATION_TIME_PRESETS
+  );
+  const [timeChipOptions, setTimeChipOptions] = useState<string[]>(
+    DEFAULT_MEDICATION_TIME_PRESETS
+  );
   const [timesOfDay, setTimesOfDay] = useState<string[]>(['08:00', '20:00']);
   const [doseStrByTime, setDoseStrByTime] = useState<Record<string, string>>({
     '08:00': '1',
     '20:00': '1',
   });
-  const [customTime, setCustomTime] = useState('');
+  const [customTimePickerOpen, setCustomTimePickerOpen] = useState(false);
   const [reminderEnabled, setReminderEnabled] = useState(true);
   const [note, setNote] = useState('');
 
@@ -264,16 +277,18 @@ export default function MedicationsScreen() {
       const profId = normalizeProfileId(storedActiveId);
       setActiveProfileIdState(profId);
 
-      const [medList, tLogs, mLogs, rPlans] = await Promise.all([
+      const [medList, tLogs, mLogs, rPlans, medTimePresets] = await Promise.all([
         listMedications(profId),
         getLogsForDate(todayStr),
         getLogsForDateRange(monthStart, monthEnd),
         getRecheckPlans(),
+        getMedicationTimePresets(),
       ]);
       setPlans(medList);
       setTodayLogs(tLogs);
       setMonthLogs(mLogs);
       setRecheckPlans(filterByProfile(rPlans, profId));
+      setSavedTimePresets(normalizeMedicationTimePresets(medTimePresets));
     },
     [todayStr, monthStart, monthEnd]
   );
@@ -308,11 +323,21 @@ export default function MedicationsScreen() {
     setExistingDoseHistory([]);
     setExistingDosageSummary('');
     setDoseChangeReason('');
+    const baseOptions = normalizeMedicationTimePresets(savedTimePresets);
+    const defaultSelected =
+      baseOptions.includes('08:00') && baseOptions.includes('20:00')
+        ? ['08:00', '20:00']
+        : baseOptions.slice(0, Math.min(2, baseOptions.length));
+    const defaultDoses: Record<string, string> = {};
+    for (const t of defaultSelected) {
+      defaultDoses[t] = '1';
+    }
     setStartDate(todayStr);
     setEndDate('');
-    setTimesOfDay(['08:00', '20:00']);
-    setDoseStrByTime({ '08:00': '1', '20:00': '1' });
-    setCustomTime('');
+    setTimeChipOptions(baseOptions);
+    setTimesOfDay(defaultSelected);
+    setDoseStrByTime(defaultDoses);
+    setCustomTimePickerOpen(false);
     setReminderEnabled(Platform.OS !== 'web');
     setNote('');
     setStockTrackingEnabled(false);
@@ -347,11 +372,16 @@ export default function MedicationsScreen() {
     setExistingDoseHistory(plan.doseHistory ?? []);
     setExistingDosageSummary(`${formatMedicationDosageSummary(plan)}（${formatMedicationScheduleSummary(plan)}）`);
     setDoseChangeReason('');
+    let mergedOptions = normalizeMedicationTimePresets(savedTimePresets);
+    for (const t of plan.timesOfDay) {
+      mergedOptions = appendMedicationTimeSlot(mergedOptions, t, plan.timesOfDay).nextOptions;
+    }
     setStartDate(plan.startDate);
     setEndDate(plan.endDate ?? '');
-    setTimesOfDay(plan.timesOfDay);
+    setTimeChipOptions(mergedOptions);
+    setTimesOfDay([...plan.timesOfDay]);
     setDoseStrByTime(initialDoses);
-    setCustomTime('');
+    setCustomTimePickerOpen(false);
     setReminderEnabled(plan.reminderEnabled);
     setNote(plan.note);
     setStockTrackingEnabled(Boolean(plan.stockTrackingEnabled));
@@ -395,7 +425,7 @@ export default function MedicationsScreen() {
         const firstExisting = prev[0] ? dPrev[prev[0]] : undefined;
         return { ...dPrev, [time]: firstExisting || '1' };
       });
-      return [...prev, time].sort();
+      return [...prev, time];
     });
   };
 
@@ -408,29 +438,40 @@ export default function MedicationsScreen() {
     });
   };
 
-  const addCustomTime = () => {
-    const clean = customTime.trim();
-    if (!/^\d{2}:\d{2}$/.test(clean)) {
-      Alert.alert('时间格式提示', '请按 HH:mm 格式输入，例如 09:30');
-      return;
-    }
-    const [h, m] = clean.split(':').map(Number);
-    if (h > 23 || m > 59) {
-      Alert.alert('时间无效', '请输入 00:00 到 23:59 之间的时间');
-      return;
-    }
-    if (!timesOfDay.includes(clean)) {
-      setDoseStrByTime((dPrev) => ({
-        ...dPrev,
-        [clean]: (timesOfDay[0] ? dPrev[timesOfDay[0]] : undefined) || '1',
-      }));
-      setTimesOfDay((prev) => [...prev, clean].sort());
-    }
-    setCustomTime('');
+  const handleAddPickedTime = (pickedTime: string) => {
+    const clean = pickedTime.trim();
+    if (!/^\d{2}:\d{2}$/.test(clean)) return;
+
+    const { nextOptions, removedTime } = appendMedicationTimeSlot(
+      timeChipOptions,
+      clean,
+      timesOfDay
+    );
+    setTimeChipOptions(nextOptions);
+    setTimesOfDay((prev) => {
+      const withoutRemoved = removedTime ? prev.filter((t) => t !== removedTime) : prev;
+      return withoutRemoved.includes(clean) ? withoutRemoved : [...withoutRemoved, clean];
+    });
+    setDoseStrByTime((dPrev) => {
+      const nextMap = { ...dPrev };
+      if (removedTime) {
+        delete nextMap[removedTime];
+      }
+      if (!nextMap[clean]) {
+        const firstExisting = timesOfDay[0] ? dPrev[timesOfDay[0]] : undefined;
+        nextMap[clean] = firstExisting || '1';
+      }
+      return nextMap;
+    });
+    clearFormError('timesOfDay');
   };
 
+  const maxAllowedDailyCount = Math.max(MAX_MEDICATION_TIME_PRESETS, timesOfDay.length);
   const targetDailyCount = Number.parseInt(dailyCountStr.trim(), 10);
-  const isTargetCountValid = !Number.isNaN(targetDailyCount) && targetDailyCount >= 1 && targetDailyCount <= 12;
+  const isTargetCountValid =
+    !Number.isNaN(targetDailyCount) &&
+    targetDailyCount >= 1 &&
+    targetDailyCount <= maxAllowedDailyCount;
 
   const parsedDosePerTimePreview = useMemo(() => {
     const map: Record<string, number> = {};
@@ -473,7 +514,7 @@ export default function MedicationsScreen() {
       }
     }
     if (!isTargetCountValid) {
-      nextErrors.dailyCount = '服药次数请填写 1 ~ 12 的纯数字';
+      nextErrors.dailyCount = `服药次数请填写 1 ~ ${maxAllowedDailyCount} 的纯数字`;
     } else if (timesOfDay.length !== targetDailyCount) {
       nextErrors.timesOfDay =
         timesOfDay.length < targetDailyCount
@@ -492,12 +533,12 @@ export default function MedicationsScreen() {
     }
 
     if (parseValidDateUtc(startDate) === null) {
-      nextErrors.startDate = '请按 YYYY-MM-DD 格式填写有效的开始日期';
+      nextErrors.startDate = '请选择有效的开始日期';
     }
     const cleanEnd = endDate.trim();
     if (cleanEnd) {
       if (parseValidDateUtc(cleanEnd) === null) {
-        nextErrors.endDate = '停药日期格式无效，请按 YYYY-MM-DD 填写或留空';
+        nextErrors.endDate = '停药日期无效，请重新选择或清空';
       } else if (parseValidDateUtc(startDate) !== null && cleanEnd < startDate.trim()) {
         nextErrors.endDate = '停药日期不能早于开始日期';
       }
@@ -687,6 +728,10 @@ export default function MedicationsScreen() {
       stockUpdatedAt: stockTrackingEnabled ? todayStr : null,
       stockNotificationId: newStockNotificationId,
     });
+
+    const nextPresets = normalizeMedicationTimePresets(timeChipOptions);
+    await setMedicationTimePresets(nextPresets);
+    setSavedTimePresets(nextPresets);
 
     if (activeState && reminderEnabled && Platform.OS !== 'web' && newNotificationIds.length === 0) {
       Alert.alert('已保存计划', '未获得系统通知权限或近期暂无应服日期，因此系统定时提醒未调度。');
@@ -2134,7 +2179,7 @@ export default function MedicationsScreen() {
                           : palette.high,
                   }}>
                   {!isTargetCountValid
-                    ? '请先在上方输入有效的服药次数（1 ~ 12 的纯数字）'
+                    ? `请先在上方输入有效的服药次数（1 ~ ${maxAllowedDailyCount} 的纯数字）`
                     : timesOfDay.length === targetDailyCount
                       ? `已选齐 ${targetDailyCount} / ${targetDailyCount} 个服药时间点`
                       : timesOfDay.length < targetDailyCount
@@ -2144,57 +2189,59 @@ export default function MedicationsScreen() {
               </View>
 
               <View style={styles.presetGrid}>
-                {Array.from(new Set([...PRESET_TIMES, ...timesOfDay]))
-                  .sort()
-                  .map((t) => {
-                    const selected = timesOfDay.includes(t);
-                    return (
-                      <Pressable
-                        key={t}
-                        onPress={() => {
-                          toggleTimeChip(t);
-                          clearFormError('timesOfDay');
-                        }}
-                        style={[
-                          styles.presetChip,
-                          {
-                            backgroundColor: selected ? palette.primary : palette.cardAlt,
-                            borderColor: selected ? palette.primary : palette.border,
-                          },
-                        ]}>
-                        <Text
-                          style={{
-                            fontSize: 13,
-                            fontWeight: '600',
-                            color: selected ? '#FFFFFF' : palette.text,
-                          }}>
-                          {t}
-                        </Text>
-                      </Pressable>
-                    );
-                  })}
+                {timeChipOptions.map((t) => {
+                  const selected = timesOfDay.includes(t);
+                  return (
+                    <Pressable
+                      key={t}
+                      onPress={() => {
+                        toggleTimeChip(t);
+                        clearFormError('timesOfDay');
+                      }}
+                      style={[
+                        styles.presetChip,
+                        {
+                          backgroundColor: selected ? palette.primary : palette.cardAlt,
+                          borderColor: selected ? palette.primary : palette.border,
+                        },
+                      ]}>
+                      <Text
+                        style={{
+                          fontSize: 13,
+                          fontWeight: '600',
+                          color: selected ? '#FFFFFF' : palette.text,
+                        }}>
+                        {t}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
               </View>
               <FieldErrorText error={formErrors.timesOfDay} />
 
-              <View style={styles.customTimeRow}>
-                <TextInput
-                  value={customTime}
-                  onChangeText={setCustomTime}
-                  placeholder="自定义 HH:mm 如 14:30"
-                  placeholderTextColor={palette.textMuted}
-                  style={[styles.input, { flex: 1, color: palette.text, borderColor: palette.border }]}
-                />
-                <Pressable
-                  onPress={() => {
-                    addCustomTime();
-                    clearFormError('timesOfDay');
-                  }}
-                  style={[styles.addTimeBtn, { backgroundColor: palette.primarySoft }]}>
-                  <Text style={{ color: palette.primaryDark, fontWeight: '700', fontSize: 13 }}>
-                    添加时间
-                  </Text>
-                </Pressable>
-              </View>
+              <Pressable
+                onPress={() => {
+                  Keyboard.dismiss();
+                  setCustomTimePickerOpen(true);
+                }}
+                style={[
+                  styles.addCustomTimeTrigger,
+                  {
+                    backgroundColor: palette.primarySurface,
+                    borderColor: palette.primary,
+                  },
+                ]}>
+                <Ionicons name="time-outline" size={16} color={palette.primaryDark} />
+                <Text style={{ color: palette.primaryDark, fontWeight: '700', fontSize: 13 }}>
+                  + 选择其他服药时间
+                </Text>
+              </Pressable>
+              <TimePickerModal
+                visible={customTimePickerOpen}
+                value={timesOfDay[timesOfDay.length - 1] ?? '09:00'}
+                onConfirm={handleAddPickedTime}
+                onClose={() => setCustomTimePickerOpen(false)}
+              />
 
               {/* Per-Time Dosage Configuration */}
               <FormLabel label="各时段每次用量" required hint="（可早晚不同，如 08:00 2片、22:00 4片）" />
@@ -2255,44 +2302,34 @@ export default function MedicationsScreen() {
 
               <View style={styles.twoCol}>
                 <View style={{ flex: 1 }}>
-                  <FormLabel label="开始日期" required hint="(YYYY-MM-DD)" />
-                  <TextInput
+                  <FormLabel label="开始日期" required />
+                  <DatePickerField
                     value={startDate}
-                    onChangeText={(t) => {
-                      setStartDate(t);
+                    onChange={(picked) => {
+                      setStartDate(picked);
                       clearFormError('startDate');
                     }}
-                    placeholder="2026-11-29"
-                    placeholderTextColor={palette.textMuted}
-                    style={[
-                      styles.input,
-                      {
-                        color: palette.text,
-                        borderColor: formErrors.startDate ? palette.high : palette.border,
-                        borderWidth: formErrors.startDate ? 1.5 : 1,
-                      },
-                    ]}
+                    placeholder="选择开始日期"
+                    hasError={Boolean(formErrors.startDate)}
+                    compact
+                    accessibilityLabel="选择开始日期"
                   />
                   <FieldErrorText error={formErrors.startDate} />
                 </View>
                 <View style={{ flex: 1 }}>
                   <FormLabel label="停药日期" hint="(可选)" />
-                  <TextInput
+                  <DatePickerField
                     value={endDate}
-                    onChangeText={(t) => {
-                      setEndDate(t);
+                    onChange={(picked) => {
+                      setEndDate(picked);
                       clearFormError('endDate');
                     }}
-                    placeholder="留空表示长期"
-                    placeholderTextColor={palette.textMuted}
-                    style={[
-                      styles.input,
-                      {
-                        color: palette.text,
-                        borderColor: formErrors.endDate ? palette.high : palette.border,
-                        borderWidth: formErrors.endDate ? 1.5 : 1,
-                      },
-                    ]}
+                    allowClear
+                    minimumDateStr={parseValidDateUtc(startDate) !== null ? startDate.trim() : undefined}
+                    placeholder="留空长期"
+                    hasError={Boolean(formErrors.endDate)}
+                    compact
+                    accessibilityLabel="选择停药日期"
                   />
                   <FieldErrorText error={formErrors.endDate} />
                 </View>
@@ -2891,8 +2928,17 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     borderWidth: 1,
   },
-  customTimeRow: { flexDirection: 'row', gap: 8, alignItems: 'center' },
-  addTimeBtn: { paddingHorizontal: 14, paddingVertical: 11, borderRadius: 10 },
+  addCustomTimeTrigger: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderStyle: 'dashed',
+  },
   switchRow: { flexDirection: 'row', alignItems: 'center', gap: 12, marginTop: 6 },
   switchLabel: { fontSize: 14, fontWeight: '700' },
   switchSub: { fontSize: 12, marginTop: 2 },

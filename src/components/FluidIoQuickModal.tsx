@@ -11,6 +11,7 @@ import {
 } from 'react-native';
 
 import { Text, TextInput } from '@/components/AppText';
+import { DatePickerField, TimePickerField } from '@/components/DateTimePickerField';
 import { FieldErrorText, FormErrorSummary, FormLabel } from '@/components/FormFeedback';
 import { KeyboardModalContainer } from '@/components/KeyboardModalContainer';
 import { IO_CATEGORY_META_LIST, IO_CATEGORY_META_MAP } from '@/constants/ioCategories';
@@ -159,14 +160,30 @@ function FluidIoQuickModalBody({
   };
 
   const handleShiftSelectedTime = (deltaMinutes: number) => {
+    const nowDate = formatDateStr();
+    const nowTime = formatTimeStr();
+    const cutoffDate = getIoRetentionCutoffDate(retentionDays, nowDate);
     const shifted = shiftDateTimeMinutes(recordedDate, recordedTime, deltaMinutes);
-    setRecordedDate(shifted.nextDate);
-    setRecordedTime(shifted.nextTime);
+
+    let nextDate = shifted.nextDate;
+    let nextTime = shifted.nextTime;
+    if (nextDate > nowDate || (nextDate === nowDate && nextTime > nowTime)) {
+      nextDate = nowDate;
+      nextTime = nowTime;
+    } else if (nextDate < cutoffDate) {
+      nextDate = cutoffDate;
+      nextTime = '00:00';
+    }
+
+    setRecordedDate(nextDate);
+    setRecordedTime(nextTime);
     setErrors((p) => ({ ...p, date: undefined, time: undefined }));
   };
 
   const handleSave = async () => {
     if (saving) return;
+    const nowDate = formatDateStr();
+    const nowTime = formatTimeStr();
     const nextErrors: { amount?: string; date?: string; time?: string } = {};
     const parsedAmount = Number.parseFloat(amountStr.trim());
     if (!amountStr.trim() || Number.isNaN(parsedAmount) || parsedAmount <= 0) {
@@ -175,15 +192,19 @@ function FluidIoQuickModalBody({
       nextErrors.amount = '单笔数值过大（上限 10000），请核对后再保存';
     }
     if (parseValidDateUtc(recordedDate) === null) {
-      nextErrors.date = '日期请填写 YYYY-MM-DD 格式';
+      nextErrors.date = '请选择有效的日期';
     } else {
-      const cutoffDate = getIoRetentionCutoffDate(retentionDays, todayStr);
-      if (recordedDate.trim() < cutoffDate) {
+      const cutoffDate = getIoRetentionCutoffDate(retentionDays, nowDate);
+      if (recordedDate.trim() > nowDate) {
+        nextErrors.date = '不能记录未来的出入量日期';
+      } else if (recordedDate.trim() < cutoffDate) {
         nextErrors.date = `当前仅保留近 ${retentionDays} 天记录（最早 ${cutoffDate}）`;
       }
     }
     if (!isValidTimeStr(recordedTime)) {
-      nextErrors.time = '时间请填写 24 小时制 HH:mm（如 08:30）';
+      nextErrors.time = '请选择有效的时间';
+    } else if (recordedDate.trim() === nowDate && recordedTime.trim() > nowTime) {
+      nextErrors.time = '不能记录未来的出入量时间（不可晚于当前时刻）';
     }
     if (Object.keys(nextErrors).length > 0) {
       setErrors(nextErrors);
@@ -591,24 +612,26 @@ function FluidIoQuickModalBody({
                 </Pressable>
               </View>
 
-              {/* Row 1: Date input + Today / Yesterday */}
+              {/* Row 1: Date picker + Today / Yesterday */}
               <View style={styles.dateTimeControlRow}>
-                <TextInput
+                <DatePickerField
                   value={recordedDate}
-                  onChangeText={(t) => {
-                    setRecordedDate(t);
-                    setErrors((p) => ({ ...p, date: undefined }));
+                  onChange={(picked) => {
+                    const nowDate = formatDateStr();
+                    const nowTime = formatTimeStr();
+                    setRecordedDate(picked);
+                    if (picked === nowDate && recordedTime.trim() > nowTime) {
+                      setRecordedTime(nowTime);
+                    }
+                    setErrors((p) => ({ ...p, date: undefined, time: undefined }));
                   }}
-                  placeholder="YYYY-MM-DD"
-                  placeholderTextColor={palette.textMuted}
-                  style={[
-                    styles.dateTimeInput,
-                    {
-                      flex: 1,
-                      color: palette.text,
-                      borderColor: errors.date ? palette.high : palette.border,
-                    },
-                  ]}
+                  minimumDateStr={getIoRetentionCutoffDate(retentionDays, todayStr)}
+                  maximumDateStr={todayStr}
+                  placeholder="选择日期"
+                  hasError={Boolean(errors.date)}
+                  compact
+                  style={{ flex: 1, minHeight: 38, height: 38 }}
+                  accessibilityLabel="选择记录日期"
                 />
                 {(
                   [
@@ -621,8 +644,12 @@ function FluidIoQuickModalBody({
                     <Pressable
                       key={dOpt.label}
                       onPress={() => {
+                        const nowTime = formatTimeStr();
                         setRecordedDate(dOpt.val);
-                        setErrors((p) => ({ ...p, date: undefined }));
+                        if (dOpt.val === todayStr && recordedTime.trim() > nowTime) {
+                          setRecordedTime(nowTime);
+                        }
+                        setErrors((p) => ({ ...p, date: undefined, time: undefined }));
                       }}
                       style={[
                         styles.dateQuickBtn,
@@ -644,26 +671,29 @@ function FluidIoQuickModalBody({
                 })}
               </View>
 
-              {/* Row 2: Time input + relative steppers */}
+              {/* Row 2: Time picker + relative steppers */}
               <View style={styles.dateTimeControlRow}>
-                <TextInput
+                <TimePickerField
                   value={recordedTime}
-                  onChangeText={(t) => {
-                    setRecordedTime(t);
-                    setErrors((p) => ({ ...p, time: undefined }));
+                  maximumTimeStr={recordedDate.trim() === todayStr ? formatTimeStr() : undefined}
+                  onChange={(picked) => {
+                    const nowDate = formatDateStr();
+                    const nowTime = formatTimeStr();
+                    setRecordedTime(picked);
+                    if (recordedDate.trim() === nowDate && picked > nowTime) {
+                      setErrors((p) => ({
+                        ...p,
+                        time: '不能记录未来的出入量时间（不可晚于当前时刻）',
+                      }));
+                    } else {
+                      setErrors((p) => ({ ...p, time: undefined }));
+                    }
                   }}
-                  placeholder="HH:mm"
-                  placeholderTextColor={palette.textMuted}
-                  style={[
-                    styles.dateTimeInput,
-                    {
-                      width: 84,
-                      textAlign: 'center',
-                      fontWeight: '800',
-                      color: palette.text,
-                      borderColor: errors.time ? palette.high : palette.border,
-                    },
-                  ]}
+                  compact
+                  placeholder="时间"
+                  hasError={Boolean(errors.time)}
+                  style={{ width: 92, minHeight: 38, height: 38 }}
+                  accessibilityLabel="选择记录时间"
                 />
                 <View style={styles.timeStepperGroup}>
                   {(
@@ -672,21 +702,32 @@ function FluidIoQuickModalBody({
                       { label: '-15分', delta: -15 },
                       { label: '+15分', delta: 15 },
                     ] as const
-                  ).map((opt) => (
-                    <Pressable
-                      key={opt.label}
-                      onPress={() => handleShiftSelectedTime(opt.delta)}
-                      style={[
-                        styles.timeStepperBtn,
-                        { backgroundColor: palette.cardAlt, borderColor: palette.border },
-                      ]}>
-                      <Text
-                        numberOfLines={1}
-                        style={{ fontSize: 12, fontWeight: '700', color: palette.primaryDark }}>
-                        {opt.label}
-                      </Text>
-                    </Pressable>
-                  ))}
+                  ).map((opt) => {
+                    const atCurrentLimit =
+                      opt.delta > 0 &&
+                      recordedDate.trim() >= todayStr &&
+                      recordedTime.trim() >= formatTimeStr();
+                    return (
+                      <Pressable
+                        key={opt.label}
+                        disabled={atCurrentLimit}
+                        onPress={() => handleShiftSelectedTime(opt.delta)}
+                        style={[
+                          styles.timeStepperBtn,
+                          {
+                            backgroundColor: palette.cardAlt,
+                            borderColor: palette.border,
+                            opacity: atCurrentLimit ? 0.4 : 1,
+                          },
+                        ]}>
+                        <Text
+                          numberOfLines={1}
+                          style={{ fontSize: 12, fontWeight: '700', color: palette.primaryDark }}>
+                          {opt.label}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
                 </View>
               </View>
 
@@ -890,13 +931,6 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 7,
-  },
-  dateTimeInput: {
-    height: 38,
-    borderWidth: 1,
-    borderRadius: 10,
-    paddingHorizontal: 11,
-    fontSize: 14,
   },
   dateQuickBtn: {
     height: 38,

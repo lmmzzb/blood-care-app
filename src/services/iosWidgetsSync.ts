@@ -1,3 +1,4 @@
+import { isRunningInExpoGo, requireOptionalNativeModule } from 'expo';
 import type { Widget } from 'expo-widgets';
 import { Platform } from 'react-native';
 
@@ -84,16 +85,48 @@ interface LoadedWidgets {
 
 let cachedWidgets: LoadedWidgets | null = null;
 let loadAttempted = false;
+let widgetRuntimeAvailable: boolean | null = null;
+let loggedUnavailableNotice = false;
 let syncTimer: ReturnType<typeof setTimeout> | null = null;
 let syncInFlight: Promise<void> | null = null;
 let syncPendingAgain = false;
 
+/**
+ * Check native module availability before `require()`ing widget modules:
+ * Metro's `guardedLoadModule` intercepts module-eval throws via `ErrorUtils.reportFatalError`,
+ * so a surrounding `try/catch` around `require()` cannot prevent a RedBox in Expo Go.
+ */
+function isWidgetRuntimeAvailable(): boolean {
+  if (Platform.OS !== 'ios' && Platform.OS !== 'android') return false;
+  if (widgetRuntimeAvailable !== null) return widgetRuntimeAvailable;
+
+  try {
+    if (isRunningInExpoGo()) {
+      widgetRuntimeAvailable = false;
+    } else {
+      const hasExpoWidgets = requireOptionalNativeModule('ExpoWidgets') != null;
+      const hasExpoUi = requireOptionalNativeModule('ExpoUI') != null;
+      widgetRuntimeAvailable = hasExpoWidgets && hasExpoUi;
+    }
+  } catch {
+    widgetRuntimeAvailable = false;
+  }
+
+  if (!widgetRuntimeAvailable && __DEV__ && !loggedUnavailableNotice) {
+    loggedUnavailableNotice = true;
+    console.info(
+      '[iosWidgetsSync] ExpoWidgets/ExpoUI unavailable in current runtime; skipping desktop widget sync.'
+    );
+  }
+
+  return widgetRuntimeAvailable;
+}
+
 function getLoadedWidgets(): LoadedWidgets | null {
-  if (Platform.OS !== 'ios' && Platform.OS !== 'android') return null;
+  if (!isWidgetRuntimeAvailable()) return null;
   if (loadAttempted) return cachedWidgets;
   loadAttempted = true;
   try {
-    // Lazy-require on iOS only so Android/Expo Go never eagerly initialize ExpoWidgets native module.
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const medMod = require('@/widgets/MedicationWidget');
     // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -394,7 +427,7 @@ function buildReportDataForProfile(params: {
 }
 
 export async function syncIosWidgetsNow(): Promise<void> {
-  if (Platform.OS !== 'ios' && Platform.OS !== 'android') return;
+  if (!isWidgetRuntimeAvailable()) return;
 
   if (syncInFlight) {
     syncPendingAgain = true;
@@ -525,7 +558,7 @@ export async function syncIosWidgetsNow(): Promise<void> {
 }
 
 export function scheduleIosWidgetsSync(delayMs: number = 80): void {
-  if (Platform.OS !== 'ios' && Platform.OS !== 'android') return;
+  if (!isWidgetRuntimeAvailable()) return;
   if (syncTimer) {
     clearTimeout(syncTimer);
   }

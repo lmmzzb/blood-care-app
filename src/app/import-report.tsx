@@ -20,6 +20,7 @@ import {
 
 import { Text, TextInput } from '@/components/AppText';
 
+import { DatePickerField } from '@/components/DateTimePickerField';
 import { FlagBadge } from '@/components/FlagBadge';
 import { FieldErrorText, FormErrorSummary, FormLabel } from '@/components/FormFeedback';
 import { KeyboardModalContainer } from '@/components/KeyboardModalContainer';
@@ -947,7 +948,7 @@ export default function ImportReportScreen() {
       invalidIndices: [],
     };
     if (parseValidDateUtc(reportDate) === null) {
-      nextErrs.reportDate = '请按 YYYY-MM-DD 格式填写有效的检查日期（如 2026-11-26）';
+      nextErrs.reportDate = '请选择有效的检查日期';
     }
 
     const validValues: ReportValueInput[] = [];
@@ -1274,22 +1275,16 @@ export default function ImportReportScreen() {
         <View style={styles.twoCol}>
           <View style={{ flex: 1 }}>
             <FormLabel label="检查日期" required />
-            <TextInput
+            <DatePickerField
               value={reportDate}
-              onChangeText={(t) => {
-                setReportDate(t);
+              onChange={(picked) => {
+                setReportDate(picked);
                 setSaveErrors((p) => ({ ...p, reportDate: undefined }));
               }}
-              placeholder="YYYY-MM-DD"
-              placeholderTextColor={palette.textMuted}
-              style={[
-                styles.input,
-                {
-                  color: palette.text,
-                  borderColor: saveErrors.reportDate ? palette.high : palette.border,
-                  borderWidth: saveErrors.reportDate ? 1.5 : 1,
-                },
-              ]}
+              placeholder="选择日期"
+              hasError={Boolean(saveErrors.reportDate)}
+              compact
+              accessibilityLabel="选择检查日期"
             />
             <FieldErrorText error={saveErrors.reportDate} />
           </View>

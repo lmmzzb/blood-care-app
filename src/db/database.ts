@@ -39,6 +39,7 @@ export {
   DEFAULT_EVENT_ICON,
   DEFAULT_INDICATOR_ALERT_RULES,
   DEFAULT_IO_RETENTION_DAYS,
+  DEFAULT_MEDICATION_TIME_PRESETS,
   DEFAULT_PROFILE_ID,
   DEFAULT_RECHECK_REMINDER_CONFIG,
   IO_CATEGORY_DEFAULT_UNIT,
@@ -46,6 +47,7 @@ export {
   IO_CATEGORY_LABELS,
   IO_RETENTION_DAY_OPTIONS,
   MAX_FLUID_IO_LOGS,
+  MAX_MEDICATION_TIME_PRESETS,
   MEDICAL_INTERVENTION_LABELS,
   MEDICATION_MEAL_TAG_LABELS,
   PROFILE_AVATAR_COLORS,
@@ -56,6 +58,7 @@ export {
   URINE_APPEARANCE_LABELS,
   WEEKDAY_SHORT_LABELS,
   addDaysToDateStr,
+  appendMedicationTimeSlot,
   buildDefaultSelfProfile,
   buildIoDailyReportText,
   completeRecheckPlanCycle,
@@ -82,6 +85,7 @@ export {
   isValidTimeStr,
   listRestingCycleMedications,
   normalizeIoRetentionDays,
+  normalizeMedicationTimePresets,
   normalizeProfileId,
   parseValidDateUtc,
   pruneFluidIoLogs,
@@ -151,6 +155,8 @@ export const getIoRetentionDays = storageDriver.getIoRetentionDays;
 export const setIoRetentionDays = storageDriver.setIoRetentionDays;
 export const getIoCardCollapsed = storageDriver.getIoCardCollapsed;
 export const setIoCardCollapsed = storageDriver.setIoCardCollapsed;
+export const getMedicationTimePresets = storageDriver.getMedicationTimePresets;
+export const setMedicationTimePresets = storageDriver.setMedicationTimePresets;
 export const clearAllData = async (): Promise<void> => {
   await storageDriver.clearAllData();
   const currentActive = await storageDriver.getActiveProfileId();
