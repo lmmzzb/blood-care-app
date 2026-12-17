@@ -20,6 +20,7 @@ import {
 
 import { Text, TextInput } from '@/components/AppText';
 
+import { BatchPdfImportView } from '@/components/BatchPdfImportView';
 import { DatePickerField } from '@/components/DateTimePickerField';
 import { FlagBadge } from '@/components/FlagBadge';
 import { FieldErrorText, FormErrorSummary, FormLabel } from '@/components/FormFeedback';
@@ -64,6 +65,15 @@ import {
   type DuplicateReportMatch,
 } from '@/db/database';
 import { cancelRecheckReminder, scheduleRecheckReminder } from '@/services/notifications';
+import {
+  type BatchAiStrategy,
+  type BatchParseProgress,
+  type BatchReportItem,
+  type PdfBatchSourceInput,
+  prepareBatchPdfItems,
+  recomputeBatchDuplicates,
+  runSlowBatchItemsQueue,
+} from '@/services/pdfBatchParser';
 import {
   SAMPLE_HOSPITAL_REPORT_TEXT,
   callOpenAICompatibleParser,
@@ -171,6 +181,13 @@ export default function ImportReportScreen() {
   const [aiEnabled, setAiEnabled] = useState(false);
   const [aiReadyToUse, setAiReadyToUse] = useState(false);
   const [aiSuggestedHint, setAiSuggestedHint] = useState(false);
+  const [batchMode, setBatchMode] = useState(false);
+  const [batchItems, setBatchItems] = useState<BatchReportItem[]>([]);
+  const [batchParsing, setBatchParsing] = useState(false);
+  const [batchProgress, setBatchProgress] = useState<BatchParseProgress | null>(null);
+  const [batchStrategy, setBatchStrategy] = useState<BatchAiStrategy>('local_first');
+  const batchSourcesRef = useRef<PdfBatchSourceInput[]>([]);
+  const batchCancelRef = useRef(false);
   const lastImportSourceRef = useRef<
     | { kind: 'pdf'; bytes: Uint8Array }
     | { kind: 'image'; base64: string; mimeType: string }
@@ -244,14 +261,24 @@ export default function ImportReportScreen() {
         setCustomIndicators(customs);
       });
       if (!editId) {
-        listReports(selectedProfileId).then(setExistingReportsForProfile);
+        listReports(selectedProfileId).then((repList) => {
+          setExistingReportsForProfile(repList);
+          setBatchItems((prev) =>
+            prev.length > 0 ? recomputeBatchDuplicates(prev, repList, selectedProfileId) : prev
+          );
+        });
       }
     }, [editId, selectedProfileId])
   );
 
   useEffect(() => {
     if (editId) return;
-    listReports(selectedProfileId).then(setExistingReportsForProfile);
+    listReports(selectedProfileId).then((repList) => {
+      setExistingReportsForProfile(repList);
+      setBatchItems((prev) =>
+        prev.length > 0 ? recomputeBatchDuplicates(prev, repList, selectedProfileId) : prev
+      );
+    });
   }, [editId, selectedProfileId]);
 
   const duplicateMatchHint = useMemo(() => {
@@ -425,35 +452,217 @@ export default function ImportReportScreen() {
     }
   };
 
+  const executeBatchSlowQueue = async (
+    initialItems: BatchReportItem[],
+    sources: PdfBatchSourceInput[],
+    strategyToUse: BatchAiStrategy
+  ) => {
+    const [aiSettings, latestCustoms, latestReports] = await Promise.all([
+      getAISettings(),
+      getCustomIndicators(),
+      listReports(selectedProfileId),
+    ]);
+    setAiEnabled(aiSettings.enabled);
+    setAiReadyToUse(aiSettings.enabled && Boolean(aiSettings.apiKey.trim()));
+    setCustomIndicators(latestCustoms);
+    setExistingReportsForProfile(latestReports);
+
+    const hasSlow = initialItems.some((it) => it.status === 'queued_slow');
+    if (!hasSlow) {
+      setBatchItems(recomputeBatchDuplicates(initialItems, latestReports, selectedProfileId));
+      setBatchParsing(false);
+      setBatchProgress(null);
+      return;
+    }
+
+    batchCancelRef.current = false;
+    setBatchParsing(true);
+    try {
+      const finalized = await runSlowBatchItemsQueue({
+        items: initialItems,
+        sources,
+        aiSettings,
+        strategy: strategyToUse,
+        customDefs: latestCustoms,
+        existingDbReports: latestReports,
+        profileId: selectedProfileId,
+        shouldCancel: () => batchCancelRef.current,
+        onItemUpdated: (updated) => setBatchItems(updated),
+        onProgress: (prog) => setBatchProgress(prog),
+      });
+      setBatchItems(finalized);
+    } finally {
+      setBatchParsing(false);
+      setBatchProgress(null);
+    }
+  };
+
   const handlePickPdf = async () => {
     try {
       const picked = await DocumentPicker.getDocumentAsync({
         type: 'application/pdf',
         copyToCacheDirectory: true,
+        multiple: true,
+        base64: false,
       });
-      if (picked.canceled || !picked.assets?.[0]) return;
+      if (picked.canceled || !picked.assets?.length) return;
 
-      const asset = picked.assets[0];
-      setSourceType('pdf');
-      setSourceFileName(asset.name);
+      const assets = picked.assets;
+      const batchIdPrefix = `pdfsrc_${Date.now().toString(36)}`;
+      const sources: PdfBatchSourceInput[] = assets.map((asset, idx) => ({
+        id: `${batchIdPrefix}_${idx}`,
+        name: asset.name,
+        readBytes: async () => {
+          if (Platform.OS === 'web') {
+            if (asset.file) {
+              return new Uint8Array(await asset.file.arrayBuffer());
+            }
+            const resp = await fetch(asset.uri);
+            return new Uint8Array(await resp.arrayBuffer());
+          }
+          return new File(asset.uri).bytes();
+        },
+      }));
 
-      let bytes: Uint8Array;
-      if (Platform.OS === 'web') {
-        if (asset.file) {
-          bytes = new Uint8Array(await asset.file.arrayBuffer());
-        } else {
-          const resp = await fetch(asset.uri);
-          bytes = new Uint8Array(await resp.arrayBuffer());
-        }
-      } else {
-        bytes = await new File(asset.uri).bytes();
+      setParsing(true);
+      setProgressPct(10);
+      setProgressStage('prepare');
+      const initialScanMsg =
+        assets.length > 1
+          ? `正在扫描选中的 ${assets.length} 个 PDF 文件...`
+          : '正在检查 PDF 页数与多报告结构...';
+      setStatusMessage(initialScanMsg);
+      if (batchMode) {
+        setBatchParsing(true);
+        setBatchProgress({
+          completedCount: 0,
+          totalCount: assets.length,
+          currentFileName: assets[0].name,
+          currentPageLabel: '',
+          phase: 'scanning',
+          message: initialScanMsg,
+        });
       }
 
-      lastImportSourceRef.current = { kind: 'pdf', bytes };
-      await runPdfParse(bytes);
+      const [aiSettings, latestCustoms, latestReports] = await Promise.all([
+        getAISettings(),
+        getCustomIndicators(),
+        listReports(selectedProfileId),
+      ]);
+      setAiEnabled(aiSettings.enabled);
+      setAiReadyToUse(aiSettings.enabled && Boolean(aiSettings.apiKey.trim()));
+      setCustomIndicators(latestCustoms);
+      setExistingReportsForProfile(latestReports);
+
+      const outcome = await prepareBatchPdfItems({
+        sources,
+        aiSettings,
+        strategy: batchStrategy,
+        customDefs: latestCustoms,
+        existingDbReports: latestReports,
+        profileId: selectedProfileId,
+        onProgress: (prog) => {
+          setStatusMessage(prog.message);
+          if (batchMode) {
+            setBatchProgress(prog);
+          }
+          if (prog.totalCount > 0) {
+            setProgressPct(Math.max(10, Math.round((prog.completedCount / prog.totalCount) * 80)));
+          }
+        },
+      });
+
+      if (outcome.singleReportMode && outcome.singleBytes) {
+        setBatchParsing(false);
+        setBatchProgress(null);
+        setBatchMode(false);
+        setSourceType('pdf');
+        setSourceFileName(assets[0].name);
+        lastImportSourceRef.current = { kind: 'pdf', bytes: outcome.singleBytes };
+        await runPdfParse(outcome.singleBytes);
+        return;
+      }
+
+      setParsing(false);
+      batchSourcesRef.current = sources;
+      setBatchItems(outcome.items);
+      setBatchMode(true);
+      await executeBatchSlowQueue(outcome.items, sources, batchStrategy);
     } catch (err) {
+      setParsing(false);
+      setBatchParsing(false);
       setStatusMessage(`PDF 读取失败：${err instanceof Error ? err.message : '未知错误'}`);
     }
+  };
+
+  const handleRetryFailedBatchItems = async () => {
+    if (batchParsing) return;
+    const nextItems: BatchReportItem[] = batchItems.map((it) =>
+      it.status === 'failed' || (it.status === 'ready' && it.values.length === 0)
+        ? { ...it, status: 'queued_slow', warning: undefined }
+        : it
+    );
+    setBatchItems(nextItems);
+    await executeBatchSlowQueue(nextItems, batchSourcesRef.current, batchStrategy);
+  };
+
+  const handleRerunBatchWithStrategy = async (nextStrategy: BatchAiStrategy) => {
+    if (batchParsing) return;
+    setBatchStrategy(nextStrategy);
+    const [aiSettings, latestCustoms, latestReports] = await Promise.all([
+      getAISettings(),
+      getCustomIndicators(),
+      listReports(selectedProfileId),
+    ]);
+    const aiReady = aiSettings.enabled && Boolean(aiSettings.apiKey.trim());
+
+    const resetItems: BatchReportItem[] = batchItems.map((it) => {
+      if (it.status === 'saved') return it;
+      if (nextStrategy === 'always_ai' && aiReady) {
+        return { ...it, status: 'queued_slow', warning: undefined };
+      }
+      if (it.kind === 'text' && it.extractedText.trim().length >= 20 && !it.needsAiUpgrade) {
+        const localRes = parseCbcTextToValues(it.extractedText, latestCustoms);
+        const rType =
+          localRes.values.length > 0
+            ? inferReportTypeFromValues(localRes.values, latestCustoms)
+            : it.reportType;
+        return {
+          ...it,
+          status: localRes.values.length > 0 ? 'ready' : aiReady ? 'queued_slow' : 'failed',
+          selected: localRes.values.length > 0,
+          reportType: rType,
+          pinned: isMajorHematologyReportType(rType),
+          values: localRes.values,
+          parseMethod: 'local_text',
+          warning: undefined,
+        };
+      }
+      return { ...it, status: 'queued_slow', warning: undefined };
+    });
+
+    const withDups = recomputeBatchDuplicates(resetItems, latestReports, selectedProfileId);
+    setBatchItems(withDups);
+    await executeBatchSlowQueue(withDups, batchSourcesRef.current, nextStrategy);
+  };
+
+  const handleTransferBatchItemToSingleEditor = (item: BatchReportItem) => {
+    setBatchMode(false);
+    setSourceType('pdf');
+    setSourceFileName(`${item.sourceFileName} (${item.pageRangeLabel})`);
+    setReportDate(item.reportDate);
+    setHospitalName(item.hospitalName);
+    setPatientNote(item.patientNote);
+    setReportType(item.reportType);
+    setAutoDetectedType(item.values.length > 0 ? item.reportType : null);
+    setPinned(item.pinned);
+    setExtractedPreview(item.extractedText);
+    setRows(toEditableRows(item.values));
+    setSaveErrors({ invalidIndices: [] });
+    setAiSuggestedHint(Boolean(item.aiSuggested) || item.values.length === 0);
+    lastImportSourceRef.current =
+      item.kind === 'text' && item.extractedText ? { kind: 'text', text: item.extractedText } : null;
+    setStatusMessage('已转入单份精修模式，核对或手动补充指标后点击底部保存即可。');
   };
 
   const handlePickImage = async (useCamera: boolean) => {
@@ -1040,6 +1249,39 @@ export default function ImportReportScreen() {
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag">
       <PdfNativeBridge />
+      {batchMode ? (
+        <BatchPdfImportView
+          items={batchItems}
+          onChangeItems={setBatchItems}
+          parsing={batchParsing}
+          progress={batchProgress}
+          onStopParsing={() => {
+            batchCancelRef.current = true;
+          }}
+          onRetryFailedItems={() => void handleRetryFailedBatchItems()}
+          strategy={batchStrategy}
+          onChangeStrategy={setBatchStrategy}
+          onRerunAllWithStrategy={(next) => void handleRerunBatchWithStrategy(next)}
+          aiEnabled={aiEnabled}
+          aiReadyToUse={aiReadyToUse}
+          profiles={profiles}
+          selectedProfileId={selectedProfileId}
+          onChangeProfileId={setSelectedProfileId}
+          existingDbReports={existingReportsForProfile}
+          customIndicators={customIndicators}
+          onPickMorePdfs={() => void handlePickPdf()}
+          onExitToSingle={() => setBatchMode(false)}
+          onTransferItemToSingleEditor={handleTransferBatchItemToSingleEditor}
+          onOpenSettings={() => router.push('/settings')}
+          onRefreshDbReports={async () => {
+            const refreshed = await listReports(selectedProfileId);
+            setExistingReportsForProfile(refreshed);
+            return refreshed;
+          }}
+          onNavigateToReports={() => router.replace('/(tabs)/reports')}
+        />
+      ) : (
+        <>
       {/* Import Source Triggers */}
       <View style={[styles.card, { backgroundColor: palette.card, borderColor: palette.border }]}>
         <View style={styles.sectionHeaderRow}>
@@ -1069,7 +1311,9 @@ export default function ImportReportScreen() {
               onPress={handlePickPdf}
               style={[styles.sourceBtn, { backgroundColor: palette.primarySurface, borderColor: palette.primary }]}>
               <Ionicons name="document-attach-outline" size={20} color={palette.primary} />
-              <Text style={[styles.sourceBtnText, { color: palette.primaryDark }]}>选择 PDF 文件</Text>
+              <Text style={[styles.sourceBtnText, { color: palette.primaryDark }]}>
+                选择 PDF（支持多选）
+              </Text>
             </Pressable>
 
             <Pressable
@@ -1095,6 +1339,9 @@ export default function ImportReportScreen() {
               <Text style={[styles.sourceBtnText, { color: palette.text }]}>粘贴文本 / 示例</Text>
             </Pressable>
           </View>
+          <Text style={{ fontSize: 11, color: palette.textMuted, lineHeight: 16 }}>
+            支持一次多选多个 PDF 批量导入，也可自动拆分合并多页 PDF 中的多份独立报告
+          </Text>
         </View>
 
         {parsing && (
@@ -1676,6 +1923,8 @@ export default function ImportReportScreen() {
             : `保存${REPORT_TYPE_LABELS[reportType]}报告`}
         </Text>
       </Pressable>
+        </>
+      )}
 
       {/* Paste Text Modal */}
       <Modal

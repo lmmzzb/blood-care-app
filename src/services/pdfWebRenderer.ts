@@ -5,6 +5,22 @@ export interface WebPdfInspection {
   renderedPageCount?: number;
 }
 
+export interface WebPdfPageTextItem {
+  pageNumber: number;
+  text: string;
+}
+
+export interface WebPdfPageTextsResult {
+  pageCount: number;
+  pages: WebPdfPageTextItem[];
+}
+
+export interface WebPdfPageImageResult {
+  pageNumber: number;
+  imageBase64: string;
+  mimeType: 'image/jpeg';
+}
+
 export interface StitchedPagePlacement {
   scale: number;
   width: number;
@@ -79,6 +95,11 @@ export interface DecodedRgbaImage {
 }
 
 export type NativePdfRendererFn = (bytes: Uint8Array) => Promise<WebPdfInspection | null>;
+export type NativePdfTextsFn = (bytes: Uint8Array) => Promise<WebPdfPageTextsResult | null>;
+export type NativePdfPageImageFn = (
+  bytes: Uint8Array,
+  pageNumber: number
+) => Promise<WebPdfPageImageResult | null>;
 export type NativeImageDecoderFn = (
   base64: string,
   mimeType: string,
@@ -86,10 +107,20 @@ export type NativeImageDecoderFn = (
 ) => Promise<DecodedRgbaImage | null>;
 
 let nativeRenderer: NativePdfRendererFn | null = null;
+let nativeTextsExtractor: NativePdfTextsFn | null = null;
+let nativePageRenderer: NativePdfPageImageFn | null = null;
 let nativeImageDecoder: NativeImageDecoderFn | null = null;
 
 export function registerNativePdfRenderer(fn: NativePdfRendererFn | null): void {
   nativeRenderer = fn;
+}
+
+export function registerNativePdfTextsExtractor(fn: NativePdfTextsFn | null): void {
+  nativeTextsExtractor = fn;
+}
+
+export function registerNativePdfPageRenderer(fn: NativePdfPageImageFn | null): void {
+  nativePageRenderer = fn;
 }
 
 export function registerNativeImageDecoder(fn: NativeImageDecoderFn | null): void {
@@ -99,6 +130,21 @@ export function registerNativeImageDecoder(fn: NativeImageDecoderFn | null): voi
 export async function inspectPdfOnWeb(bytes: Uint8Array): Promise<WebPdfInspection | null> {
   if (!nativeRenderer) return null;
   return nativeRenderer(bytes);
+}
+
+export async function extractPdfPageTextsOnWeb(
+  bytes: Uint8Array
+): Promise<WebPdfPageTextsResult | null> {
+  if (!nativeTextsExtractor) return null;
+  return nativeTextsExtractor(bytes);
+}
+
+export async function renderPdfPageImageOnWeb(
+  bytes: Uint8Array,
+  pageNumber: number
+): Promise<WebPdfPageImageResult | null> {
+  if (!nativePageRenderer) return null;
+  return nativePageRenderer(bytes, pageNumber);
 }
 
 export async function decodeImageToRgbaOnNative(

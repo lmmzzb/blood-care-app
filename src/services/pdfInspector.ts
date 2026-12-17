@@ -6,6 +6,12 @@ export interface EmbeddedImageAsset {
   pixelArea: number;
 }
 
+export interface PdfPageInspection {
+  pageNumber: number;
+  extractedText: string;
+  embeddedImage: EmbeddedImageAsset | null;
+}
+
 export interface PdfInspectionResult {
   extractedText: string;
   embeddedJpegBase64: string | null;
@@ -14,6 +20,7 @@ export interface PdfInspectionResult {
   diagnostics: string;
   pageCount: number;
   isEncrypted: boolean;
+  pages: PdfPageInspection[];
 }
 
 interface PdfObject {
@@ -883,18 +890,20 @@ function resolveFontMapFromResources(
   return result;
 }
 
+function readXObjectDictText(resText: string, objects: Map<number, PdfObject>): string {
+  const xobjRef = resText.match(/\/XObject\s+(\d+)\s+\d+\s+R/);
+  if (xobjRef) {
+    return objects.get(Number.parseInt(xobjRef[1], 10))?.dictText ?? '';
+  }
+  const inlineXobj = resText.match(/\/XObject\s*<<([\s\S]*?)>>/);
+  return inlineXobj ? inlineXobj[1] : '';
+}
+
 function resolvePageFormXObjects(
   resText: string,
   objects: Map<number, PdfObject>
 ): PdfObject[] {
-  let xobjText = '';
-  const xobjRef = resText.match(/\/XObject\s+(\d+)\s+\d+\s+R/);
-  if (xobjRef) {
-    xobjText = objects.get(Number.parseInt(xobjRef[1], 10))?.dictText ?? '';
-  } else {
-    const inlineXobj = resText.match(/\/XObject\s*<<([\s\S]*?)>>/);
-    if (inlineXobj) xobjText = inlineXobj[1];
-  }
+  const xobjText = readXObjectDictText(resText, objects);
   if (!xobjText) return [];
 
   const forms: PdfObject[] = [];
@@ -907,6 +916,84 @@ function resolvePageFormXObjects(
     }
   }
   return forms;
+}
+
+function resolvePageImageObjectIds(
+  resText: string,
+  formObjects: PdfObject[],
+  objects: Map<number, PdfObject>
+): number[] {
+  const ids: number[] = [];
+  const seen = new Set<number>();
+
+  const collectFromRes = (rt: string) => {
+    const xobjText = readXObjectDictText(rt, objects);
+    if (!xobjText) return;
+    const entryRegex = /\/[A-Za-z0-9_+-]+\s+(\d+)\s+\d+\s+R/g;
+    let m: RegExpExecArray | null;
+    while ((m = entryRegex.exec(xobjText)) !== null) {
+      const targetId = Number.parseInt(m[1], 10);
+      if (seen.has(targetId)) continue;
+      const target = objects.get(targetId);
+      if (
+        target?.streamBytes &&
+        (/\/Subtype\s*\/Image\b/.test(target.dictText) || /\/DCTDecode\b/.test(target.dictText))
+      ) {
+        seen.add(targetId);
+        ids.push(targetId);
+      }
+    }
+  };
+
+  collectFromRes(resText);
+  for (const formObj of formObjects) {
+    const formResText = resolveResourcesDictText(formObj.dictText, objects);
+    collectFromRes(formResText);
+  }
+  return ids;
+}
+
+function collectOrderedPageObjects(objects: Map<number, PdfObject>): PdfObject[] {
+  const ordered: PdfObject[] = [];
+  const visited = new Set<number>();
+
+  const rootPagesCandidates = Array.from(objects.values()).filter(
+    (o) => /\/Type\s*\/Pages\b/.test(o.dictText) && !/\/Parent\s+\d+\s+\d+\s+R/.test(o.dictText)
+  );
+
+  const walkNode = (nodeId: number) => {
+    if (visited.has(nodeId)) return;
+    visited.add(nodeId);
+    const node = objects.get(nodeId);
+    if (!node) return;
+
+    if (/\/Type\s*\/Page\b(?!s)/.test(node.dictText)) {
+      ordered.push(node);
+      return;
+    }
+
+    const kidsMatch = node.dictText.match(/\/Kids\s*\[([\s\S]*?)\]/);
+    if (kidsMatch) {
+      const refRegex = /(\d+)\s+\d+\s+R/g;
+      let m: RegExpExecArray | null;
+      while ((m = refRegex.exec(kidsMatch[1])) !== null) {
+        walkNode(Number.parseInt(m[1], 10));
+      }
+    }
+  };
+
+  for (const root of rootPagesCandidates) {
+    walkNode(root.id);
+  }
+
+  for (const obj of objects.values()) {
+    if (!visited.has(obj.id) && /\/Type\s*\/Page\b(?!s)/.test(obj.dictText)) {
+      visited.add(obj.id);
+      ordered.push(obj);
+    }
+  }
+
+  return ordered;
 }
 
 function getJpegDimensions(bytes: Uint8Array): { width: number; height: number } | null {
@@ -1317,50 +1404,75 @@ function encodeFlateImageToPng(
   };
 }
 
-function extractBestEmbeddedImage(
-  objects: Map<number, PdfObject>,
-  latin1: string,
-  bytes: Uint8Array
-): { best: EmbeddedImageAsset | null; imageNotes: string[] } {
-  const candidates: EmbeddedImageAsset[] = [];
-  const imageNotes: string[] = [];
-
-  // Collect SMask object IDs so we don't pick an alpha mask as the report image
+function collectSmaskIds(objects: Map<number, PdfObject>): Set<number> {
   const smaskIds = new Set<number>();
   for (const obj of objects.values()) {
     const smaskMatch = obj.dictText.match(/\/SMask\s+(\d+)\s+\d+\s+R/);
     if (smaskMatch) smaskIds.add(Number.parseInt(smaskMatch[1], 10));
   }
+  return smaskIds;
+}
+
+function extractImageAssetFromObject(
+  obj: PdfObject,
+  objects: Map<number, PdfObject>,
+  smaskIds: Set<number>,
+  imageNotes: string[]
+): EmbeddedImageAsset | null {
+  if (!obj.streamBytes || smaskIds.has(obj.id)) return null;
+  if (!/\/Subtype\s*\/Image\b/.test(obj.dictText) && !/\/DCTDecode\b/.test(obj.dictText)) return null;
+
+  if (/\/DCTDecode\b/.test(obj.dictText)) {
+    if (obj.streamBytes.length < 4000) {
+      imageNotes.push(`#${obj.id}:jpeg-small(${obj.streamBytes.length})`);
+      return null;
+    }
+    const dims = getJpegDimensions(obj.streamBytes) ?? {
+      width: resolveIntValue(obj.dictText, 'Width', objects) ?? 0,
+      height: resolveIntValue(obj.dictText, 'Height', objects) ?? 0,
+    };
+    if (dims.width > 0 && dims.height > 0 && dims.width < 120 && dims.height < 120) {
+      imageNotes.push(`#${obj.id}:jpeg-${dims.width}x${dims.height}(small)`);
+      return null;
+    }
+    const pixelArea =
+      dims.width > 0 && dims.height > 0 ? dims.width * dims.height : obj.streamBytes.length * 10;
+    return {
+      base64: uint8ToBase64(obj.streamBytes),
+      mimeType: 'image/jpeg',
+      pixelArea,
+    };
+  }
+
+  if (/\/FlateDecode\b/.test(obj.dictText)) {
+    const { asset, reason } = encodeFlateImageToPng(obj.dictText, obj.streamBytes, objects);
+    imageNotes.push(`#${obj.id}:${reason}`);
+    return asset;
+  }
+
+  return null;
+}
+
+function extractBestEmbeddedImage(
+  objects: Map<number, PdfObject>,
+  latin1: string,
+  bytes: Uint8Array,
+  smaskIds: Set<number>,
+  decodedImageCache: Map<number, EmbeddedImageAsset | null>,
+  imageNotes: string[]
+): EmbeddedImageAsset | null {
+  const candidates: EmbeddedImageAsset[] = [];
 
   for (const obj of objects.values()) {
     if (!obj.streamBytes || smaskIds.has(obj.id)) continue;
     if (!/\/Subtype\s*\/Image\b/.test(obj.dictText) && !/\/DCTDecode\b/.test(obj.dictText)) continue;
 
-    if (/\/DCTDecode\b/.test(obj.dictText)) {
-      if (obj.streamBytes.length < 4000) {
-        imageNotes.push(`#${obj.id}:jpeg-small(${obj.streamBytes.length})`);
-        continue;
-      }
-      const dims = getJpegDimensions(obj.streamBytes) ?? {
-        width: resolveIntValue(obj.dictText, 'Width', objects) ?? 0,
-        height: resolveIntValue(obj.dictText, 'Height', objects) ?? 0,
-      };
-      if (dims.width > 0 && dims.height > 0 && dims.width < 120 && dims.height < 120) {
-        imageNotes.push(`#${obj.id}:jpeg-${dims.width}x${dims.height}(small)`);
-        continue;
-      }
-      const pixelArea =
-        dims.width > 0 && dims.height > 0 ? dims.width * dims.height : obj.streamBytes.length * 10;
-      candidates.push({
-        base64: uint8ToBase64(obj.streamBytes),
-        mimeType: 'image/jpeg',
-        pixelArea,
-      });
-    } else if (/\/FlateDecode\b/.test(obj.dictText)) {
-      const { asset, reason } = encodeFlateImageToPng(obj.dictText, obj.streamBytes, objects);
-      imageNotes.push(`#${obj.id}:${reason}`);
-      if (asset) candidates.push(asset);
+    let asset = decodedImageCache.get(obj.id);
+    if (asset === undefined) {
+      asset = extractImageAssetFromObject(obj, objects, smaskIds, imageNotes);
+      decodedImageCache.set(obj.id, asset);
     }
+    if (asset) candidates.push(asset);
   }
 
   // Fallback raw stream scan if object headers were malformed
@@ -1384,28 +1496,33 @@ function extractBestEmbeddedImage(
     }
   }
 
-  if (candidates.length === 0) return { best: null, imageNotes };
+  if (candidates.length === 0) return null;
   candidates.sort((a, b) => b.pixelArea - a.pixelArea);
-  return { best: candidates[0], imageNotes };
+  return candidates[0];
 }
 
 /**
  * Pure-JS PDF stream & CMap inspector:
  * 1. Parses indirect objects and PDF 1.5+ /ObjStm compressed object streams.
- * 2. Decodes /ToUnicode CMaps (Identity-H / CID Chinese hospital PDFs) and groups text by (x, y) lines.
- * 3. Extracts the largest embedded JPEG (/DCTDecode) or lossless bitmap (/FlateDecode -> PNG) for AI Vision.
+ * 2. Decodes /ToUnicode CMaps (Identity-H / CID Chinese hospital PDFs) and groups text by (x, y) lines per page.
+ * 3. Extracts the largest embedded JPEG (/DCTDecode) or lossless bitmap (/FlateDecode -> PNG) globally and per page.
  */
 export function inspectPdfBytes(bytes: Uint8Array): PdfInspectionResult {
   const latin1 = uint8ToLatin1(bytes);
   const objects = parsePdfObjects(bytes, latin1);
   const { byObjId, fallbackByName } = buildFontCMaps(objects);
+  const smaskIds = collectSmaskIds(objects);
+  const decodedImageCache = new Map<number, EmbeddedImageAsset | null>();
+  const imageNotes: string[] = [];
 
   const pageLines: string[] = [];
+  const pages: PdfPageInspection[] = [];
   const visitedContentIds = new Set<number>();
+  const orderedPageObjects = collectOrderedPageObjects(objects);
 
-  // 1. Walk /Type /Page objects in order so per-page fonts, Form XObjects & multi-stream contents match accurately
-  for (const obj of objects.values()) {
-    if (!/\/Type\s*\/Page\b(?!s)/.test(obj.dictText)) continue;
+  // 1. Walk /Type /Page objects in /Kids order so per-page text, fonts, Form XObjects & images match accurately
+  for (let pageIdx = 0; pageIdx < orderedPageObjects.length; pageIdx++) {
+    const obj = orderedPageObjects[pageIdx];
     const pageResText = resolveResourcesDictText(obj.dictText, objects);
     const pageFontMap = resolveFontMapFromResources(pageResText, objects, byObjId);
     const resolveFont = (key: string) => pageFontMap.get(key) ?? fallbackByName.get(key);
@@ -1436,8 +1553,11 @@ export function inspectPdfBytes(bytes: Uint8Array): PdfInspectionResult {
       pageSpans.push(...extractSpansFromContentStream(streamText, resolveFont));
     }
 
-    for (const formObj of resolvePageFormXObjects(pageResText, objects)) {
-      if (visitedContentIds.has(formObj.id) || !formObj.streamBytes) continue;
+    const formObjects = resolvePageFormXObjects(pageResText, objects);
+    const seenPageFormIds = new Set<number>();
+    for (const formObj of formObjects) {
+      if (seenPageFormIds.has(formObj.id) || !formObj.streamBytes) continue;
+      seenPageFormIds.add(formObj.id);
       visitedContentIds.add(formObj.id);
       const inflated = tryInflateStream(formObj.dictText, formObj.streamBytes);
       if (!inflated) continue;
@@ -1449,9 +1569,31 @@ export function inspectPdfBytes(bytes: Uint8Array): PdfInspectionResult {
       pageSpans.push(...extractSpansFromContentStream(streamText, resolveFormFont));
     }
 
-    if (pageSpans.length > 0) {
-      pageLines.push(...reconstructLinesFromSpans(pageSpans));
+    const currentPageLines = pageSpans.length > 0 ? reconstructLinesFromSpans(pageSpans) : [];
+    if (currentPageLines.length > 0) {
+      pageLines.push(...currentPageLines);
     }
+
+    const pageImageIds = resolvePageImageObjectIds(pageResText, formObjects, objects);
+    const pageImageCandidates: EmbeddedImageAsset[] = [];
+    for (const imgId of pageImageIds) {
+      let asset = decodedImageCache.get(imgId);
+      if (asset === undefined) {
+        const imgObj = objects.get(imgId);
+        asset = imgObj
+          ? extractImageAssetFromObject(imgObj, objects, smaskIds, imageNotes)
+          : null;
+        decodedImageCache.set(imgId, asset);
+      }
+      if (asset) pageImageCandidates.push(asset);
+    }
+    pageImageCandidates.sort((a, b) => b.pixelArea - a.pixelArea);
+
+    pages.push({
+      pageNumber: pageIdx + 1,
+      extractedText: currentPageLines.join('\n').trim(),
+      embeddedImage: pageImageCandidates[0] ?? null,
+    });
   }
 
   // 2. Fallback: inspect remaining non-image, non-ObjStm, non-CMap streams (e.g. Form XObjects or headerless PDFs)
@@ -1477,7 +1619,23 @@ export function inspectPdfBytes(bytes: Uint8Array): PdfInspectionResult {
     }
   }
 
-  const { best: embeddedImage, imageNotes } = extractBestEmbeddedImage(objects, latin1, bytes);
+  const embeddedImage = extractBestEmbeddedImage(
+    objects,
+    latin1,
+    bytes,
+    smaskIds,
+    decodedImageCache,
+    imageNotes
+  );
+  if (pages.length === 1 && !pages[0].embeddedImage && embeddedImage) {
+    pages[0].embeddedImage = embeddedImage;
+  } else if (pages.length === 0 && (pageLines.length > 0 || embeddedImage)) {
+    pages.push({
+      pageNumber: 1,
+      extractedText: pageLines.join('\n').trim(),
+      embeddedImage,
+    });
+  }
 
   const imageObjs = Array.from(objects.values()).filter((o) =>
     /\/Subtype\s*\/Image\b/.test(o.dictText)
@@ -1492,9 +1650,7 @@ export function inspectPdfBytes(bytes: Uint8Array): PdfInspectionResult {
       )
     )
   );
-  const pageCount = Array.from(objects.values()).filter((o) =>
-    /\/Type\s*\/Page\b(?!s)/.test(o.dictText)
-  ).length;
+  const pageCount = orderedPageObjects.length;
   const hasEncrypt = /\/Encrypt\b/.test(latin1);
   const imgDetail = imageNotes.length > 0 ? ` [${imageNotes.slice(0, 4).join('; ')}]` : '';
   const diagnostics = `对象:${objects.size} 页:${pageCount} CMap:${byObjId.size} 图像:${imageObjs.length}${filters.length ? `(${filters.join(',')})` : ''}${imgDetail}${hasEncrypt ? ' [加密]' : ''}`;
@@ -1507,5 +1663,6 @@ export function inspectPdfBytes(bytes: Uint8Array): PdfInspectionResult {
     diagnostics,
     pageCount,
     isEncrypted: hasEncrypt,
+    pages,
   };
 }

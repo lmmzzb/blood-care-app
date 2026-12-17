@@ -5,7 +5,7 @@ import {
   isProcalcitoninContext,
   matchIndicatorByName,
 } from '@/constants/cbcIndicators';
-import { formatDateStr } from '@/db/shared';
+import { formatDateStr, parseValidDateUtc } from '@/db/shared';
 import {
   type LocalOcrProgressCallback,
   type OcrProgressDetail,
@@ -34,6 +34,7 @@ export type {
 
 export interface ParsedReportResult {
   reportDate: string;
+  dateDetected?: boolean;
   hospitalName: string;
   values: ReportValueInput[];
   extractedText: string;
@@ -88,16 +89,22 @@ function normalizeMarkdownLine(line: string): string {
     .trim();
 }
 
-function extractReportDate(text: string): string {
+export function extractExplicitReportDate(text: string): string | null {
   const normalized = text.replace(/\*\*|__/g, '');
-  const labeledMatch = normalized.match(
-    /(?:报告日期|报告时间|检验日期|检验时间|采样时间|采集时间|检查日期)[：:\s]*(20\d{2})\s*[-/.年]\s*(\d{1,2})\s*[-/.月]\s*(\d{1,2})/
+  const primaryMatch = normalized.match(
+    /(?:报告日期|报告时间|核收日期|审核日期|检验日期|检验时间|检查日期)[：:\s]*(20\d{2})\s*[-/.年]\s*(\d{1,2})\s*[-/.月]\s*(\d{1,2})/
+  );
+  const secondaryMatch = normalized.match(
+    /(?:采样时间|采集时间|采样日期|采集日期)[：:\s]*(20\d{2})\s*[-/.年]\s*(\d{1,2})\s*[-/.月]\s*(\d{1,2})/
   );
   const match =
-    labeledMatch ?? normalized.match(/(20\d{2})\s*[-/.年]\s*(\d{1,2})\s*[-/.月]\s*(\d{1,2})/);
+    primaryMatch ??
+    secondaryMatch ??
+    normalized.match(/(20\d{2})\s*[-/.年]\s*(\d{1,2})\s*[-/.月]\s*(\d{1,2})/);
   if (match) {
     const [, y, m, d] = match;
-    return `${y}-${m.padStart(2, '0')}-${d.padStart(2, '0')}`;
+    const formatted = `${y}-${m.padStart(2, '0')}-${d.padStart(2, '0')}`;
+    if (parseValidDateUtc(formatted) !== null) return formatted;
   }
   // Fallback: hospital report serial numbers like "NO. 261129YLB00115" encode YYMMDD
   const serialMatch = normalized.match(
@@ -105,12 +112,17 @@ function extractReportDate(text: string): string {
   );
   if (serialMatch) {
     const [, yy, mm, dd] = serialMatch;
-    return `20${yy}-${mm}-${dd}`;
+    const formatted = `20${yy}-${mm}-${dd}`;
+    if (parseValidDateUtc(formatted) !== null) return formatted;
   }
-  return formatDateStr();
+  return null;
 }
 
-function extractHospitalName(text: string): string {
+function extractReportDate(text: string): string {
+  return extractExplicitReportDate(text) ?? formatDateStr();
+}
+
+export function extractHospitalName(text: string): string {
   const allLines = text.split(/\r?\n/);
   const ordered = [...allLines.slice(0, 20), ...allLines.slice(20)];
   for (const line of ordered) {
@@ -384,7 +396,7 @@ export function parseCbcTextToValues(
 
 const AI_JSON_SCHEMA_INSTRUCTION = `严格返回纯 JSON（不要输出 Markdown 标题、表格、代码块或多余解释），格式如下：
 {
-  "reportDate": "YYYY-MM-DD",
+  "reportDate": "YYYY-MM-DD，若报告上未写明日期则填空字符串",
   "hospitalName": "医院或检测机构名称，若无则填空字符串",
   "summaryNote": "1-2句核心文字结论/免疫表型/突变定性/形态学意见摘要（如：检测到FLT3-ITD突变HIGH+、AR值0.546；或可见27.02%异常原始幼稚髓细胞；无明确结论则填空字符串）",
   "indicators": [
@@ -453,6 +465,7 @@ function normalizeAiJsonOutput(
   customDefs?: CustomIndicatorDef[]
 ): {
   reportDate: string;
+  dateDetected: boolean;
   hospitalName: string;
   summaryNote: string;
   values: ReportValueInput[];
@@ -460,9 +473,14 @@ function normalizeAiJsonOutput(
   const parsed = tryParseAiJson(rawContent);
   if (!parsed) {
     console.warn('[pdfParser] AI 未返回标准 JSON，尝试通过 Markdown/文本规则解析');
+    const explicitDate = extractExplicitReportDate(rawContent);
     const fallback = parseCbcTextToValues(rawContent, customDefs);
     if (fallback.values.length > 0) {
-      return { ...fallback, summaryNote: '' };
+      return {
+        ...fallback,
+        dateDetected: explicitDate !== null,
+        summaryNote: '',
+      };
     }
     throw new Error(
       `AI 返回内容无法解析为检验指标（片段：${rawContent.trim().slice(0, 100)}）`
@@ -508,13 +526,15 @@ function normalizeAiJsonOutput(
     });
   }
 
-  const validDate =
-    parsed.reportDate && /^\d{4}-\d{2}-\d{2}$/.test(parsed.reportDate)
-      ? parsed.reportDate
-      : formatDateStr();
+  const rawDate = parsed.reportDate?.trim() || '';
+  const dateDetected = Boolean(
+    rawDate && /^\d{4}-\d{2}-\d{2}$/.test(rawDate) && parseValidDateUtc(rawDate) !== null
+  );
+  const validDate = dateDetected ? rawDate : formatDateStr();
 
   return {
     reportDate: validDate,
+    dateDetected,
     hospitalName: parsed.hospitalName?.trim() || '',
     summaryNote: parsed.summaryNote?.trim() || '',
     values: Array.from(dedup.values()),
@@ -534,7 +554,13 @@ export async function callOpenAICompatibleParser(
   settings: AISettings,
   input: { text?: string; imageBase64?: string; mimeType?: string },
   customDefs?: CustomIndicatorDef[]
-): Promise<{ reportDate: string; hospitalName: string; summaryNote: string; values: ReportValueInput[] }> {
+): Promise<{
+  reportDate: string;
+  dateDetected: boolean;
+  hospitalName: string;
+  summaryNote: string;
+  values: ReportValueInput[];
+}> {
   const baseUrl = settings.apiBaseUrl.replace(/\/+$/, '');
   if (!settings.apiKey.trim()) {
     throw new Error('尚未配置 AI API Key');
@@ -711,6 +737,7 @@ export async function parseReportImageWithSettings(
 
   return {
     ...parsed,
+    dateDetected: extractExplicitReportDate(usedText) !== null,
     extractedText: usedText,
     parseMethod: 'local_ocr',
     aiSuggested: parsed.values.length === 0,

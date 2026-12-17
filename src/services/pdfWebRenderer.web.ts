@@ -1,6 +1,9 @@
 import {
   type DecodedRgbaImage,
   type WebPdfInspection,
+  type WebPdfPageImageResult,
+  type WebPdfPageTextItem,
+  type WebPdfPageTextsResult,
   computeStitchedCanvasLayout,
 } from '@/services/pdfWebRenderer';
 
@@ -107,9 +110,7 @@ function groupPdfJsItemsIntoLines(items: PdfJsTextItem[]): string[] {
   return rawLines;
 }
 
-export async function inspectPdfOnWeb(bytes: Uint8Array): Promise<WebPdfInspection | null> {
-  if (typeof document === 'undefined') return null;
-
+async function openPdfJsDocument(bytes: Uint8Array) {
   // Load legacy CJS build + inline worker so Metro web bundle works with zero external worker files
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const workerModule = require('pdfjs-dist/legacy/build/pdf.worker.js');
@@ -123,7 +124,71 @@ export async function inspectPdfOnWeb(bytes: Uint8Array): Promise<WebPdfInspecti
     isEvalSupported: false,
   });
 
-  const pdf = await loadingTask.promise;
+  return loadingTask.promise;
+}
+
+async function renderPdfPagesToJpegBase64(
+  renderPages: import('pdfjs-dist').PDFPageProxy[]
+): Promise<{ imageBase64: string | null; renderedPageCount: number }> {
+  let renderedImageBase64: string | null = null;
+  let renderedPageCount = 0;
+  try {
+    const baseSizes = renderPages.map((p) => {
+      const vp = p.getViewport({ scale: 1.0 });
+      return { width: vp.width, height: vp.height };
+    });
+    const layout = computeStitchedCanvasLayout(baseSizes, {
+      maxWidth: renderPages.length > 1 ? 1280 : 1600,
+      maxHeight: 4096,
+      gap: 12,
+    });
+
+    const canvas = document.createElement('canvas');
+    canvas.width = layout.canvasWidth;
+    canvas.height = layout.canvasHeight;
+    const ctx = canvas.getContext('2d');
+    if (ctx && layout.placements.length > 0) {
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      for (let i = 0; i < renderPages.length; i++) {
+        const placement = layout.placements[i];
+        const viewport = renderPages[i].getViewport({ scale: placement.scale });
+        const pageCanvas = document.createElement('canvas');
+        pageCanvas.width = Math.round(viewport.width);
+        pageCanvas.height = Math.round(viewport.height);
+        const pageCtx = pageCanvas.getContext('2d');
+        if (pageCtx) {
+          pageCtx.fillStyle = '#FFFFFF';
+          pageCtx.fillRect(0, 0, pageCanvas.width, pageCanvas.height);
+          await renderPages[i].render({ canvasContext: pageCtx, viewport }).promise;
+          const drawX = Math.max(0, Math.round((canvas.width - pageCanvas.width) / 2));
+          ctx.drawImage(pageCanvas, drawX, placement.offsetY);
+          if (i < renderPages.length - 1) {
+            ctx.fillStyle = '#E2E8F0';
+            ctx.fillRect(0, placement.offsetY + pageCanvas.height + 5, canvas.width, 2);
+          }
+          renderedPageCount++;
+        }
+      }
+
+      const quality = renderPages.length > 1 ? 0.86 : 0.92;
+      const dataUrl = canvas.toDataURL('image/jpeg', quality);
+      const commaIdx = dataUrl.indexOf(',');
+      if (commaIdx !== -1) {
+        renderedImageBase64 = dataUrl.slice(commaIdx + 1);
+      }
+    }
+  } catch {
+    renderedImageBase64 = null;
+    renderedPageCount = 0;
+  }
+  return { imageBase64: renderedImageBase64, renderedPageCount };
+}
+
+export async function inspectPdfOnWeb(bytes: Uint8Array): Promise<WebPdfInspection | null> {
+  if (typeof document === 'undefined') return null;
+  const pdf = await openPdfJsDocument(bytes);
   try {
     const pageLimit = Math.min(pdf.numPages, 3);
     const allLines: string[] = [];
@@ -137,68 +202,62 @@ export async function inspectPdfOnWeb(bytes: Uint8Array): Promise<WebPdfInspecti
       }
     }
 
-    let renderedImageBase64: string | null = null;
-    let renderedPageCount = 0;
-    try {
-      const renderPages = await Promise.all(
-        Array.from({ length: pageLimit }, (_, i) => pdf.getPage(i + 1))
-      );
-      const baseSizes = renderPages.map((p) => {
-        const vp = p.getViewport({ scale: 1.0 });
-        return { width: vp.width, height: vp.height };
-      });
-      const layout = computeStitchedCanvasLayout(baseSizes, {
-        maxWidth: renderPages.length > 1 ? 1280 : 1600,
-        maxHeight: 4096,
-        gap: 12,
-      });
-
-      const canvas = document.createElement('canvas');
-      canvas.width = layout.canvasWidth;
-      canvas.height = layout.canvasHeight;
-      const ctx = canvas.getContext('2d');
-      if (ctx && layout.placements.length > 0) {
-        ctx.fillStyle = '#FFFFFF';
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-        for (let i = 0; i < renderPages.length; i++) {
-          const placement = layout.placements[i];
-          const viewport = renderPages[i].getViewport({ scale: placement.scale });
-          const pageCanvas = document.createElement('canvas');
-          pageCanvas.width = Math.round(viewport.width);
-          pageCanvas.height = Math.round(viewport.height);
-          const pageCtx = pageCanvas.getContext('2d');
-          if (pageCtx) {
-            pageCtx.fillStyle = '#FFFFFF';
-            pageCtx.fillRect(0, 0, pageCanvas.width, pageCanvas.height);
-            await renderPages[i].render({ canvasContext: pageCtx, viewport }).promise;
-            const drawX = Math.max(0, Math.round((canvas.width - pageCanvas.width) / 2));
-            ctx.drawImage(pageCanvas, drawX, placement.offsetY);
-            if (i < renderPages.length - 1) {
-              ctx.fillStyle = '#E2E8F0';
-              ctx.fillRect(0, placement.offsetY + pageCanvas.height + 5, canvas.width, 2);
-            }
-            renderedPageCount++;
-          }
-        }
-
-        const quality = renderPages.length > 1 ? 0.86 : 0.92;
-        const dataUrl = canvas.toDataURL('image/jpeg', quality);
-        const commaIdx = dataUrl.indexOf(',');
-        if (commaIdx !== -1) {
-          renderedImageBase64 = dataUrl.slice(commaIdx + 1);
-        }
-      }
-    } catch {
-      renderedImageBase64 = null;
-      renderedPageCount = 0;
-    }
+    const renderPages = await Promise.all(
+      Array.from({ length: pageLimit }, (_, i) => pdf.getPage(i + 1))
+    );
+    const { imageBase64, renderedPageCount } = await renderPdfPagesToJpegBase64(renderPages);
 
     return {
       extractedText: allLines.join('\n').trim(),
-      renderedImageBase64,
+      renderedImageBase64: imageBase64,
       renderedMimeType: 'image/jpeg',
       renderedPageCount,
+    };
+  } finally {
+    await pdf.destroy().catch(() => undefined);
+  }
+}
+
+export async function extractPdfPageTextsOnWeb(
+  bytes: Uint8Array
+): Promise<WebPdfPageTextsResult | null> {
+  if (typeof document === 'undefined') return null;
+  const pdf = await openPdfJsDocument(bytes);
+  try {
+    const pages: WebPdfPageTextItem[] = [];
+    for (let pageNum = 1; pageNum <= pdf.numPages; pageNum++) {
+      const page = await pdf.getPage(pageNum);
+      const textContent = await page.getTextContent();
+      const lines = groupPdfJsItemsIntoLines(textContent.items as PdfJsTextItem[]);
+      pages.push({
+        pageNumber: pageNum,
+        text: lines.join('\n').trim(),
+      });
+    }
+    return {
+      pageCount: pdf.numPages,
+      pages,
+    };
+  } finally {
+    await pdf.destroy().catch(() => undefined);
+  }
+}
+
+export async function renderPdfPageImageOnWeb(
+  bytes: Uint8Array,
+  pageNumber: number
+): Promise<WebPdfPageImageResult | null> {
+  if (typeof document === 'undefined') return null;
+  const pdf = await openPdfJsDocument(bytes);
+  try {
+    if (pageNumber < 1 || pageNumber > pdf.numPages) return null;
+    const page = await pdf.getPage(pageNumber);
+    const { imageBase64 } = await renderPdfPagesToJpegBase64([page]);
+    if (!imageBase64) return null;
+    return {
+      pageNumber,
+      imageBase64,
+      mimeType: 'image/jpeg',
     };
   } finally {
     await pdf.destroy().catch(() => undefined);
