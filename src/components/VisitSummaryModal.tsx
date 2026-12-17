@@ -25,7 +25,13 @@ import {
   buildSummaryImageBridgeHtml,
   shareVisitSummaryPng,
 } from '@/services/visitSummaryImage';
-import type { DailyHealthLog, HealthEvent, MedicationPlan, ReportWithValues } from '@/types/domain';
+import type {
+  DailyHealthLog,
+  FluidIoLog,
+  HealthEvent,
+  MedicationPlan,
+  ReportWithValues,
+} from '@/types/domain';
 
 interface WebViewHandle {
   injectJavaScript: (script: string) => void;
@@ -55,6 +61,7 @@ interface VisitSummaryModalProps {
   medications: MedicationPlan[];
   events: HealthEvent[];
   healthLogs?: DailyHealthLog[];
+  fluidIoLogs?: FluidIoLog[];
 }
 
 export function VisitSummaryModal({
@@ -64,6 +71,7 @@ export function VisitSummaryModal({
   medications,
   events,
   healthLogs = [],
+  fluidIoLogs = [],
 }: VisitSummaryModalProps) {
   const palette = useAppPalette();
   const [summaryText, setSummaryText] = useState('');
@@ -81,7 +89,9 @@ export function VisitSummaryModal({
 
   useEffect(() => {
     if (visible) {
-      setSummaryText(buildVisitSummaryText({ reports, medications, events, healthLogs }));
+      setSummaryText(
+        buildVisitSummaryText({ reports, medications, events, healthLogs, fluidIoLogs })
+      );
       setCopied(false);
       setSharingImage(false);
     } else if (renderResolverRef.current) {
@@ -90,7 +100,7 @@ export function VisitSummaryModal({
       renderResolverRef.current = null;
       setPendingRender(null);
     }
-  }, [visible, reports, medications, events, healthLogs]);
+  }, [visible, reports, medications, events, healthLogs, fluidIoLogs]);
 
   useEffect(() => {
     return () => {

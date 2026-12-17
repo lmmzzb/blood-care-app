@@ -1,5 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
-import { useFocusEffect } from 'expo-router';
+import { useFocusEffect, useRouter } from 'expo-router';
 import React, { useCallback, useMemo, useState } from 'react';
 import {
   Alert,
@@ -64,6 +64,7 @@ function sanitizeDecimal(text: string): string {
 
 export default function CareLogsScreen() {
   const palette = useAppPalette();
+  const router = useRouter();
   const todayStr = formatDateStr();
   const yesterdayStr = addDaysToDateStr(todayStr, -1) ?? todayStr;
 
@@ -277,6 +278,21 @@ export default function CareLogsScreen() {
           }}
         />
       )}
+
+      <Pressable
+        onPress={() => router.push('/io-logs')}
+        style={[
+          styles.banner,
+          { backgroundColor: palette.card, borderColor: palette.border, justifyContent: 'space-between' },
+        ]}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1 }}>
+          <Ionicons name="water-outline" size={18} color="#0284C7" />
+          <Text style={{ fontSize: 12, fontWeight: '700', color: palette.text, flex: 1 }}>
+            需要记录住院每日多次喝水、小便、大便？前往「住院出入量记录」
+          </Text>
+        </View>
+        <Ionicons name="chevron-forward" size={16} color={palette.textMuted} />
+      </Pressable>
 
       {bannerMsg ? (
         <View

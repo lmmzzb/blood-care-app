@@ -212,6 +212,59 @@ export interface DailyHealthLog {
   createdAt: string;
 }
 
+export type IoDirection = 'intake' | 'output';
+
+export type IoCategory =
+  | 'liquid_drink'
+  | 'liquid_iv'
+  | 'solid_food'
+  | 'urine'
+  | 'stool';
+
+export type IoUnit = 'ml' | 'g';
+
+export type UrineAppearance = 'clear' | 'pale_yellow' | 'dark_yellow' | 'reddish';
+
+export type StoolConsistency = 'formed' | 'soft' | 'mushy' | 'watery' | 'bloody';
+
+export type IoRetentionDays = 7 | 14 | 30;
+
+export interface FluidIoLog {
+  id: string;
+  profileId?: string;
+  direction: IoDirection;
+  category: IoCategory;
+  amount: number;
+  unit: IoUnit;
+  itemLabel: string;
+  urineAppearance?: UrineAppearance;
+  stoolConsistency?: StoolConsistency;
+  recordedDate: string; // YYYY-MM-DD (natural calendar day)
+  recordedTime: string; // HH:mm
+  note: string;
+  createdAt: string;
+}
+
+export interface DailyIoSummary {
+  dateStr: string;
+  liquidDrinkMl: number;
+  liquidIvMl: number;
+  totalLiquidIntakeMl: number;
+  urineMl: number;
+  urineCount: number;
+  liquidStoolMl: number;
+  totalLiquidOutputMl: number;
+  liquidBalanceMl: number;
+  solidFoodG: number;
+  solidFoodCount: number;
+  stoolWeightG: number;
+  stoolMl: number;
+  stoolCount: number;
+  hasReddishUrine: boolean;
+  hasWateryOrBloodyStool: boolean;
+  entryCount: number;
+}
+
 export interface IndicatorAlertRule {
   code: string;
   minCritical: number | null;
@@ -269,6 +322,8 @@ export interface BackupPayload {
   medicationLogs: MedicationLog[];
   events?: HealthEvent[];
   healthLogs?: DailyHealthLog[];
+  fluidIoLogs?: FluidIoLog[];
+  ioRetentionDays?: IoRetentionDays;
   aiSettings?: AISettings;
   alertRules?: IndicatorAlertRule[];
   recheckPlans?: RecheckPlan[];

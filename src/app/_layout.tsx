@@ -178,6 +178,12 @@ export default function RootLayout() {
             }}
           />
           <Stack.Screen
+            name="io-logs"
+            options={{
+              title: '住院出入量记录',
+            }}
+          />
+          <Stack.Screen
             name="settings"
             options={{
               title: '设置与数据备份',

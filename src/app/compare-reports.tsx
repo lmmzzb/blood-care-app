@@ -23,6 +23,7 @@ import {
   findNearestEventForDate,
   getActiveProfileId,
   listEvents,
+  listFluidIoLogs,
   listHealthLogs,
   listMedications,
   listReports,
@@ -30,6 +31,7 @@ import {
 import { buildReportComparisonMatrix } from '@/services/visitSummary';
 import type {
   DailyHealthLog,
+  FluidIoLog,
   HealthEvent,
   MedicationPlan,
   ReportType,
@@ -52,6 +54,7 @@ export default function CompareReportsScreen() {
   const [medications, setMedications] = useState<MedicationPlan[]>([]);
   const [events, setEvents] = useState<HealthEvent[]>([]);
   const [healthLogs, setHealthLogs] = useState<DailyHealthLog[]>([]);
+  const [fluidIoLogs, setFluidIoLogs] = useState<FluidIoLog[]>([]);
   const [preset, setPreset] = useState<PresetRange>('3');
   const [reportTypeFilter, setReportTypeFilter] = useState<CompareTypeFilter>('blood_routine');
   const [onlyAbnormalRows, setOnlyAbnormalRows] = useState(false);
@@ -60,16 +63,18 @@ export default function CompareReportsScreen() {
   const loadAll = useCallback(async () => {
     try {
       const profId = await getActiveProfileId();
-      const [repList, medList, evtList, hLogs] = await Promise.all([
+      const [repList, medList, evtList, hLogs, ioLogs] = await Promise.all([
         listReports(profId),
         listMedications(profId),
         listEvents(profId),
         listHealthLogs(profId),
+        listFluidIoLogs(profId),
       ]);
       setReports(repList);
       setMedications(medList);
       setEvents(evtList);
       setHealthLogs(hLogs);
+      setFluidIoLogs(ioLogs);
       if (repList.length > 0) {
         const latestType = normalizeReportType(repList[0].reportType);
         setReportTypeFilter((prev) =>
@@ -415,6 +420,7 @@ export default function CompareReportsScreen() {
         medications={medications}
         events={events}
         healthLogs={healthLogs}
+        fluidIoLogs={fluidIoLogs}
       />
     </View>
   );

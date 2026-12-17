@@ -14,11 +14,14 @@ import {
   addDaysToDateStr,
   computeEventDayStats,
   formatDateStr,
+  formatIoAmount,
   formatMedicationScheduleSummary,
+  summarizeIoLogsByDate,
 } from '@/db/shared';
 import type {
   AbnormalFlag,
   DailyHealthLog,
+  FluidIoLog,
   HealthEvent,
   MedicationPlan,
   ReportValue,
@@ -116,14 +119,18 @@ export function buildVisitSummaryText(params: {
   medications: MedicationPlan[];
   events: HealthEvent[];
   healthLogs?: DailyHealthLog[];
+  fluidIoLogs?: FluidIoLog[];
   todayStr?: string;
 }): string {
   const todayStr = params.todayStr ?? formatDateStr();
+  const sectionNums = ['一', '二', '三', '四', '五', '六'];
+  let secIdx = 0;
+  const nextSec = () => sectionNums[secIdx++] ?? String(secIdx);
   const lines: string[] = [`【血液科随访复诊摘要】（生成日期：${todayStr}）`];
 
   if (params.events.length > 0) {
     lines.push('');
-    lines.push('一、治疗阶段与重要节点');
+    lines.push(`${nextSec()}、治疗阶段与重要节点`);
     for (const ev of params.events) {
       const stats = computeEventDayStats(ev.eventDate, todayStr);
       const dayText = stats ? `（${stats.summaryText}）` : '';
@@ -136,7 +143,7 @@ export function buildVisitSummaryText(params: {
   );
 
   lines.push('');
-  lines.push('二、近期各分类检验核心指标');
+  lines.push(`${nextSec()}、近期各分类检验核心指标`);
   if (sortedReports.length === 0) {
     lines.push('- 暂无检验报告记录');
   } else {
@@ -197,7 +204,7 @@ export function buildVisitSummaryText(params: {
   );
   if (recentInterventions.length > 0) {
     lines.push('');
-    lines.push('三、近 30 天输血与升白/升板处置');
+    lines.push(`${nextSec()}、近 30 天输血与升白/升板处置`);
     for (const item of recentInterventions) {
       const names = item.interventions.map((i) => MEDICAL_INTERVENTION_LABELS[i]).join('、');
       lines.push(
@@ -219,7 +226,7 @@ export function buildVisitSummaryText(params: {
   );
   if (recentSymptoms.length > 0) {
     lines.push('');
-    lines.push('四、近 14 天体征与排异(GVHD)症状观察');
+    lines.push(`${nextSec()}、近 14 天体征与排异(GVHD)症状观察`);
     for (const item of recentSymptoms.slice(0, 8)) {
       const parts: string[] = [];
       if (item.temperature !== null) parts.push(`体温 ${item.temperature}℃`);
@@ -236,15 +243,34 @@ export function buildVisitSummaryText(params: {
     }
   }
 
+  const recentIoSummaries = summarizeIoLogsByDate(
+    (params.fluidIoLogs ?? []).filter((l) => l.recordedDate >= cutoff14d)
+  ).slice(0, 7);
+  if (recentIoSummaries.length > 0) {
+    lines.push('');
+    lines.push(`${nextSec()}、近 7 日住院出入量汇总（自然日，液体/饮食分开）`);
+    for (const io of recentIoSummaries) {
+      const sign = io.liquidBalanceMl > 0 ? '+' : '';
+      const extraParts: string[] = [];
+      if (io.solidFoodCount > 0) extraParts.push(`固体饮食 ${formatIoAmount(io.solidFoodG)}g`);
+      if (io.stoolCount > 0) {
+        const stoolAmt = [
+          io.stoolWeightG > 0 ? `${formatIoAmount(io.stoolWeightG)}g` : null,
+          io.stoolMl > 0 ? `${formatIoAmount(io.stoolMl)}ml` : null,
+        ]
+          .filter(Boolean)
+          .join('+');
+        extraParts.push(`大便 ${io.stoolCount}次${stoolAmt ? `(${stoolAmt})` : ''}`);
+      }
+      lines.push(
+        `- ${io.dateStr}：纯液体入 ${formatIoAmount(io.totalLiquidIntakeMl)}ml / 出 ${formatIoAmount(io.totalLiquidOutputMl)}ml(尿${io.urineCount}次)，净平衡 ${sign}${formatIoAmount(io.liquidBalanceMl)}ml${extraParts.length > 0 ? `；${extraParts.join('，')}` : ''}`
+      );
+    }
+  }
+
   const activeMeds = params.medications.filter((m) => m.active);
   lines.push('');
-  lines.push(
-    recentInterventions.length > 0 && recentSymptoms.length > 0
-      ? '五、当前在服药物与近期调量'
-      : recentInterventions.length > 0 || recentSymptoms.length > 0
-        ? '四、当前在服药物与近期调量'
-        : '三、当前在服药物与近期调量'
-  );
+  lines.push(`${nextSec()}、当前在服药物与近期调量`);
   if (activeMeds.length === 0) {
     lines.push('- 暂无启用中的用药计划');
   } else {

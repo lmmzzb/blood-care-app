@@ -38,17 +38,26 @@ export {
   DEFAULT_EVENT_COLOR,
   DEFAULT_EVENT_ICON,
   DEFAULT_INDICATOR_ALERT_RULES,
+  DEFAULT_IO_RETENTION_DAYS,
   DEFAULT_PROFILE_ID,
   DEFAULT_RECHECK_REMINDER_CONFIG,
+  IO_CATEGORY_DEFAULT_UNIT,
+  IO_CATEGORY_DIRECTION,
+  IO_CATEGORY_LABELS,
+  IO_RETENTION_DAY_OPTIONS,
+  MAX_FLUID_IO_LOGS,
   MEDICAL_INTERVENTION_LABELS,
   MEDICATION_MEAL_TAG_LABELS,
   PROFILE_AVATAR_COLORS,
   RASH_SEVERITY_LABELS,
   RECHECK_CATEGORY_LABELS,
   RECHECK_PRESET_TEMPLATES,
+  STOOL_CONSISTENCY_LABELS,
+  URINE_APPEARANCE_LABELS,
   WEEKDAY_SHORT_LABELS,
   addDaysToDateStr,
   buildDefaultSelfProfile,
+  buildIoDailyReportText,
   completeRecheckPlanCycle,
   computeEventDayStats,
   computeMedicationStockForecast,
@@ -59,19 +68,29 @@ export {
   findDuplicateReportCandidate,
   findNearestEventForDate,
   formatDateStr,
+  formatIoAmount,
   formatMedicationDosageSummary,
   formatMedicationScheduleSummary,
   formatSlotDosageText,
+  formatTimeStr,
   getDailyTotalDose,
   getDoseAmountForTime,
+  getIoRetentionCutoffDate,
   getMedicationCyclePhase,
   getMilestoneHighlightBadge,
   isMedicationScheduledOnDate,
+  isValidTimeStr,
   listRestingCycleMedications,
+  normalizeIoRetentionDays,
   normalizeProfileId,
   parseValidDateUtc,
+  pruneFluidIoLogs,
+  resolveIoUnit,
   resolveSavedReportType,
   roundStockQty,
+  shiftDateTimeMinutes,
+  summarizeIoLogsByDate,
+  summarizeIoLogsForDate,
 } from '@/db/shared';
 export type {
   DuplicateReportCandidateInput,
@@ -124,6 +143,14 @@ export const deleteEvent = withWidgetSync(storageDriver.deleteEvent);
 export const listHealthLogs = storageDriver.listHealthLogs;
 export const saveHealthLog = storageDriver.saveHealthLog;
 export const deleteHealthLog = storageDriver.deleteHealthLog;
+export const listFluidIoLogs = storageDriver.listFluidIoLogs;
+export const saveFluidIoLog = storageDriver.saveFluidIoLog;
+export const deleteFluidIoLog = storageDriver.deleteFluidIoLog;
+export const clearFluidIoLogs = storageDriver.clearFluidIoLogs;
+export const getIoRetentionDays = storageDriver.getIoRetentionDays;
+export const setIoRetentionDays = storageDriver.setIoRetentionDays;
+export const getIoCardCollapsed = storageDriver.getIoCardCollapsed;
+export const setIoCardCollapsed = storageDriver.setIoCardCollapsed;
 export const clearAllData = async (): Promise<void> => {
   await storageDriver.clearAllData();
   const currentActive = await storageDriver.getActiveProfileId();
@@ -171,6 +198,8 @@ export async function exportAllDataJson(): Promise<string> {
     medicationLogs,
     events,
     healthLogs,
+    fluidIoLogs,
+    ioRetentionDays,
     aiSettings,
     alertRules,
     recheckPlans,
@@ -183,6 +212,8 @@ export async function exportAllDataJson(): Promise<string> {
     storageDriver.getAllLogs(),
     listEvents(),
     listHealthLogs(),
+    listFluidIoLogs(),
+    getIoRetentionDays(),
     getAISettings(),
     getAlertRules(),
     getRecheckPlans(),
@@ -205,6 +236,8 @@ export async function exportAllDataJson(): Promise<string> {
     medicationLogs,
     events,
     healthLogs,
+    fluidIoLogs,
+    ioRetentionDays,
     // Do not leak API Key in exported backups
     aiSettings: { ...aiSettings, apiKey: '' },
     alertRules,
@@ -220,6 +253,7 @@ export async function importAllDataJson(
   medicationsCount: number;
   eventsCount: number;
   healthLogsCount: number;
+  fluidIoLogsCount: number;
 }> {
   const payload = JSON.parse(rawJson) as BackupPayload;
   if (!Array.isArray(payload.reports) || !Array.isArray(payload.medications)) {
@@ -234,5 +268,6 @@ export async function importAllDataJson(
     medicationsCount: payload.medications.length,
     eventsCount: Array.isArray(payload.events) ? payload.events.length : 0,
     healthLogsCount: Array.isArray(payload.healthLogs) ? payload.healthLogs.length : 0,
+    fluidIoLogsCount: Array.isArray(payload.fluidIoLogs) ? payload.fluidIoLogs.length : 0,
   };
 }

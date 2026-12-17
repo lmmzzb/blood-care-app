@@ -9,9 +9,15 @@ import type {
   BackupPayload,
   CustomIndicatorDef,
   DailyHealthLog,
+  DailyIoSummary,
+  FluidIoLog,
   HealthEvent,
   IndicatorAlertRule,
   IndicatorCategory,
+  IoCategory,
+  IoDirection,
+  IoRetentionDays,
+  IoUnit,
   MedicalInterventionType,
   MedicationDoseChange,
   MedicationDoseStatus,
@@ -28,6 +34,8 @@ import type {
   ReportValue,
   ReportValueInput,
   ReportWithValues,
+  StoolConsistency,
+  UrineAppearance,
 } from '@/types/domain';
 
 export const ALERT_RULE_PRESETS_BY_TYPE: Record<
@@ -559,6 +567,45 @@ export const RASH_SEVERITY_LABELS: Record<RashSeverity, string> = {
   mild: '轻度皮疹(<25%)',
   moderate: '中度皮疹(25%-50%)',
   severe: '重度皮疹(>50%/水疱)',
+};
+
+export const IO_CATEGORY_LABELS: Record<IoCategory, string> = {
+  liquid_drink: '喝水/汤奶',
+  liquid_iv: '静脉输液',
+  solid_food: '固体饮食',
+  urine: '小便',
+  stool: '大便',
+};
+
+export const IO_CATEGORY_DIRECTION: Record<IoCategory, IoDirection> = {
+  liquid_drink: 'intake',
+  liquid_iv: 'intake',
+  solid_food: 'intake',
+  urine: 'output',
+  stool: 'output',
+};
+
+export const IO_CATEGORY_DEFAULT_UNIT: Record<IoCategory, IoUnit> = {
+  liquid_drink: 'ml',
+  liquid_iv: 'ml',
+  solid_food: 'g',
+  urine: 'ml',
+  stool: 'g',
+};
+
+export const URINE_APPEARANCE_LABELS: Record<UrineAppearance, string> = {
+  clear: '清亮',
+  pale_yellow: '淡黄',
+  dark_yellow: '深黄',
+  reddish: '偏红注意',
+};
+
+export const STOOL_CONSISTENCY_LABELS: Record<StoolConsistency, string> = {
+  formed: '成形',
+  soft: '软便',
+  mushy: '糊状',
+  watery: '水样',
+  bloody: '带血/暗红',
 };
 
 export function getMedicationCyclePhase(
@@ -1140,6 +1187,302 @@ export function normalizeHealthLog(
   };
 }
 
+const VALID_IO_CATEGORIES = new Set<IoCategory>([
+  'liquid_drink',
+  'liquid_iv',
+  'solid_food',
+  'urine',
+  'stool',
+]);
+
+const VALID_URINE_APPEARANCES = new Set<UrineAppearance>([
+  'clear',
+  'pale_yellow',
+  'dark_yellow',
+  'reddish',
+]);
+
+const VALID_STOOL_CONSISTENCIES = new Set<StoolConsistency>([
+  'formed',
+  'soft',
+  'mushy',
+  'watery',
+  'bloody',
+]);
+
+export function formatTimeStr(date: Date = new Date()): string {
+  const hh = String(date.getHours()).padStart(2, '0');
+  const mm = String(date.getMinutes()).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
+export function isValidTimeStr(raw?: string | null): boolean {
+  if (typeof raw !== 'string') return false;
+  const match = raw.trim().match(/^(\d{2}):(\d{2})$/);
+  if (!match) return false;
+  const hh = Number(match[1]);
+  const mm = Number(match[2]);
+  return hh >= 0 && hh <= 23 && mm >= 0 && mm <= 59;
+}
+
+export function normalizeTimeStr(raw?: string | null): string {
+  if (isValidTimeStr(raw)) return raw!.trim();
+  return formatTimeStr();
+}
+
+export function shiftDateTimeMinutes(
+  dateStr: string,
+  timeStr: string,
+  deltaMinutes: number
+): { nextDate: string; nextTime: string } {
+  const validDate = parseValidDateUtc(dateStr) !== null ? dateStr.trim() : formatDateStr();
+  const validTime = isValidTimeStr(timeStr) ? timeStr.trim() : formatTimeStr();
+  const [y, m, d] = validDate.split('-').map(Number);
+  const [hh, mm] = validTime.split(':').map(Number);
+  const dt = new Date(y, m - 1, d, hh, mm, 0, 0);
+  dt.setMinutes(dt.getMinutes() + deltaMinutes);
+  return {
+    nextDate: formatDateStr(dt),
+    nextTime: formatTimeStr(dt),
+  };
+}
+
+export function resolveIoUnit(category: IoCategory, requestedUnit?: IoUnit | string | null): IoUnit {
+  if (category === 'solid_food') return 'g';
+  if (category === 'stool') {
+    return requestedUnit === 'ml' ? 'ml' : 'g';
+  }
+  return 'ml';
+}
+
+export function normalizeFluidIoLog(
+  input: Omit<FluidIoLog, 'id' | 'createdAt'> & { id?: string; createdAt?: string }
+): FluidIoLog {
+  const category: IoCategory = VALID_IO_CATEGORIES.has(input.category)
+    ? input.category
+    : 'liquid_drink';
+  const direction = IO_CATEGORY_DIRECTION[category];
+  const unit = resolveIoUnit(category, input.unit);
+  const rawAmount =
+    typeof input.amount === 'number' && Number.isFinite(input.amount) && input.amount > 0
+      ? Math.round(input.amount * 10) / 10
+      : 0;
+  const recordedDate =
+    typeof input.recordedDate === 'string' && parseValidDateUtc(input.recordedDate) !== null
+      ? input.recordedDate.trim()
+      : formatDateStr();
+  const recordedTime = normalizeTimeStr(input.recordedTime);
+  const urineAppearance =
+    category === 'urine' &&
+    input.urineAppearance &&
+    VALID_URINE_APPEARANCES.has(input.urineAppearance)
+      ? input.urineAppearance
+      : undefined;
+  const stoolConsistency =
+    category === 'stool' &&
+    input.stoolConsistency &&
+    VALID_STOOL_CONSISTENCIES.has(input.stoolConsistency)
+      ? input.stoolConsistency
+      : undefined;
+
+  return {
+    id: input.id?.trim() || createId('io'),
+    profileId: normalizeProfileId(input.profileId),
+    direction,
+    category,
+    amount: rawAmount,
+    unit,
+    itemLabel: typeof input.itemLabel === 'string' ? input.itemLabel.trim() : '',
+    ...(urineAppearance ? { urineAppearance } : {}),
+    ...(stoolConsistency ? { stoolConsistency } : {}),
+    recordedDate,
+    recordedTime,
+    note: typeof input.note === 'string' ? input.note.trim() : '',
+    createdAt: input.createdAt ?? new Date().toISOString(),
+  };
+}
+
+export const DEFAULT_IO_RETENTION_DAYS: IoRetentionDays = 7;
+export const IO_RETENTION_DAY_OPTIONS: IoRetentionDays[] = [7, 14, 30];
+export const MAX_FLUID_IO_LOGS = 500;
+
+export function normalizeIoRetentionDays(raw: unknown): IoRetentionDays {
+  const num = typeof raw === 'string' ? Number.parseInt(raw, 10) : typeof raw === 'number' ? raw : NaN;
+  if (num === 14 || num === 30) return num;
+  return DEFAULT_IO_RETENTION_DAYS;
+}
+
+export function getIoRetentionCutoffDate(
+  retentionDays: IoRetentionDays = DEFAULT_IO_RETENTION_DAYS,
+  todayStr: string = formatDateStr()
+): string {
+  const safeDays = normalizeIoRetentionDays(retentionDays);
+  const validToday = parseValidDateUtc(todayStr) !== null ? todayStr.trim() : formatDateStr();
+  return addDaysToDateStr(validToday, -(safeDays - 1)) ?? validToday;
+}
+
+export function pruneFluidIoLogs(
+  logs: FluidIoLog[],
+  retentionDays: IoRetentionDays = DEFAULT_IO_RETENTION_DAYS,
+  todayStr: string = formatDateStr()
+): FluidIoLog[] {
+  const cutoff = getIoRetentionCutoffDate(retentionDays, todayStr);
+  return [...logs]
+    .filter((item) => item.amount > 0 && item.recordedDate >= cutoff)
+    .sort(
+      (a, b) =>
+        b.recordedDate.localeCompare(a.recordedDate) ||
+        b.recordedTime.localeCompare(a.recordedTime) ||
+        b.createdAt.localeCompare(a.createdAt)
+    )
+    .slice(0, MAX_FLUID_IO_LOGS);
+}
+
+export function formatIoAmount(amount: number): string {
+  const rounded = Math.round(amount * 10) / 10;
+  return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
+}
+
+export function summarizeIoLogsForDate(logs: FluidIoLog[], dateStr: string): DailyIoSummary {
+  const target = dateStr.trim();
+  const summary: DailyIoSummary = {
+    dateStr: target,
+    liquidDrinkMl: 0,
+    liquidIvMl: 0,
+    totalLiquidIntakeMl: 0,
+    urineMl: 0,
+    urineCount: 0,
+    liquidStoolMl: 0,
+    totalLiquidOutputMl: 0,
+    liquidBalanceMl: 0,
+    solidFoodG: 0,
+    solidFoodCount: 0,
+    stoolWeightG: 0,
+    stoolMl: 0,
+    stoolCount: 0,
+    hasReddishUrine: false,
+    hasWateryOrBloodyStool: false,
+    entryCount: 0,
+  };
+
+  for (const item of logs) {
+    if (item.recordedDate !== target) continue;
+    summary.entryCount++;
+    const amt = Number.isFinite(item.amount) && item.amount > 0 ? item.amount : 0;
+
+    switch (item.category) {
+      case 'liquid_drink':
+        summary.liquidDrinkMl += amt;
+        break;
+      case 'liquid_iv':
+        summary.liquidIvMl += amt;
+        break;
+      case 'solid_food':
+        summary.solidFoodG += amt;
+        summary.solidFoodCount++;
+        break;
+      case 'urine':
+        summary.urineMl += amt;
+        summary.urineCount++;
+        if (item.urineAppearance === 'reddish') {
+          summary.hasReddishUrine = true;
+        }
+        break;
+      case 'stool':
+        summary.stoolCount++;
+        if (item.unit === 'ml') {
+          summary.stoolMl += amt;
+          summary.liquidStoolMl += amt;
+        } else {
+          summary.stoolWeightG += amt;
+        }
+        if (item.stoolConsistency === 'watery' || item.stoolConsistency === 'bloody') {
+          summary.hasWateryOrBloodyStool = true;
+        }
+        break;
+    }
+  }
+
+  summary.liquidDrinkMl = Math.round(summary.liquidDrinkMl * 10) / 10;
+  summary.liquidIvMl = Math.round(summary.liquidIvMl * 10) / 10;
+  summary.totalLiquidIntakeMl = Math.round((summary.liquidDrinkMl + summary.liquidIvMl) * 10) / 10;
+  summary.urineMl = Math.round(summary.urineMl * 10) / 10;
+  summary.liquidStoolMl = Math.round(summary.liquidStoolMl * 10) / 10;
+  summary.totalLiquidOutputMl = Math.round((summary.urineMl + summary.liquidStoolMl) * 10) / 10;
+  summary.liquidBalanceMl =
+    Math.round((summary.totalLiquidIntakeMl - summary.totalLiquidOutputMl) * 10) / 10;
+  summary.solidFoodG = Math.round(summary.solidFoodG * 10) / 10;
+  summary.stoolWeightG = Math.round(summary.stoolWeightG * 10) / 10;
+  summary.stoolMl = Math.round(summary.stoolMl * 10) / 10;
+
+  return summary;
+}
+
+export function summarizeIoLogsByDate(logs: FluidIoLog[]): DailyIoSummary[] {
+  const dates = Array.from(new Set(logs.map((l) => l.recordedDate))).sort((a, b) =>
+    b.localeCompare(a)
+  );
+  return dates.map((d) => summarizeIoLogsForDate(logs, d));
+}
+
+export function buildIoDailyReportText(
+  summary: DailyIoSummary,
+  dayLogs: FluidIoLog[],
+  profileName?: string
+): string {
+  const sign = summary.liquidBalanceMl > 0 ? '+' : '';
+  const lines: string[] = [
+    `【住院出入量汇总】${profileName ? `${profileName} · ` : ''}${summary.dateStr}（自然日 00:00-24:00）`,
+    '',
+    '一、纯液体统计 (ml)',
+    `- 液体入量：${formatIoAmount(summary.totalLiquidIntakeMl)} ml（饮水/汤奶 ${formatIoAmount(summary.liquidDrinkMl)} ml${summary.liquidIvMl > 0 ? `，静脉输液 ${formatIoAmount(summary.liquidIvMl)} ml` : ''}）`,
+    `- 液体出量：${formatIoAmount(summary.totalLiquidOutputMl)} ml（小便 ${formatIoAmount(summary.urineMl)} ml / ${summary.urineCount} 次${summary.liquidStoolMl > 0 ? `，液态大便 ${formatIoAmount(summary.liquidStoolMl)} ml` : ''}）`,
+    `- 液体净平衡：${sign}${formatIoAmount(summary.liquidBalanceMl)} ml（= 纯液体入量 - 纯液体出量，不含称重大便）`,
+    '',
+    '二、排便独立统计',
+    ...(summary.solidFoodCount > 0
+      ? [`- 固体饮食：${formatIoAmount(summary.solidFoodG)} g（${summary.solidFoodCount} 次）`]
+      : []),
+  ];
+
+  const stoolParts: string[] = [];
+  if (summary.stoolWeightG > 0) stoolParts.push(`${formatIoAmount(summary.stoolWeightG)} g`);
+  if (summary.stoolMl > 0) stoolParts.push(`${formatIoAmount(summary.stoolMl)} ml`);
+  lines.push(
+    `- 大便排泄：${summary.stoolCount > 0 ? `共 ${summary.stoolCount} 次${stoolParts.length > 0 ? `（${stoolParts.join(' + ')}）` : ''}` : '本日未记录'}`
+  );
+
+  if (summary.hasReddishUrine || summary.hasWateryOrBloodyStool) {
+    const warns: string[] = [];
+    if (summary.hasReddishUrine) warns.push('出现尿色偏红记录');
+    if (summary.hasWateryOrBloodyStool) warns.push('出现水样便/带血便记录');
+    lines.push(`- 重点观察：${warns.join('、')}`);
+  }
+
+  const ordered = [...dayLogs].sort(
+    (a, b) =>
+      a.recordedTime.localeCompare(b.recordedTime) || a.createdAt.localeCompare(b.createdAt)
+  );
+  if (ordered.length > 0) {
+    lines.push('');
+    lines.push(`三、当日流水明细（共 ${ordered.length} 笔）`);
+    for (const item of ordered) {
+      const cat = IO_CATEGORY_LABELS[item.category];
+      const extras: string[] = [];
+      if (item.itemLabel) extras.push(item.itemLabel);
+      if (item.urineAppearance) extras.push(`尿色${URINE_APPEARANCE_LABELS[item.urineAppearance]}`);
+      if (item.stoolConsistency) extras.push(STOOL_CONSISTENCY_LABELS[item.stoolConsistency]);
+      if (item.note) extras.push(item.note);
+      const extraStr = extras.length > 0 ? `（${extras.join(' · ')}）` : '';
+      lines.push(
+        `- ${item.recordedTime} [${cat}] ${formatIoAmount(item.amount)} ${item.unit}${extraStr}`
+      );
+    }
+  }
+
+  return lines.join('\n');
+}
+
 export function normalizeReportForSave(
   input: Omit<ReportRecord, 'id' | 'createdAt'> & { id?: string; createdAt?: string },
   values: ReportValueInput[]
@@ -1516,6 +1859,16 @@ export interface StorageDriver {
     input: Omit<DailyHealthLog, 'id' | 'createdAt'> & { id?: string; createdAt?: string }
   ): Promise<DailyHealthLog>;
   deleteHealthLog(id: string): Promise<void>;
+  listFluidIoLogs(profileId?: string): Promise<FluidIoLog[]>;
+  saveFluidIoLog(
+    input: Omit<FluidIoLog, 'id' | 'createdAt'> & { id?: string; createdAt?: string }
+  ): Promise<FluidIoLog>;
+  deleteFluidIoLog(id: string): Promise<void>;
+  clearFluidIoLogs(profileId?: string): Promise<void>;
+  getIoRetentionDays(): Promise<IoRetentionDays>;
+  setIoRetentionDays(days: IoRetentionDays): Promise<void>;
+  getIoCardCollapsed(): Promise<boolean>;
+  setIoCardCollapsed(collapsed: boolean): Promise<void>;
   replaceAllFromBackup(payload: BackupPayload): Promise<void>;
   clearAllData(): Promise<void>;
 }

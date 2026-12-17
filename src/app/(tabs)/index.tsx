@@ -17,6 +17,7 @@ import {
 import { Text, TextInput } from '@/components/AppText';
 
 import { FieldErrorText, FormErrorSummary, FormLabel } from '@/components/FormFeedback';
+import { FluidIoQuickModal } from '@/components/FluidIoQuickModal';
 import { KeyboardModalContainer } from '@/components/KeyboardModalContainer';
 import { MedicalDisclaimer } from '@/components/MedicalDisclaimer';
 import {
@@ -24,10 +25,12 @@ import {
   MedicationCelebrationModal,
 } from '@/components/MedicationCelebrationModal';
 import { ProfileSwitcher } from '@/components/ProfileSwitcher';
+import { IO_CATEGORY_META_LIST } from '@/constants/ioCategories';
 import { useAppPalette } from '@/constants/palette';
 import {
   DEFAULT_EVENT_COLOR,
   DEFAULT_EVENT_ICON,
+  DEFAULT_IO_RETENTION_DAYS,
   DEFAULT_PROFILE_ID,
   MEDICAL_INTERVENTION_LABELS,
   MEDICATION_MEAL_TAG_LABELS,
@@ -40,14 +43,18 @@ import {
   evaluateBloodDrawHoldWarning,
   filterByProfile,
   formatDateStr,
+  formatIoAmount,
   formatMedicationScheduleSummary,
   formatSlotDosageText,
   getActiveProfileId,
+  getIoCardCollapsed,
+  getIoRetentionDays,
   getLogsForDate,
   getMilestoneHighlightBadge,
   getRecheckPlans,
   isMedicationScheduledOnDate,
   listEvents,
+  listFluidIoLogs,
   listHealthLogs,
   listMedications,
   listProfiles,
@@ -58,12 +65,17 @@ import {
   saveEvent,
   saveRecheckPlans,
   setDoseLogStatus,
+  setIoCardCollapsed,
   subscribeActiveProfileChange,
+  summarizeIoLogsForDate,
 } from '@/db/database';
 import { cancelRecheckReminder, scheduleRecheckReminder } from '@/services/notifications';
 import type {
   DailyHealthLog,
+  FluidIoLog,
   HealthEvent,
+  IoCategory,
+  IoRetentionDays,
   MedicationDoseStatus,
   MedicationLog,
   MedicationPlan,
@@ -124,6 +136,13 @@ export default function HomeOverviewScreen() {
   const [todayLogsState, setTodayLogsState] = useState<MedicationLog[]>([]);
   const [events, setEvents] = useState<HealthEvent[]>([]);
   const [healthLogs, setHealthLogs] = useState<DailyHealthLog[]>([]);
+  const [fluidIoLogs, setFluidIoLogs] = useState<FluidIoLog[]>([]);
+  const [ioRetentionDays, setIoRetentionDaysState] = useState<IoRetentionDays>(
+    DEFAULT_IO_RETENTION_DAYS
+  );
+  const [ioCardCollapsed, setIoCardCollapsedState] = useState(false);
+  const [ioModalVisible, setIoModalVisible] = useState(false);
+  const [ioModalCategory, setIoModalCategory] = useState<IoCategory>('liquid_drink');
   const [recheckPlans, setRecheckPlans] = useState<RecheckPlan[]>([]);
   const [allRecheckPlans, setAllRecheckPlans] = useState<RecheckPlan[]>([]);
   const [profiles, setProfiles] = useState<MemberProfile[]>([]);
@@ -157,19 +176,26 @@ export default function HomeOverviewScreen() {
         setProfiles(profileList);
         setActiveProfileIdState(profId);
 
-        const [repList, medList, logs, eventList, hLogList, plans] = await Promise.all([
-          listReports(profId),
-          listMedications(profId),
-          getLogsForDate(todayStr),
-          listEvents(profId),
-          listHealthLogs(profId),
-          getRecheckPlans(),
-        ]);
+        const [repList, medList, logs, eventList, hLogList, ioList, ioCollapsed, ioRetDays, plans] =
+          await Promise.all([
+            listReports(profId),
+            listMedications(profId),
+            getLogsForDate(todayStr),
+            listEvents(profId),
+            listHealthLogs(profId),
+            listFluidIoLogs(profId),
+            getIoCardCollapsed(),
+            getIoRetentionDays(),
+            getRecheckPlans(),
+          ]);
         setReportsCount(repList.length);
         setMedications(medList);
         setTodayLogsState(logs);
         setEvents(eventList);
         setHealthLogs(hLogList);
+        setFluidIoLogs(ioList);
+        setIoCardCollapsedState(ioCollapsed);
+        setIoRetentionDaysState(ioRetDays);
         setAllRecheckPlans(plans);
         setRecheckPlans(filterByProfile(plans, profId));
 
@@ -388,6 +414,16 @@ export default function HomeOverviewScreen() {
       .map(([time, items]) => ({ time, items }));
   })();
   const todayCareLog = healthLogs.find((h) => h.dateStr === todayStr) ?? null;
+  const todayIoSummary = summarizeIoLogsForDate(fluidIoLogs, todayStr);
+  const handleToggleIoCardCollapsed = async () => {
+    const next = !ioCardCollapsed;
+    setIoCardCollapsedState(next);
+    await setIoCardCollapsed(next);
+  };
+  const openHomeQuickIo = (cat: IoCategory) => {
+    setIoModalCategory(cat);
+    setIoModalVisible(true);
+  };
   const lowStockMedications = medications
     .map((plan) => ({
       plan,
@@ -1080,6 +1116,104 @@ export default function HomeOverviewScreen() {
         )}
       </View>
 
+      {/* Inpatient Fluid & Food I&O Quick Log */}
+      <View style={styles.sectionHeaderRow}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+          <Ionicons name="water-outline" size={17} color="#0284C7" />
+          <Text style={[styles.sectionTitle, { color: palette.text }]}>住院出入量记录</Text>
+        </View>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+          <Pressable onPress={() => void handleToggleIoCardCollapsed()}>
+            <Text style={{ fontSize: 12, fontWeight: '700', color: palette.textMuted }}>
+              {ioCardCollapsed ? '展开快记' : '出院收起'}
+            </Text>
+          </Pressable>
+          <Pressable onPress={() => router.push('/io-logs')}>
+            <Text style={[styles.linkText, { color: palette.primary }]}>
+              {fluidIoLogs.length > 0 ? `流水 (${todayIoSummary.entryCount}) →` : '详情 →'}
+            </Text>
+          </Pressable>
+        </View>
+      </View>
+
+      {ioCardCollapsed ? (
+        <Pressable
+          onPress={() => router.push('/io-logs')}
+          style={[styles.card, { backgroundColor: palette.card, borderColor: palette.border }]}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+            <Text style={{ fontSize: 13, color: palette.textSecondary, flex: 1 }}>
+              {todayIoSummary.entryCount > 0
+                ? `今日已记 ${todayIoSummary.entryCount} 笔 · 纯液体 入 ${formatIoAmount(todayIoSummary.totalLiquidIntakeMl)}ml / 出 ${formatIoAmount(todayIoSummary.totalLiquidOutputMl)}ml`
+                : '住院期可随时展开，快捷记录喝水、小便与大便'}
+            </Text>
+            <Ionicons name="chevron-forward" size={16} color={palette.textMuted} />
+          </View>
+        </Pressable>
+      ) : (
+        <View style={[styles.card, { backgroundColor: palette.card, borderColor: palette.border }]}>
+          <Pressable
+            onPress={() => router.push('/io-logs')}
+            style={[
+              styles.ioSummaryBanner,
+              { backgroundColor: palette.cardAlt, borderColor: palette.border },
+            ]}>
+            <View style={{ flex: 1, gap: 3 }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <Text style={{ fontSize: 13, fontWeight: '800', color: '#0284C7' }}>
+                  液入 {formatIoAmount(todayIoSummary.totalLiquidIntakeMl)} ml
+                </Text>
+                <Text style={{ fontSize: 12, color: palette.textMuted }}>·</Text>
+                <Text style={{ fontSize: 13, fontWeight: '800', color: '#0D9488' }}>
+                  液出 {formatIoAmount(todayIoSummary.totalLiquidOutputMl)} ml
+                </Text>
+                <Text style={{ fontSize: 12, color: palette.textMuted }}>·</Text>
+                <Text
+                  style={{
+                    fontSize: 13,
+                    fontWeight: '900',
+                    color:
+                      todayIoSummary.liquidBalanceMl > 500
+                        ? palette.info
+                        : todayIoSummary.liquidBalanceMl < -500
+                          ? palette.low
+                          : palette.primaryDark,
+                  }}>
+                  平衡 {todayIoSummary.liquidBalanceMl > 0 ? '+' : ''}
+                  {formatIoAmount(todayIoSummary.liquidBalanceMl)} ml
+                </Text>
+              </View>
+              <Text style={{ fontSize: 11, color: palette.textSecondary }}>
+                今日 {todayIoSummary.entryCount} 笔 · 小便 {todayIoSummary.urineCount} 次 · 大便{' '}
+                {todayIoSummary.stoolCount} 次
+                {todayIoSummary.stoolWeightG > 0
+                  ? `(${formatIoAmount(todayIoSummary.stoolWeightG)}g)`
+                  : ''}
+              </Text>
+            </View>
+            <Ionicons name="chevron-forward" size={16} color={palette.textMuted} />
+          </Pressable>
+
+          <View style={styles.ioQuickRow}>
+            {IO_CATEGORY_META_LIST.filter((c) => !c.isSecondary && !c.hiddenInPicker).map((meta) => (
+              <Pressable
+                key={meta.key}
+                onPress={() => openHomeQuickIo(meta.key)}
+                style={[
+                  styles.ioQuickPill,
+                  { backgroundColor: meta.softBg, borderColor: meta.color },
+                ]}>
+                <Ionicons name={meta.icon} size={14} color={meta.color} />
+                <Text
+                  numberOfLines={1}
+                  style={{ fontSize: 12, fontWeight: '800', color: meta.color }}>
+                  +{meta.compactLabel}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+        </View>
+      )}
+
       {/* Daily Vitals, GVHD & Transfusion/G-CSF Quick Log (Mounted below Recheck Schedule) */}
       <View style={styles.sectionHeaderRow}>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
@@ -1130,6 +1264,19 @@ export default function HomeOverviewScreen() {
       <MedicalDisclaimer />
 
       <MedicationCelebrationModal data={celebration} onDismiss={() => setCelebration(null)} />
+
+      <FluidIoQuickModal
+        visible={ioModalVisible}
+        profileId={activeProfileId}
+        initialCategory={ioModalCategory}
+        initialDateStr={todayStr}
+        retentionDays={ioRetentionDays}
+        onClose={() => setIoModalVisible(false)}
+        onSaved={() => {
+          setIoModalVisible(false);
+          void loadOverview(activeProfileId);
+        }}
+      />
 
       {/* Add / Edit Event Modal */}
       <Modal
@@ -1541,6 +1688,30 @@ const styles = StyleSheet.create({
     gap: 8,
     padding: 11,
     borderRadius: 12,
+    borderWidth: 1,
+  },
+  ioSummaryBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    padding: 10,
+    borderRadius: 12,
+    borderWidth: 1,
+  },
+  ioQuickRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  ioQuickPill: {
+    flex: 1,
+    height: 36,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 3,
+    paddingHorizontal: 4,
+    borderRadius: 10,
     borderWidth: 1,
   },
   smallAddBtn: {

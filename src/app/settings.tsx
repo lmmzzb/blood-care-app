@@ -366,7 +366,7 @@ export default function SettingsScreen() {
       setRuleDrafts(toAlertRuleDrafts(rules));
       setRecheckPlans(plans);
       setMessage(
-        `备份恢复成功：已导入 ${summary.reportsCount} 份报告、${summary.medicationsCount} 个用药计划${summary.eventsCount > 0 ? `和 ${summary.eventsCount} 条事件记录` : ''}。`
+        `备份恢复成功：已导入 ${summary.reportsCount} 份报告、${summary.medicationsCount} 个用药计划${summary.eventsCount > 0 ? `、${summary.eventsCount} 条事件记录` : ''}${summary.fluidIoLogsCount > 0 ? `和 ${summary.fluidIoLogsCount} 笔出入量流水` : ''}。`
       );
     } catch (err) {
       Alert.alert('恢复失败', err instanceof Error ? err.message : '文件格式无效');

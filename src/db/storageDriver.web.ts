@@ -16,12 +16,15 @@ import {
   normalizeAlertRules,
   normalizeCustomIndicators,
   normalizeDoseHistory,
+  normalizeFluidIoLog,
   normalizeHealthLog,
+  normalizeIoRetentionDays,
   normalizeProfileId,
   normalizeProfiles,
   normalizeRecheckPlans,
   normalizeRecheckReminder,
   normalizeReportForSave,
+  pruneFluidIoLogs,
   resolveSavedReportType,
   roundStockQty,
 } from '@/db/shared';
@@ -30,8 +33,10 @@ import type {
   BackupPayload,
   CustomIndicatorDef,
   DailyHealthLog,
+  FluidIoLog,
   HealthEvent,
   IndicatorAlertRule,
+  IoRetentionDays,
   MedicationDoseStatus,
   MedicationLog,
   MedicationPlan,
@@ -53,6 +58,7 @@ interface WebStore {
   medicationLogs: MedicationLog[];
   events?: HealthEvent[];
   healthLogs?: DailyHealthLog[];
+  fluidIoLogs?: FluidIoLog[];
   settings: Record<string, string>;
 }
 
@@ -96,6 +102,17 @@ async function initDatabase(): Promise<void> {
     store.medicationLogs = seed.logs;
     store.settings.has_seeded = '1';
     changed = true;
+  }
+  if (Array.isArray(store.fluidIoLogs) && store.fluidIoLogs.length > 0) {
+    const retention = normalizeIoRetentionDays(store.settings.io_retention_days);
+    const pruned = pruneFluidIoLogs(
+      store.fluidIoLogs.map((item) => normalizeFluidIoLog(item)),
+      retention
+    );
+    if (pruned.length !== store.fluidIoLogs.length) {
+      store.fluidIoLogs = pruned;
+      changed = true;
+    }
   }
   if (changed) {
     writeWebStore(store);
@@ -642,6 +659,88 @@ export const storageDriver: StorageDriver = {
     writeWebStore(store);
   },
 
+  listFluidIoLogs: async (profileId?: string): Promise<FluidIoLog[]> => {
+    await initDatabase();
+    const logs = (readWebStore().fluidIoLogs ?? []).map((item) => normalizeFluidIoLog(item));
+    return filterByProfile(logs, profileId).sort(
+      (a, b) =>
+        b.recordedDate.localeCompare(a.recordedDate) ||
+        b.recordedTime.localeCompare(a.recordedTime) ||
+        b.createdAt.localeCompare(a.createdAt)
+    );
+  },
+
+  saveFluidIoLog: async (
+    input: Omit<FluidIoLog, 'id' | 'createdAt'> & { id?: string; createdAt?: string }
+  ): Promise<FluidIoLog> => {
+    await initDatabase();
+    const saved = normalizeFluidIoLog(input);
+    const store = readWebStore();
+    const list = store.fluidIoLogs ?? [];
+    const idx = list.findIndex((item) => item.id === saved.id);
+    if (idx >= 0) {
+      list[idx] = saved;
+    } else {
+      list.unshift(saved);
+    }
+    const retention = normalizeIoRetentionDays(store.settings.io_retention_days);
+    store.fluidIoLogs = pruneFluidIoLogs(list, retention);
+    writeWebStore(store);
+    return saved;
+  },
+
+  deleteFluidIoLog: async (id: string): Promise<void> => {
+    await initDatabase();
+    const store = readWebStore();
+    store.fluidIoLogs = (store.fluidIoLogs ?? []).filter((item) => item.id !== id);
+    writeWebStore(store);
+  },
+
+  clearFluidIoLogs: async (profileId?: string): Promise<void> => {
+    await initDatabase();
+    const store = readWebStore();
+    if (profileId) {
+      const target = normalizeProfileId(profileId);
+      store.fluidIoLogs = (store.fluidIoLogs ?? []).filter(
+        (item) => normalizeProfileId(item.profileId) !== target
+      );
+    } else {
+      store.fluidIoLogs = [];
+    }
+    writeWebStore(store);
+  },
+
+  getIoRetentionDays: async (): Promise<IoRetentionDays> => {
+    await initDatabase();
+    return normalizeIoRetentionDays(readWebStore().settings.io_retention_days);
+  },
+
+  setIoRetentionDays: async (days: IoRetentionDays): Promise<void> => {
+    await initDatabase();
+    const normalized = normalizeIoRetentionDays(days);
+    const store = readWebStore();
+    store.settings.io_retention_days = String(normalized);
+    if (Array.isArray(store.fluidIoLogs)) {
+      store.fluidIoLogs = pruneFluidIoLogs(
+        store.fluidIoLogs.map((item) => normalizeFluidIoLog(item)),
+        normalized
+      );
+    }
+    writeWebStore(store);
+  },
+
+  getIoCardCollapsed: async (): Promise<boolean> => {
+    await initDatabase();
+    return readWebStore().settings.io_card_collapsed === '1';
+  },
+
+  setIoCardCollapsed: async (collapsed: boolean): Promise<void> => {
+    await initDatabase();
+    const store = readWebStore();
+    store.settings.io_card_collapsed = collapsed ? '1' : '0';
+    writeWebStore(store);
+  },
+
   replaceAllFromBackup: async (payload: BackupPayload): Promise<void> => {
     await initDatabase();
     const store = readWebStore();
@@ -677,6 +776,19 @@ export const storageDriver: StorageDriver = {
       : [];
     store.healthLogs = Array.isArray(payload.healthLogs)
       ? payload.healthLogs.map((h) => normalizeHealthLog(h))
+      : [];
+    const restoredRetention =
+      payload.ioRetentionDays !== undefined
+        ? normalizeIoRetentionDays(payload.ioRetentionDays)
+        : normalizeIoRetentionDays(store.settings.io_retention_days);
+    if (payload.ioRetentionDays !== undefined) {
+      store.settings.io_retention_days = String(restoredRetention);
+    }
+    store.fluidIoLogs = Array.isArray(payload.fluidIoLogs)
+      ? pruneFluidIoLogs(
+          payload.fluidIoLogs.map((item) => normalizeFluidIoLog(item)),
+          restoredRetention
+        )
       : [];
     if (Array.isArray(payload.customIndicators)) {
       store.settings.custom_indicators = JSON.stringify(
@@ -715,6 +827,7 @@ export const storageDriver: StorageDriver = {
     store.medicationLogs = [];
     store.events = [];
     store.healthLogs = [];
+    store.fluidIoLogs = [];
     writeWebStore(store);
   },
 };

@@ -7,18 +7,23 @@ import {
   DEFAULT_EVENT_COLOR,
   DEFAULT_EVENT_ICON,
   DEFAULT_INDICATOR_ALERT_RULES,
+  DEFAULT_IO_RETENTION_DAYS,
   DEFAULT_PROFILE_ID,
+  MAX_FLUID_IO_LOGS,
   PROFILE_AVATAR_COLORS,
   type StorageDriver,
   buildDefaultSelfProfile,
   buildSeedData,
   createId,
   getDoseAmountForTime,
+  getIoRetentionCutoffDate,
   migrateLegacyRecheckReminder,
   normalizeAlertRules,
   normalizeCustomIndicators,
   normalizeDoseHistory,
+  normalizeFluidIoLog,
   normalizeHealthLog,
+  normalizeIoRetentionDays,
   normalizeProfileId,
   normalizeProfiles,
   normalizeRecheckPlans,
@@ -33,8 +38,13 @@ import type {
   BackupPayload,
   CustomIndicatorDef,
   DailyHealthLog,
+  FluidIoLog,
   HealthEvent,
   IndicatorAlertRule,
+  IoCategory,
+  IoDirection,
+  IoRetentionDays,
+  IoUnit,
   MedicationDoseStatus,
   MedicationLog,
   MedicationMealTag,
@@ -48,6 +58,8 @@ import type {
   ReportValue,
   ReportValueInput,
   ReportWithValues,
+  StoolConsistency,
+  UrineAppearance,
 } from '@/types/domain';
 
 const DB_NAME = 'blood_care.db';
@@ -60,6 +72,50 @@ async function getDb(): Promise<SQLite.SQLiteDatabase> {
     dbPromise = SQLite.openDatabaseAsync(DB_NAME);
   }
   return dbPromise;
+}
+
+async function upsertFluidIoLogRow(
+  db: SQLite.SQLiteDatabase,
+  saved: FluidIoLog
+): Promise<void> {
+  await db.runAsync(
+    `INSERT OR REPLACE INTO fluid_io_logs (id, profile_id, direction, category, amount, unit, item_label, urine_appearance, stool_consistency, recorded_date, recorded_time, note, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    saved.id,
+    normalizeProfileId(saved.profileId),
+    saved.direction,
+    saved.category,
+    saved.amount,
+    saved.unit,
+    saved.itemLabel,
+    saved.urineAppearance ?? null,
+    saved.stoolConsistency ?? null,
+    saved.recordedDate,
+    saved.recordedTime,
+    saved.note,
+    saved.createdAt
+  );
+}
+
+async function getIoRetentionDaysFromDb(db: SQLite.SQLiteDatabase): Promise<IoRetentionDays> {
+  const row = await db.getFirstAsync<{ value: string }>(
+    `SELECT value FROM app_settings WHERE key = 'io_retention_days'`
+  );
+  return row ? normalizeIoRetentionDays(row.value) : DEFAULT_IO_RETENTION_DAYS;
+}
+
+async function pruneExpiredFluidIoLogsInDb(
+  db: SQLite.SQLiteDatabase,
+  retentionDays: IoRetentionDays
+): Promise<void> {
+  const cutoff = getIoRetentionCutoffDate(retentionDays);
+  await db.runAsync(`DELETE FROM fluid_io_logs WHERE recorded_date < ?`, cutoff);
+  await db.runAsync(
+    `DELETE FROM fluid_io_logs WHERE id NOT IN (
+       SELECT id FROM fluid_io_logs ORDER BY recorded_date DESC, recorded_time DESC, created_at DESC LIMIT ?
+     )`,
+    MAX_FLUID_IO_LOGS
+  );
 }
 
 async function seedDemoData(): Promise<void> {
@@ -255,6 +311,24 @@ async function initDatabase(): Promise<void> {
 
       CREATE INDEX IF NOT EXISTS idx_health_logs_date ON daily_health_logs(date_str);
 
+      CREATE TABLE IF NOT EXISTS fluid_io_logs (
+        id TEXT PRIMARY KEY NOT NULL,
+        profile_id TEXT NOT NULL DEFAULT 'profile_self',
+        direction TEXT NOT NULL,
+        category TEXT NOT NULL,
+        amount REAL NOT NULL,
+        unit TEXT NOT NULL,
+        item_label TEXT NOT NULL DEFAULT '',
+        urine_appearance TEXT,
+        stool_consistency TEXT,
+        recorded_date TEXT NOT NULL,
+        recorded_time TEXT NOT NULL,
+        note TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_fluid_io_profile_date ON fluid_io_logs(profile_id, recorded_date);
+
       CREATE TABLE IF NOT EXISTS app_settings (
         key TEXT PRIMARY KEY NOT NULL,
         value TEXT NOT NULL
@@ -409,6 +483,9 @@ async function initDatabase(): Promise<void> {
         `INSERT OR REPLACE INTO app_settings (key, value) VALUES ('has_seeded', '1')`
       );
     }
+
+    const retentionDays = await getIoRetentionDaysFromDb(db);
+    await pruneExpiredFluidIoLogsInDb(db, retentionDays);
   })();
 
   return initPromise;
@@ -1434,10 +1511,120 @@ export const storageDriver: StorageDriver = {
     await db.runAsync(`DELETE FROM daily_health_logs WHERE id = ?`, id);
   },
 
+  listFluidIoLogs: async (profileId?: string): Promise<FluidIoLog[]> => {
+    await initDatabase();
+    const db = await getDb();
+    const targetProfile = profileId ? normalizeProfileId(profileId) : null;
+    const sql = targetProfile
+      ? `SELECT * FROM fluid_io_logs WHERE profile_id = ? ORDER BY recorded_date DESC, recorded_time DESC, created_at DESC`
+      : `SELECT * FROM fluid_io_logs ORDER BY recorded_date DESC, recorded_time DESC, created_at DESC`;
+    const args = targetProfile ? [targetProfile] : [];
+    const rows = await db.getAllAsync<{
+      id: string;
+      profile_id: string | null;
+      direction: string;
+      category: string;
+      amount: number;
+      unit: string;
+      item_label: string | null;
+      urine_appearance: string | null;
+      stool_consistency: string | null;
+      recorded_date: string;
+      recorded_time: string;
+      note: string | null;
+      created_at: string;
+    }>(sql, ...args);
+
+    return rows.map((r) =>
+      normalizeFluidIoLog({
+        id: r.id,
+        profileId: normalizeProfileId(r.profile_id),
+        direction: r.direction as IoDirection,
+        category: r.category as IoCategory,
+        amount: r.amount,
+        unit: r.unit as IoUnit,
+        itemLabel: r.item_label ?? '',
+        urineAppearance: (r.urine_appearance as UrineAppearance | null) ?? undefined,
+        stoolConsistency: (r.stool_consistency as StoolConsistency | null) ?? undefined,
+        recordedDate: r.recorded_date,
+        recordedTime: r.recorded_time,
+        note: r.note ?? '',
+        createdAt: r.created_at,
+      })
+    );
+  },
+
+  saveFluidIoLog: async (
+    input: Omit<FluidIoLog, 'id' | 'createdAt'> & { id?: string; createdAt?: string }
+  ): Promise<FluidIoLog> => {
+    await initDatabase();
+    const saved = normalizeFluidIoLog(input);
+    const db = await getDb();
+    await upsertFluidIoLogRow(db, saved);
+    const retentionDays = await getIoRetentionDaysFromDb(db);
+    await pruneExpiredFluidIoLogsInDb(db, retentionDays);
+    return saved;
+  },
+
+  deleteFluidIoLog: async (id: string): Promise<void> => {
+    await initDatabase();
+    const db = await getDb();
+    await db.runAsync(`DELETE FROM fluid_io_logs WHERE id = ?`, id);
+  },
+
+  clearFluidIoLogs: async (profileId?: string): Promise<void> => {
+    await initDatabase();
+    const db = await getDb();
+    if (profileId) {
+      await db.runAsync(
+        `DELETE FROM fluid_io_logs WHERE profile_id = ?`,
+        normalizeProfileId(profileId)
+      );
+    } else {
+      await db.runAsync(`DELETE FROM fluid_io_logs`);
+    }
+  },
+
+  getIoRetentionDays: async (): Promise<IoRetentionDays> => {
+    await initDatabase();
+    const db = await getDb();
+    return getIoRetentionDaysFromDb(db);
+  },
+
+  setIoRetentionDays: async (days: IoRetentionDays): Promise<void> => {
+    await initDatabase();
+    const normalized = normalizeIoRetentionDays(days);
+    const db = await getDb();
+    await db.runAsync(
+      `INSERT OR REPLACE INTO app_settings (key, value) VALUES ('io_retention_days', ?)`,
+      String(normalized)
+    );
+    await pruneExpiredFluidIoLogsInDb(db, normalized);
+  },
+
+  getIoCardCollapsed: async (): Promise<boolean> => {
+    await initDatabase();
+    const db = await getDb();
+    const row = await db.getFirstAsync<{ value: string }>(
+      `SELECT value FROM app_settings WHERE key = 'io_card_collapsed'`
+    );
+    return row?.value === '1';
+  },
+
+  setIoCardCollapsed: async (collapsed: boolean): Promise<void> => {
+    await initDatabase();
+    const db = await getDb();
+    await db.runAsync(
+      `INSERT OR REPLACE INTO app_settings (key, value) VALUES ('io_card_collapsed', ?)`,
+      collapsed ? '1' : '0'
+    );
+  },
+
   replaceAllFromBackup: async (payload: BackupPayload): Promise<void> => {
     await initDatabase();
     const db = await getDb();
     await db.withTransactionAsync(async () => {
+      await db.runAsync(`DELETE FROM fluid_io_logs`);
       await db.runAsync(`DELETE FROM daily_health_logs`);
       await db.runAsync(`DELETE FROM health_events`);
       await db.runAsync(`DELETE FROM medication_logs`);
@@ -1588,6 +1775,25 @@ export const storageDriver: StorageDriver = {
         );
       }
 
+      const restoredRetention =
+        payload.ioRetentionDays !== undefined
+          ? normalizeIoRetentionDays(payload.ioRetentionDays)
+          : await getIoRetentionDaysFromDb(db);
+      if (payload.ioRetentionDays !== undefined) {
+        await db.runAsync(
+          `INSERT OR REPLACE INTO app_settings (key, value) VALUES ('io_retention_days', ?)`,
+          String(restoredRetention)
+        );
+      }
+
+      for (const io of payload.fluidIoLogs ?? []) {
+        const savedIo = normalizeFluidIoLog(io);
+        if (savedIo.amount > 0) {
+          await upsertFluidIoLogRow(db, savedIo);
+        }
+      }
+      await pruneExpiredFluidIoLogsInDb(db, restoredRetention);
+
       if (Array.isArray(payload.customIndicators)) {
         await db.runAsync(
           `INSERT OR REPLACE INTO app_settings (key, value) VALUES ('custom_indicators', ?)`,
@@ -1638,6 +1844,7 @@ export const storageDriver: StorageDriver = {
       }
     }
     await db.withTransactionAsync(async () => {
+      await db.runAsync(`DELETE FROM fluid_io_logs`);
       await db.runAsync(`DELETE FROM daily_health_logs`);
       await db.runAsync(`DELETE FROM health_events`);
       await db.runAsync(`DELETE FROM medication_logs`);
