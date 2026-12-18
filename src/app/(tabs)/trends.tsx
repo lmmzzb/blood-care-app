@@ -14,12 +14,14 @@ import { BloodTrendChart, type TrendMilestone } from '@/components/BloodTrendCha
 import { FlagBadge } from '@/components/FlagBadge';
 import {
   CBC_INDICATORS,
+  CORE_BIOCHEM_FOUR_CODES,
   CORE_CBC_FOUR_CODES,
   KEY_CODES_BY_REPORT_TYPE,
   KEY_TREND_CODES,
   REPORT_TYPE_LABELS,
   evaluateIndicatorAlert,
   formatIndicatorValue,
+  getCoreFourTrendConfig,
   getIndicatorDef,
   mapIndicatorCategoryToReportType,
 } from '@/constants/cbcIndicators';
@@ -116,8 +118,9 @@ export default function TrendsScreen() {
           getAlertRules(),
         ]);
 
+      const coreFourCodes = [...CORE_CBC_FOUR_CODES, ...CORE_BIOCHEM_FOUR_CODES];
       const coreMap: Record<string, TrendPoint[]> = {};
-      for (const cCode of CORE_CBC_FOUR_CODES) {
+      for (const cCode of coreFourCodes) {
         const pts: TrendPoint[] = [];
         for (const rep of reports) {
           const match = rep.values.find((v) => v.indicatorCode === cCode);
@@ -193,8 +196,16 @@ export default function TrendsScreen() {
     });
   }, [recordedCodes, customIndicators, selectedCategory]);
 
+  const activeCoreFourConfig = useMemo(
+    () => getCoreFourTrendConfig(selectedCategory),
+    [selectedCategory]
+  );
+  const isCoreFourActive = viewMode === 'core_four' && activeCoreFourConfig !== null;
+
   const handleSelectCategory = (nextCat: TrendCategoryTab) => {
-    setViewMode('single');
+    if (!getCoreFourTrendConfig(nextCat)) {
+      setViewMode('single');
+    }
     setSelectedCategory(nextCat);
     const matching = recordedCodes.filter((code) => {
       const def = getIndicatorDef(code, customIndicators);
@@ -259,36 +270,70 @@ export default function TrendsScreen() {
     <ScrollView
       style={[styles.container, { backgroundColor: palette.background }]}
       contentContainerStyle={styles.content}>
-      {/* Top View Mode Switch + Care Log Shortcut */}
+      {/* Report Category Switch */}
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        contentContainerStyle={styles.chipsScroll}>
+        {TREND_CATEGORY_TABS.map((cat) => {
+          const active = selectedCategory === cat.key;
+          return (
+            <Pressable
+              key={cat.key}
+              onPress={() => handleSelectCategory(cat.key)}
+              style={[
+                styles.chip,
+                {
+                  backgroundColor: active ? palette.primarySurface : palette.cardAlt,
+                  borderColor: active ? palette.primary : palette.border,
+                  paddingVertical: 6,
+                },
+              ]}>
+              <Text
+                style={{
+                  fontSize: 12,
+                  fontWeight: '800',
+                  color: active ? palette.primaryDark : palette.textSecondary,
+                }}>
+                {cat.label}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </ScrollView>
+
+      {/* View Mode Switch + Care Log Shortcut */}
       <View style={styles.modeHeaderRow}>
         <View style={[styles.segmentWrap, { backgroundColor: palette.cardAlt }]}>
           <Pressable
             onPress={() => setViewMode('single')}
-            style={[styles.segmentBtn, viewMode === 'single' && { backgroundColor: palette.card }]}>
+            style={[styles.segmentBtn, !isCoreFourActive && { backgroundColor: palette.card }]}>
             <Text
               style={{
                 fontSize: 12,
                 fontWeight: '800',
-                color: viewMode === 'single' ? palette.primary : palette.textSecondary,
+                color: !isCoreFourActive ? palette.primary : palette.textSecondary,
               }}>
               单指标详图
             </Text>
           </Pressable>
-          <Pressable
-            onPress={() => setViewMode('core_four')}
-            style={[
-              styles.segmentBtn,
-              viewMode === 'core_four' && { backgroundColor: palette.card },
-            ]}>
-            <Text
-              style={{
-                fontSize: 12,
-                fontWeight: '800',
-                color: viewMode === 'core_four' ? palette.primary : palette.textSecondary,
-              }}>
-              血象四联同屏
-            </Text>
-          </Pressable>
+          {activeCoreFourConfig ? (
+            <Pressable
+              onPress={() => setViewMode('core_four')}
+              style={[
+                styles.segmentBtn,
+                isCoreFourActive && { backgroundColor: palette.card },
+              ]}>
+              <Text
+                style={{
+                  fontSize: 12,
+                  fontWeight: '800',
+                  color: isCoreFourActive ? palette.primary : palette.textSecondary,
+                }}>
+                {activeCoreFourConfig.modeLabel}
+              </Text>
+            </Pressable>
+          ) : null}
         </View>
 
         <Pressable
@@ -301,6 +346,54 @@ export default function TrendsScreen() {
           <Text style={{ fontSize: 11, fontWeight: '700', color: palette.text }}>记输血/升白</Text>
         </Pressable>
       </View>
+
+      {!isCoreFourActive && (
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.chipsScroll}>
+          {codesForCategory.length === 0 ? (
+            <View style={[styles.chip, { backgroundColor: palette.cardAlt, borderColor: palette.border }]}>
+              <Text style={{ fontSize: 12, color: palette.textMuted }}>
+                当前分类暂无记录，可在导入报告时选择对应指标
+              </Text>
+            </View>
+          ) : (
+            codesForCategory.map((code) => {
+              const def = getIndicatorDef(code, customIndicators);
+              const active = code === selectedCode;
+              return (
+                <Pressable
+                  key={code}
+                  onPress={() => setSelectedCode(code)}
+                  style={[
+                    styles.chip,
+                    {
+                      backgroundColor: active ? palette.primary : palette.card,
+                      borderColor: active ? palette.primary : palette.border,
+                    },
+                  ]}>
+                  <Text
+                    style={{
+                      fontSize: 13,
+                      fontWeight: '700',
+                      color: active ? '#FFFFFF' : palette.text,
+                    }}>
+                    {def?.nameCn ?? code}
+                  </Text>
+                  <Text
+                    style={{
+                      fontSize: 11,
+                      color: active ? 'rgba(255,255,255,0.85)' : palette.textMuted,
+                    }}>
+                    {code.replace(/_/g, ' ')}
+                  </Text>
+                </Pressable>
+              );
+            })
+          )}
+        </ScrollView>
+      )}
 
       {milestones.length > 0 && (
         <View style={styles.milestoneToggleRow}>
@@ -332,12 +425,12 @@ export default function TrendsScreen() {
         </View>
       )}
 
-      {viewMode === 'core_four' ? (
+      {isCoreFourActive ? (
         <View style={{ gap: 10 }}>
           <Text style={{ fontSize: 12, color: palette.textSecondary }}>
-            纵向同屏对照白细胞、中性粒绝对值、血红蛋白与血小板走势，点击任一卡片可切入详图：
+            {activeCoreFourConfig.description}
           </Text>
-          {CORE_CBC_FOUR_CODES.map((code) => {
+          {activeCoreFourConfig.codes.map((code) => {
             const def = getIndicatorDef(code, customIndicators);
             return (
               <BloodTrendChart
@@ -350,7 +443,6 @@ export default function TrendsScreen() {
                 alertRule={ruleMap.get(code)}
                 compact
                 onPressCompact={() => {
-                  setSelectedCategory('blood_routine');
                   setSelectedCode(code);
                   setViewMode('single');
                 }}
@@ -360,84 +452,6 @@ export default function TrendsScreen() {
         </View>
       ) : (
         <>
-          {/* Report Category Switch */}
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={styles.chipsScroll}>
-            {TREND_CATEGORY_TABS.map((cat) => {
-              const active = selectedCategory === cat.key;
-              return (
-                <Pressable
-                  key={cat.key}
-                  onPress={() => handleSelectCategory(cat.key)}
-                  style={[
-                    styles.chip,
-                    {
-                      backgroundColor: active ? palette.primarySurface : palette.cardAlt,
-                      borderColor: active ? palette.primary : palette.border,
-                      paddingVertical: 6,
-                    },
-                  ]}>
-                  <Text
-                    style={{
-                      fontSize: 12,
-                      fontWeight: '800',
-                      color: active ? palette.primaryDark : palette.textSecondary,
-                    }}>
-                    {cat.label}
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </ScrollView>
-
-          {/* Horizontal Indicator Chips */}
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={styles.chipsScroll}>
-            {codesForCategory.length === 0 ? (
-              <View style={[styles.chip, { backgroundColor: palette.cardAlt, borderColor: palette.border }]}>
-                <Text style={{ fontSize: 12, color: palette.textMuted }}>
-                  当前分类暂无记录，可在导入报告时选择对应指标
-                </Text>
-              </View>
-            ) : (
-              codesForCategory.map((code) => {
-                const def = getIndicatorDef(code, customIndicators);
-                const active = code === selectedCode;
-                return (
-                  <Pressable
-                    key={code}
-                    onPress={() => setSelectedCode(code)}
-                    style={[
-                      styles.chip,
-                      {
-                        backgroundColor: active ? palette.primary : palette.card,
-                        borderColor: active ? palette.primary : palette.border,
-                      },
-                    ]}>
-                    <Text
-                      style={{
-                        fontSize: 13,
-                        fontWeight: '700',
-                        color: active ? '#FFFFFF' : palette.text,
-                      }}>
-                      {def?.nameCn ?? code}
-                    </Text>
-                    <Text
-                      style={{
-                        fontSize: 11,
-                        color: active ? 'rgba(255,255,255,0.85)' : palette.textMuted,
-                      }}>
-                      {code.replace(/_/g, ' ')}
-                    </Text>
-                  </Pressable>
-                );
-              })
-            )}
-          </ScrollView>
 
           {/* Main Chart */}
           <BloodTrendChart

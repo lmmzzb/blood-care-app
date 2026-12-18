@@ -1560,6 +1560,32 @@ export const CBC_INDICATORS: IndicatorDefinition[] = [
 
 export const KEY_TREND_CODES = ['WBC', 'NEUT_ABS', 'HGB', 'PLT', 'NEUT_PCT', 'LYMPH_PCT', 'RBC', 'CRP'];
 export const CORE_CBC_FOUR_CODES = ['WBC', 'NEUT_ABS', 'HGB', 'PLT'] as const;
+export const CORE_BIOCHEM_FOUR_CODES = ['ALT', 'TBIL', 'CREA', 'K'] as const;
+
+export interface CoreFourTrendConfig {
+  codes: readonly string[];
+  modeLabel: string;
+  description: string;
+}
+
+export const CORE_FOUR_TREND_CONFIGS: Partial<Record<ReportType, CoreFourTrendConfig>> = {
+  blood_routine: {
+    codes: CORE_CBC_FOUR_CODES,
+    modeLabel: '血象四联同屏',
+    description: '纵向同屏对照白细胞、中性粒绝对值、血红蛋白与血小板走势，点击任一卡片可切入详图：',
+  },
+  biochemistry: {
+    codes: CORE_BIOCHEM_FOUR_CODES,
+    modeLabel: '肝肾四联同屏',
+    description: '纵向同屏对照谷丙转氨酶、总胆红素、血肌酐与血钾走势，点击任一卡片可切入详图：',
+  },
+};
+
+export function getCoreFourTrendConfig(reportType?: string | null): CoreFourTrendConfig | null {
+  if (reportType === 'blood_routine') return CORE_FOUR_TREND_CONFIGS.blood_routine ?? null;
+  if (reportType === 'biochemistry') return CORE_FOUR_TREND_CONFIGS.biochemistry ?? null;
+  return null;
+}
 
 const INDICATOR_MAP = new Map<string, IndicatorDefinition>(
   CBC_INDICATORS.map((item) => [item.code, item])
