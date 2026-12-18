@@ -26,6 +26,7 @@ import {
   normalizeRecheckPlans,
   normalizeRecheckReminder,
   normalizeReportForSave,
+  normalizeTreatmentCourse,
   pruneFluidIoLogs,
   resolveSavedReportType,
   roundStockQty,
@@ -49,6 +50,7 @@ import type {
   ReportRecord,
   ReportValueInput,
   ReportWithValues,
+  TreatmentCourse,
 } from '@/types/domain';
 
 const WEB_STORAGE_KEY = 'blood_care_local_store_v1';
@@ -61,6 +63,7 @@ interface WebStore {
   events?: HealthEvent[];
   healthLogs?: DailyHealthLog[];
   fluidIoLogs?: FluidIoLog[];
+  treatmentCourses?: TreatmentCourse[];
   settings: Record<string, string>;
 }
 
@@ -191,6 +194,9 @@ export const storageDriver: StorageDriver = {
     store.events = (store.events ?? []).filter((e) => normalizeProfileId(e.profileId) !== id);
     store.healthLogs = (store.healthLogs ?? []).filter(
       (h) => normalizeProfileId(h.profileId) !== id
+    );
+    store.treatmentCourses = (store.treatmentCourses ?? []).filter(
+      (c) => normalizeProfileId(c.profileId) !== id
     );
     if (store.settings.recheck_plans) {
       try {
@@ -762,6 +768,39 @@ export const storageDriver: StorageDriver = {
     writeWebStore(store);
   },
 
+  listTreatmentCourses: async (profileId?: string): Promise<TreatmentCourse[]> => {
+    await initDatabase();
+    const courses = (readWebStore().treatmentCourses ?? []).map((c) => normalizeTreatmentCourse(c));
+    return filterByProfile(courses, profileId).sort(
+      (a, b) => b.startDate.localeCompare(a.startDate) || b.createdAt.localeCompare(a.createdAt)
+    );
+  },
+
+  saveTreatmentCourse: async (
+    input: Omit<TreatmentCourse, 'id' | 'createdAt'> & { id?: string; createdAt?: string }
+  ): Promise<TreatmentCourse> => {
+    await initDatabase();
+    const saved = normalizeTreatmentCourse(input);
+    const store = readWebStore();
+    const list = store.treatmentCourses ?? [];
+    const idx = list.findIndex((item) => item.id === saved.id);
+    if (idx >= 0) {
+      list[idx] = saved;
+    } else {
+      list.unshift(saved);
+    }
+    store.treatmentCourses = list;
+    writeWebStore(store);
+    return saved;
+  },
+
+  deleteTreatmentCourse: async (id: string): Promise<void> => {
+    await initDatabase();
+    const store = readWebStore();
+    store.treatmentCourses = (store.treatmentCourses ?? []).filter((c) => c.id !== id);
+    writeWebStore(store);
+  },
+
   replaceAllFromBackup: async (payload: BackupPayload): Promise<void> => {
     await initDatabase();
     const store = readWebStore();
@@ -811,6 +850,11 @@ export const storageDriver: StorageDriver = {
           restoredRetention
         )
       : [];
+    store.treatmentCourses = Array.isArray(payload.treatmentCourses)
+      ? payload.treatmentCourses
+          .map((c) => normalizeTreatmentCourse(c))
+          .filter((c) => Boolean(c.regimenName))
+      : [];
     if (Array.isArray(payload.customIndicators)) {
       store.settings.custom_indicators = JSON.stringify(
         normalizeCustomIndicators(payload.customIndicators)
@@ -850,6 +894,7 @@ export const storageDriver: StorageDriver = {
     store.events = [];
     store.healthLogs = [];
     store.fluidIoLogs = [];
+    store.treatmentCourses = [];
     writeWebStore(store);
   },
 };

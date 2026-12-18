@@ -31,6 +31,7 @@ import type {
   HealthEvent,
   MedicationPlan,
   ReportWithValues,
+  TreatmentCourse,
 } from '@/types/domain';
 
 interface WebViewHandle {
@@ -62,6 +63,7 @@ interface VisitSummaryModalProps {
   events: HealthEvent[];
   healthLogs?: DailyHealthLog[];
   fluidIoLogs?: FluidIoLog[];
+  treatmentCourses?: TreatmentCourse[];
 }
 
 export function VisitSummaryModal({
@@ -72,6 +74,7 @@ export function VisitSummaryModal({
   events,
   healthLogs = [],
   fluidIoLogs = [],
+  treatmentCourses = [],
 }: VisitSummaryModalProps) {
   const palette = useAppPalette();
   const [summaryText, setSummaryText] = useState('');
@@ -90,7 +93,14 @@ export function VisitSummaryModal({
   useEffect(() => {
     if (visible) {
       setSummaryText(
-        buildVisitSummaryText({ reports, medications, events, healthLogs, fluidIoLogs })
+        buildVisitSummaryText({
+          reports,
+          medications,
+          events,
+          healthLogs,
+          fluidIoLogs,
+          treatmentCourses,
+        })
       );
       setCopied(false);
       setSharingImage(false);
@@ -100,7 +110,7 @@ export function VisitSummaryModal({
       renderResolverRef.current = null;
       setPendingRender(null);
     }
-  }, [visible, reports, medications, events, healthLogs, fluidIoLogs]);
+  }, [visible, reports, medications, events, healthLogs, fluidIoLogs, treatmentCourses]);
 
   useEffect(() => {
     return () => {

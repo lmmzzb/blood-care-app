@@ -40,6 +40,7 @@ import {
   completeRecheckPlanCycle,
   computeEventDayStats,
   computeMedicationStockForecast,
+  computeTreatmentCourseStatus,
   deleteEvent,
   evaluateBloodDrawHoldWarning,
   filterByProfile,
@@ -61,6 +62,7 @@ import {
   listProfiles,
   listReports,
   listRestingCycleMedications,
+  listTreatmentCourses,
   normalizeProfileId,
   parseValidDateUtc,
   saveEvent,
@@ -82,6 +84,7 @@ import type {
   MedicationPlan,
   MemberProfile,
   RecheckPlan,
+  TreatmentCourse,
 } from '@/types/domain';
 
 type EventIconName = React.ComponentProps<typeof Ionicons>['name'];
@@ -150,6 +153,8 @@ export default function HomeOverviewScreen() {
   const [ioModalCategory, setIoModalCategory] = useState<IoCategory>('liquid_drink');
   const [recheckPlans, setRecheckPlans] = useState<RecheckPlan[]>([]);
   const [allRecheckPlans, setAllRecheckPlans] = useState<RecheckPlan[]>([]);
+  const [treatmentCourses, setTreatmentCourses] = useState<TreatmentCourse[]>([]);
+  const [coursesCollapsed, setCoursesCollapsed] = useState(false);
   const [profiles, setProfiles] = useState<MemberProfile[]>([]);
   const [activeProfileId, setActiveProfileIdState] = useState<string>(DEFAULT_PROFILE_ID);
   const [celebration, setCelebration] = useState<MedicationCelebrationData | null>(null);
@@ -187,7 +192,7 @@ export default function HomeOverviewScreen() {
         setProfiles(profileList);
         setActiveProfileIdState(profId);
 
-        const [repList, medList, logs, eventList, hLogList, ioList, ioCollapsed, ioRetDays, plans] =
+        const [repList, medList, logs, eventList, hLogList, ioList, ioCollapsed, ioRetDays, plans, courseList] =
           await Promise.all([
             listReports(profId),
             listMedications(profId),
@@ -198,6 +203,7 @@ export default function HomeOverviewScreen() {
             getIoCardCollapsed(),
             getIoRetentionDays(),
             getRecheckPlans(),
+            listTreatmentCourses(profId),
           ]);
         setReportsCount(repList.length);
         setMedications(medList);
@@ -209,6 +215,7 @@ export default function HomeOverviewScreen() {
         setIoRetentionDaysState(ioRetDays);
         setAllRecheckPlans(plans);
         setRecheckPlans(filterByProfile(plans, profId));
+        setTreatmentCourses(courseList);
 
         const logMap = new Map(
           logs.map((l: MedicationLog) => [`${l.planId}_${l.scheduledTime}`, l.status])
@@ -417,6 +424,13 @@ export default function HomeOverviewScreen() {
     .sort((a, b) =>
       (a.nextDateStr ?? '9999-12-31').localeCompare(b.nextDateStr ?? '9999-12-31')
     );
+  const highlightedCourse =
+    treatmentCourses.find((c) => computeTreatmentCourseStatus(c, todayStr).phase === 'active') ??
+    treatmentCourses[0] ??
+    null;
+  const highlightedCourseStatus = highlightedCourse
+    ? computeTreatmentCourseStatus(highlightedCourse, todayStr)
+    : null;
   const takenCount = doseSlots.filter((s) => s.status === 'taken').length;
   const skippedCount = doseSlots.filter((s) => s.status === 'skipped').length;
   const bloodDrawHoldWarning = evaluateBloodDrawHoldWarning({
@@ -1147,6 +1161,191 @@ export default function HomeOverviewScreen() {
         )}
       </View>
 
+      {/* Treatment Courses (Chemo / Regimen Schedule) */}
+      <View style={styles.sectionHeaderRow}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+          <Ionicons name="flask-outline" size={17} color="#E11D48" />
+          <Text style={[styles.sectionTitle, { color: palette.text }]}>
+            化疗 / 治疗疗程方案
+            {treatmentCourses.length > 0 ? ` (${treatmentCourses.length})` : ''}
+          </Text>
+        </View>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+          {treatmentCourses.length > 0 && (
+            <Pressable
+              onPress={() => setCoursesCollapsed((prev) => !prev)}
+              style={{ flexDirection: 'row', alignItems: 'center', gap: 2 }}>
+              <Text style={{ fontSize: 12, fontWeight: '700', color: palette.textMuted }}>
+                {coursesCollapsed ? '展开' : '收起'}
+              </Text>
+              <Ionicons
+                name={coursesCollapsed ? 'chevron-down' : 'chevron-up'}
+                size={14}
+                color={palette.textMuted}
+              />
+            </Pressable>
+          )}
+          <Pressable onPress={() => router.push('/treatment-courses')}>
+            <Text style={[styles.linkText, { color: palette.primary }]}>
+              {treatmentCourses.length > 0 ? '管理 →' : '记疗程 →'}
+            </Text>
+          </Pressable>
+        </View>
+      </View>
+
+      {coursesCollapsed && treatmentCourses.length > 0 ? (
+        <Pressable
+          onPress={() => setCoursesCollapsed(false)}
+          style={[styles.card, { backgroundColor: palette.card, borderColor: palette.border }]}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+            <Text style={{ fontSize: 13, color: palette.textSecondary, flex: 1 }} numberOfLines={1}>
+              共 {treatmentCourses.length} 个疗程
+              {highlightedCourse && highlightedCourseStatus
+                ? ` · ${highlightedCourse.courseIndexLabel ? `${highlightedCourse.courseIndexLabel} ` : ''}${highlightedCourse.regimenName}（${highlightedCourseStatus.statusLabel}）`
+                : ''}
+            </Text>
+            <Ionicons name="chevron-down" size={16} color={palette.textMuted} />
+          </View>
+        </Pressable>
+      ) : (
+        <View style={[styles.card, { backgroundColor: palette.card, borderColor: palette.border }]}>
+          {treatmentCourses.length === 0 ? (
+            <View style={styles.emptyInline}>
+              <Text style={[styles.emptyInlineText, { color: palette.textSecondary, flex: 1 }]}>
+                记录每次疗程方案与不同药物天数（如 IA方案：伊达比星3天、阿糖胞苷7天）
+              </Text>
+              <Pressable
+                onPress={() => router.push({ pathname: '/treatment-courses', params: { openAdd: '1' } })}
+                style={[styles.smallBtn, { backgroundColor: palette.primarySoft }]}>
+                <Text style={[styles.smallBtnText, { color: palette.primaryDark }]}>去记录</Text>
+              </Pressable>
+            </View>
+          ) : (
+            <View style={{ gap: 8 }}>
+              {treatmentCourses.map((course) => {
+                const cStatus = computeTreatmentCourseStatus(course, todayStr);
+                const isActive = cStatus.phase === 'active';
+                return (
+                  <Pressable
+                    key={course.id}
+                    onPress={() => router.push('/treatment-courses')}
+                    style={[
+                      styles.courseHomeRow,
+                      {
+                        backgroundColor: isActive ? palette.primarySurface : palette.cardAlt,
+                        borderColor: isActive ? palette.primarySoft : palette.border,
+                      },
+                    ]}>
+                    <View
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 8,
+                      }}>
+                      <View
+                        style={{
+                          flex: 1,
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          gap: 6,
+                          flexWrap: 'wrap',
+                        }}>
+                        {course.courseIndexLabel ? (
+                          <View
+                            style={[
+                              styles.recheckCatTag,
+                              {
+                                backgroundColor: palette.card,
+                                borderWidth: 1,
+                                borderColor: palette.border,
+                              },
+                            ]}>
+                            <Text style={{ fontSize: 10, fontWeight: '800', color: palette.text }}>
+                              {course.courseIndexLabel}
+                            </Text>
+                          </View>
+                        ) : null}
+                        <Text style={{ fontSize: 14, fontWeight: '800', color: palette.text }}>
+                          {course.regimenName}
+                        </Text>
+                      </View>
+                      <View
+                        style={[
+                          styles.recheckCatTag,
+                          {
+                            backgroundColor: isActive
+                              ? '#DCFCE7'
+                              : cStatus.phase === 'upcoming'
+                                ? '#FEF3C7'
+                                : palette.card,
+                            borderWidth: isActive || cStatus.phase === 'upcoming' ? 0 : 1,
+                            borderColor: palette.border,
+                          },
+                        ]}>
+                        <Text
+                          style={{
+                            fontSize: 10,
+                            fontWeight: '800',
+                            color: isActive
+                              ? '#15803D'
+                              : cStatus.phase === 'upcoming'
+                                ? '#B45309'
+                                : palette.textSecondary,
+                          }}>
+                          {cStatus.statusLabel}
+                        </Text>
+                      </View>
+                    </View>
+
+                    <Text style={{ fontSize: 12, color: palette.textSecondary }}>
+                      {course.startDate} 至 {cStatus.effectiveEndDate} · 共 {cStatus.totalSpanDays} 天
+                    </Text>
+
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 5 }}>
+                      {course.drugs.map((d) => (
+                        <View
+                          key={d.id}
+                          style={[
+                            styles.courseDrugMiniPill,
+                            { backgroundColor: palette.card, borderColor: palette.border },
+                          ]}>
+                          <Text style={{ fontSize: 11, fontWeight: '700', color: palette.text }}>
+                            {d.name} {d.days}天
+                          </Text>
+                        </View>
+                      ))}
+                    </View>
+
+                    {course.note ? (
+                      <Text
+                        style={{ fontSize: 11, color: palette.textMuted }}
+                        numberOfLines={1}>
+                        备注：{course.note}
+                      </Text>
+                    ) : null}
+                  </Pressable>
+                );
+              })}
+
+              <Pressable
+                onPress={() =>
+                  router.push({ pathname: '/treatment-courses', params: { openAdd: '1' } })
+                }
+                style={[
+                  styles.courseHomeAddLink,
+                  { borderColor: palette.border, backgroundColor: palette.cardAlt },
+                ]}>
+                <Ionicons name="add-circle-outline" size={14} color={palette.primaryDark} />
+                <Text style={{ fontSize: 12, fontWeight: '700', color: palette.primaryDark }}>
+                  记新疗程方案
+                </Text>
+              </Pressable>
+            </View>
+          )}
+        </View>
+      )}
+
       {/* Multi-item Recheck Schedule */}
       <View style={styles.sectionHeaderRow}>
         <Text style={[styles.sectionTitle, { color: palette.text }]}>定期复查计划</Text>
@@ -1796,6 +1995,28 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
     borderRadius: 8,
     borderWidth: 1,
+  },
+  courseDrugMiniPill: {
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 8,
+    borderWidth: 1,
+  },
+  courseHomeRow: {
+    borderRadius: 12,
+    borderWidth: 1,
+    padding: 11,
+    gap: 6,
+  },
+  courseHomeAddLink: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+    paddingVertical: 8,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderStyle: 'dashed',
   },
   lowStockBox: {
     flexDirection: 'row',

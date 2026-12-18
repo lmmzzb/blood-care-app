@@ -34,6 +34,7 @@ function withWidgetSync<TArgs extends unknown[], TResult>(
 
 export {
   ALERT_RULE_PRESETS_BY_TYPE,
+  COMMON_CHEMO_DRUG_PRESETS,
   DEFAULT_AI_SETTINGS,
   DEFAULT_EVENT_COLOR,
   DEFAULT_EVENT_ICON,
@@ -55,6 +56,8 @@ export {
   RECHECK_CATEGORY_LABELS,
   RECHECK_PRESET_TEMPLATES,
   STOOL_CONSISTENCY_LABELS,
+  TREATMENT_COURSE_STAGE_PRESETS,
+  TREATMENT_REGIMEN_PRESETS,
   URINE_APPEARANCE_LABELS,
   WEEKDAY_SHORT_LABELS,
   addDaysToDateStr,
@@ -62,14 +65,17 @@ export {
   buildDefaultSelfProfile,
   buildIoDailyReportText,
   completeRecheckPlanCycle,
+  computeAutoCourseEndDate,
   computeEventDayStats,
   computeMedicationStockForecast,
   computeRecheckTriggerDateStr,
+  computeTreatmentCourseStatus,
   createId,
   evaluateBloodDrawHoldWarning,
   filterByProfile,
   findDuplicateReportCandidate,
   findNearestEventForDate,
+  formatCourseDrugSchedule,
   formatDateStr,
   formatIoAmount,
   formatMedicationDosageSummary,
@@ -87,6 +93,7 @@ export {
   normalizeIoRetentionDays,
   normalizeMedicationTimePresets,
   normalizeProfileId,
+  normalizeTreatmentCourse,
   parseValidDateUtc,
   pruneFluidIoLogs,
   resolveIoUnit,
@@ -101,6 +108,7 @@ export type {
   DuplicateReportMatch,
   EventRelationSummary,
   MedicationStockForecast,
+  TreatmentRegimenPreset,
 } from '@/db/shared';
 
 export const initDatabase = withWidgetSync(storageDriver.initDatabase);
@@ -157,6 +165,9 @@ export const getIoCardCollapsed = storageDriver.getIoCardCollapsed;
 export const setIoCardCollapsed = storageDriver.setIoCardCollapsed;
 export const getMedicationTimePresets = storageDriver.getMedicationTimePresets;
 export const setMedicationTimePresets = storageDriver.setMedicationTimePresets;
+export const listTreatmentCourses = storageDriver.listTreatmentCourses;
+export const saveTreatmentCourse = storageDriver.saveTreatmentCourse;
+export const deleteTreatmentCourse = storageDriver.deleteTreatmentCourse;
 export const clearAllData = async (): Promise<void> => {
   await storageDriver.clearAllData();
   const currentActive = await storageDriver.getActiveProfileId();
@@ -210,6 +221,7 @@ export async function exportAllDataJson(): Promise<string> {
     alertRules,
     recheckPlans,
     customIndicators,
+    treatmentCourses,
   ] = await Promise.all([
     listProfiles(),
     getActiveProfileId(),
@@ -224,6 +236,7 @@ export async function exportAllDataJson(): Promise<string> {
     getAlertRules(),
     getRecheckPlans(),
     getCustomIndicators(),
+    listTreatmentCourses(),
   ]);
 
   const payload: BackupPayload = {
@@ -248,6 +261,7 @@ export async function exportAllDataJson(): Promise<string> {
     aiSettings: { ...aiSettings, apiKey: '' },
     alertRules,
     recheckPlans: recheckPlans.map((p) => ({ ...p, notificationId: null })),
+    treatmentCourses,
   };
   return JSON.stringify(payload, null, 2);
 }
@@ -260,6 +274,7 @@ export async function importAllDataJson(
   eventsCount: number;
   healthLogsCount: number;
   fluidIoLogsCount: number;
+  treatmentCoursesCount: number;
 }> {
   const payload = JSON.parse(rawJson) as BackupPayload;
   if (!Array.isArray(payload.reports) || !Array.isArray(payload.medications)) {
@@ -275,5 +290,6 @@ export async function importAllDataJson(
     eventsCount: Array.isArray(payload.events) ? payload.events.length : 0,
     healthLogsCount: Array.isArray(payload.healthLogs) ? payload.healthLogs.length : 0,
     fluidIoLogsCount: Array.isArray(payload.fluidIoLogs) ? payload.fluidIoLogs.length : 0,
+    treatmentCoursesCount: Array.isArray(payload.treatmentCourses) ? payload.treatmentCourses.length : 0,
   };
 }

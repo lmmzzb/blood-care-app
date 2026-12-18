@@ -37,6 +37,7 @@ import {
   listHealthLogs,
   listMedications,
   listReports,
+  listTreatmentCourses,
   normalizeProfileId,
   subscribeActiveProfileChange,
 } from '@/db/database';
@@ -47,6 +48,7 @@ import type {
   IndicatorAlertRule,
   MedicationPlan,
   ReportType,
+  TreatmentCourse,
   TrendPoint,
 } from '@/types/domain';
 
@@ -90,6 +92,7 @@ export default function TrendsScreen() {
   const [events, setEvents] = useState<HealthEvent[]>([]);
   const [medications, setMedications] = useState<MedicationPlan[]>([]);
   const [healthLogs, setHealthLogs] = useState<DailyHealthLog[]>([]);
+  const [treatmentCourses, setTreatmentCourses] = useState<TreatmentCourse[]>([]);
   const [showMilestones, setShowMilestones] = useState(true);
 
   useEffect(() => {
@@ -107,13 +110,14 @@ export default function TrendsScreen() {
       const storedActiveId = await getActiveProfileId();
       const profId = normalizeProfileId(storedActiveId);
 
-      const [reports, trendPoints, eventList, medList, hLogList, customs, rules] =
+      const [reports, trendPoints, eventList, medList, hLogList, courseList, customs, rules] =
         await Promise.all([
           listReports(profId),
           getIndicatorTrend(selectedCode, profId),
           listEvents(profId),
           listMedications(profId),
           listHealthLogs(profId),
+          listTreatmentCourses(profId),
           getCustomIndicators(),
           getAlertRules(),
         ]);
@@ -169,6 +173,7 @@ export default function TrendsScreen() {
       setEvents(eventList);
       setMedications(medList);
       setHealthLogs(hLogList);
+      setTreatmentCourses(courseList);
     },
     [selectedCode]
   );
@@ -263,8 +268,18 @@ export default function TrendsScreen() {
         });
       }
     }
+    for (const crs of treatmentCourses) {
+      const drugSummary = crs.drugs.map((d) => `${d.name}${d.days}天`).join('+');
+      const prefix = crs.courseIndexLabel ? `${crs.courseIndexLabel}·` : '';
+      items.push({
+        id: `crs_${crs.id}`,
+        date: crs.startDate,
+        title: `${prefix}${crs.regimenName}${drugSummary ? `(${drugSummary})` : ''}`,
+        kind: 'course',
+      });
+    }
     return items;
-  }, [events, healthLogs, medications]);
+  }, [events, healthLogs, medications, treatmentCourses]);
 
   return (
     <ScrollView
@@ -418,8 +433,8 @@ export default function TrendsScreen() {
                 color: showMilestones ? '#7C3AED' : palette.textSecondary,
               }}>
               {showMilestones
-                ? '已叠加输血/升白(橙)·里程碑(紫)·调药(青)节点'
-                : '显示输血/里程碑/用药节点'}
+                ? '已叠加输血/升白(橙)·疗程(红)·里程碑(紫)·调药(青)节点'
+                : '显示输血/疗程/里程碑/用药节点'}
             </Text>
           </Pressable>
         </View>

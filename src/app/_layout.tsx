@@ -184,6 +184,12 @@ export default function RootLayout() {
             }}
           />
           <Stack.Screen
+            name="treatment-courses"
+            options={{
+              title: '疗程方案记录',
+            }}
+          />
+          <Stack.Screen
             name="settings"
             options={{
               title: '设置与数据备份',

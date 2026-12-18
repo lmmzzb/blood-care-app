@@ -311,6 +311,27 @@ export interface RecheckPlan {
   createdAt: string;
 }
 
+export interface TreatmentCourseDrug {
+  id: string;
+  name: string;
+  days: number;
+  startDayOffset: number; // 1-based day index within the course (e.g. 1 = D1)
+  dosageNote?: string;
+}
+
+export interface TreatmentCourse {
+  id: string;
+  profileId?: string;
+  courseIndexLabel: string;
+  regimenName: string;
+  startDate: string; // YYYY-MM-DD (D1)
+  endDate: string | null; // YYYY-MM-DD (nullable: derives from max drug span when omitted)
+  drugs: TreatmentCourseDrug[];
+  hospitalName?: string;
+  note: string;
+  createdAt: string;
+}
+
 export interface BackupPayload {
   version: number;
   exportedAt: string;
@@ -328,4 +349,5 @@ export interface BackupPayload {
   alertRules?: IndicatorAlertRule[];
   recheckPlans?: RecheckPlan[];
   recheckReminder?: RecheckReminderConfig;
+  treatmentCourses?: TreatmentCourse[];
 }

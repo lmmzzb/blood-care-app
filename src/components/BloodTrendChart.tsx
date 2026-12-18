@@ -20,7 +20,7 @@ import { useAppPalette } from '@/constants/palette';
 import { findNearestEventForDate, parseValidDateUtc } from '@/db/database';
 import type { HealthEvent, IndicatorAlertRule, TrendPoint } from '@/types/domain';
 
-export type TrendMilestoneKind = 'event' | 'medication' | 'intervention' | 'dose_change';
+export type TrendMilestoneKind = 'event' | 'medication' | 'intervention' | 'dose_change' | 'course';
 
 export interface TrendMilestone {
   id: string;
@@ -42,6 +42,7 @@ interface BloodTrendChartProps {
 
 function getMilestoneColor(kind: TrendMilestoneKind, fallbackInfo: string): string {
   if (kind === 'intervention') return '#EA580C';
+  if (kind === 'course') return '#E11D48';
   if (kind === 'event') return '#7C3AED';
   if (kind === 'dose_change') return '#0D9488';
   return fallbackInfo;
@@ -49,6 +50,7 @@ function getMilestoneColor(kind: TrendMilestoneKind, fallbackInfo: string): stri
 
 function getMilestoneKindLabel(kind: TrendMilestoneKind): string {
   if (kind === 'intervention') return '输血/升白处置';
+  if (kind === 'course') return '疗程方案';
   if (kind === 'event') return '里程碑事件';
   if (kind === 'dose_change') return '药物调量';
   return '开始用药';

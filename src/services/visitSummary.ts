@@ -13,6 +13,8 @@ import {
   RASH_SEVERITY_LABELS,
   addDaysToDateStr,
   computeEventDayStats,
+  computeTreatmentCourseStatus,
+  formatCourseDrugSchedule,
   formatDateStr,
   formatIoAmount,
   formatMedicationScheduleSummary,
@@ -26,6 +28,7 @@ import type {
   MedicationPlan,
   ReportValue,
   ReportWithValues,
+  TreatmentCourse,
 } from '@/types/domain';
 
 export interface ComparisonCell {
@@ -120,13 +123,35 @@ export function buildVisitSummaryText(params: {
   events: HealthEvent[];
   healthLogs?: DailyHealthLog[];
   fluidIoLogs?: FluidIoLog[];
+  treatmentCourses?: TreatmentCourse[];
   todayStr?: string;
 }): string {
   const todayStr = params.todayStr ?? formatDateStr();
-  const sectionNums = ['一', '二', '三', '四', '五', '六'];
+  const sectionNums = ['一', '二', '三', '四', '五', '六', '七'];
   let secIdx = 0;
   const nextSec = () => sectionNums[secIdx++] ?? String(secIdx);
   const lines: string[] = [`【血液科随访复诊摘要】（生成日期：${todayStr}）`];
+
+  const courses = [...(params.treatmentCourses ?? [])].sort(
+    (a, b) => b.startDate.localeCompare(a.startDate) || b.createdAt.localeCompare(a.createdAt)
+  );
+  if (courses.length > 0) {
+    lines.push('');
+    lines.push(`${nextSec()}、近期化疗 / 治疗疗程方案`);
+    for (const crs of courses.slice(0, 6)) {
+      const status = computeTreatmentCourseStatus(crs, todayStr);
+      const drugText = crs.drugs
+        .map((d) => {
+          const sched = formatCourseDrugSchedule(crs.startDate, d);
+          return `${d.name} ${d.days}天(${sched.dayTag}${d.dosageNote ? `·${d.dosageNote}` : ''})`;
+        })
+        .join('、');
+      const stagePrefix = crs.courseIndexLabel ? `[${crs.courseIndexLabel}] ` : '';
+      lines.push(
+        `- ${stagePrefix}${crs.regimenName}（${crs.startDate} ~ ${status.effectiveEndDate}，${status.statusLabel}）${drugText ? `：${drugText}` : ''}${crs.note ? ` · ${crs.note}` : ''}`
+      );
+    }
+  }
 
   if (params.events.length > 0) {
     lines.push('');

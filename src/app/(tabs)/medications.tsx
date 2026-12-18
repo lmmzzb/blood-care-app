@@ -1,5 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
-import { useFocusEffect } from 'expo-router';
+import { useFocusEffect, useRouter } from 'expo-router';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
@@ -36,6 +36,7 @@ import {
   WEEKDAY_SHORT_LABELS,
   appendMedicationTimeSlot,
   computeMedicationStockForecast,
+  computeTreatmentCourseStatus,
   createId,
   deleteMedication,
   evaluateBloodDrawHoldWarning,
@@ -54,6 +55,7 @@ import {
   getRecheckPlans,
   isMedicationScheduledOnDate,
   listMedications,
+  listTreatmentCourses,
   normalizeMedicationTimePresets,
   normalizeProfileId,
   parseValidDateUtc,
@@ -76,6 +78,7 @@ import type {
   MedicationPlan,
   MedicationScheduleType,
   RecheckPlan,
+  TreatmentCourse,
 } from '@/types/domain';
 
 const MEAL_TAG_OPTIONS: MedicationMealTag[] = [
@@ -175,9 +178,11 @@ function sanitizeDecimalInput(text: string): string {
 
 export default function MedicationsScreen() {
   const palette = useAppPalette();
+  const router = useRouter();
   const [tab, setTab] = useState<'today' | 'calendar' | 'plans'>('today');
   const [plans, setPlans] = useState<MedicationPlan[]>([]);
   const [recheckPlans, setRecheckPlans] = useState<RecheckPlan[]>([]);
+  const [treatmentCourses, setTreatmentCourses] = useState<TreatmentCourse[]>([]);
   const [todayLogs, setTodayLogs] = useState<MedicationLog[]>([]);
   const [monthLogs, setMonthLogs] = useState<MedicationLog[]>([]);
   const [activeProfileId, setActiveProfileIdState] = useState<string>(DEFAULT_PROFILE_ID);
@@ -277,17 +282,19 @@ export default function MedicationsScreen() {
       const profId = normalizeProfileId(storedActiveId);
       setActiveProfileIdState(profId);
 
-      const [medList, tLogs, mLogs, rPlans, medTimePresets] = await Promise.all([
+      const [medList, tLogs, mLogs, rPlans, courseList, medTimePresets] = await Promise.all([
         listMedications(profId),
         getLogsForDate(todayStr),
         getLogsForDateRange(monthStart, monthEnd),
         getRecheckPlans(),
+        listTreatmentCourses(profId),
         getMedicationTimePresets(),
       ]);
       setPlans(medList);
       setTodayLogs(tLogs);
       setMonthLogs(mLogs);
       setRecheckPlans(filterByProfile(rPlans, profId));
+      setTreatmentCourses(courseList);
       setSavedTimePresets(normalizeMedicationTimePresets(medTimePresets));
     },
     [todayStr, monthStart, monthEnd]
@@ -954,6 +961,14 @@ export default function MedicationsScreen() {
       .map(([time, items]) => ({ time, items }));
   }, [todaySlots]);
 
+  const activeCourseEntry = (() => {
+    for (const c of treatmentCourses) {
+      const status = computeTreatmentCourseStatus(c, todayStr);
+      if (status.phase === 'active') return { course: c, status };
+    }
+    return null;
+  })();
+
   const bloodDrawHoldWarning = useMemo(
     () =>
       evaluateBloodDrawHoldWarning({
@@ -1156,6 +1171,31 @@ export default function MedicationsScreen() {
       <ScrollView contentContainerStyle={styles.content}>
         {tab === 'today' ? (
           <>
+            {activeCourseEntry ? (
+              <Pressable
+                onPress={() => router.push('/treatment-courses')}
+                style={[
+                  styles.courseShortcutBanner,
+                  { backgroundColor: palette.primarySurface, borderColor: palette.primarySoft },
+                ]}>
+                <Ionicons name="flask-outline" size={18} color={palette.primaryDark} />
+                <View style={{ flex: 1, gap: 2 }}>
+                  <Text style={{ fontSize: 12, fontWeight: '800', color: palette.primaryDark }}>
+                    当前疗程：{activeCourseEntry.course.courseIndexLabel
+                      ? `${activeCourseEntry.course.courseIndexLabel} · `
+                      : ''}
+                    {activeCourseEntry.course.regimenName}（{activeCourseEntry.status.statusLabel}）
+                  </Text>
+                  <Text style={{ fontSize: 11, color: palette.textSecondary }} numberOfLines={1}>
+                    {activeCourseEntry.status.activeDrugsToday.length > 0
+                      ? `今日方案用药：${activeCourseEntry.status.activeDrugsToday.map((d) => `${d.name}(共${d.days}天)`).join('、')}`
+                      : '查看疗程药物与时间安排'}
+                  </Text>
+                </View>
+                <Ionicons name="chevron-forward" size={16} color={palette.primaryDark} />
+              </Pressable>
+            ) : null}
+
             {bloodDrawHoldWarning.shouldWarn ? (
               <View
                 style={[
@@ -1606,16 +1646,38 @@ export default function MedicationsScreen() {
               )}
             </View>
           </>
-        ) : plans.length === 0 ? (
-          <View
-            style={[
-              styles.emptyCard,
-              { backgroundColor: palette.card, borderColor: palette.border },
-            ]}>
-            <Text style={[styles.emptyTitle, { color: palette.text }]}>暂无用药计划</Text>
-          </View>
         ) : (
-          plans.map((plan) => {
+          <>
+            <Pressable
+              onPress={() => router.push('/treatment-courses')}
+              style={[
+                styles.courseShortcutBanner,
+                { backgroundColor: palette.card, borderColor: palette.border },
+              ]}>
+              <Ionicons name="flask-outline" size={18} color="#E11D48" />
+              <View style={{ flex: 1, gap: 2 }}>
+                <Text style={{ fontSize: 13, fontWeight: '800', color: palette.text }}>
+                  化疗 / 治疗疗程方案记录（{treatmentCourses.length} 个疗程）
+                </Text>
+                <Text style={{ fontSize: 11, color: palette.textSecondary }} numberOfLines={1}>
+                  {treatmentCourses[0]
+                    ? `最近：${treatmentCourses[0].regimenName}（${treatmentCourses[0].drugs.map((d) => `${d.name}${d.days}天`).join('、')}）`
+                    : '记录每个疗程的不同方案与药物天数（如 IA方案 3+7 天）'}
+                </Text>
+              </View>
+              <Ionicons name="chevron-forward" size={16} color={palette.textMuted} />
+            </Pressable>
+
+            {plans.length === 0 ? (
+              <View
+                style={[
+                  styles.emptyCard,
+                  { backgroundColor: palette.card, borderColor: palette.border },
+                ]}>
+                <Text style={[styles.emptyTitle, { color: palette.text }]}>暂无长期口服/周期用药计划</Text>
+              </View>
+            ) : (
+              plans.map((plan) => {
             const stockForecast = computeMedicationStockForecast(plan, todayStr);
             const cyclePhase = getMedicationCyclePhase(plan, todayStr);
             const mealLabel =
@@ -1810,6 +1872,8 @@ export default function MedicationsScreen() {
               </View>
             );
           })
+        )}
+          </>
         )}
       </ScrollView>
 
@@ -2705,6 +2769,14 @@ const styles = StyleSheet.create({
     padding: 12,
     borderRadius: 14,
     borderWidth: 1.5,
+  },
+  courseShortcutBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    padding: 12,
+    borderRadius: 14,
+    borderWidth: 1,
   },
   slotGroupCard: {
     borderRadius: 16,

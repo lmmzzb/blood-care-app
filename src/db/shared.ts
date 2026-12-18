@@ -35,6 +35,8 @@ import type {
   ReportValueInput,
   ReportWithValues,
   StoolConsistency,
+  TreatmentCourse,
+  TreatmentCourseDrug,
   UrineAppearance,
 } from '@/types/domain';
 
@@ -1863,6 +1865,316 @@ export function findDuplicateReportCandidate(
   return bestMatch;
 }
 
+export interface TreatmentRegimenPreset {
+  regimenName: string;
+  subtitle: string;
+  drugs: {
+    name: string;
+    days: number;
+    startDayOffset: number;
+    dosageNote?: string;
+  }[];
+}
+
+export const TREATMENT_REGIMEN_PRESETS: TreatmentRegimenPreset[] = [
+  {
+    regimenName: 'IA方案',
+    subtitle: '伊达比星3天 + 阿糖胞苷7天',
+    drugs: [
+      { name: '伊达比星', days: 3, startDayOffset: 1 },
+      { name: '阿糖胞苷', days: 7, startDayOffset: 1 },
+    ],
+  },
+  {
+    regimenName: 'DA方案',
+    subtitle: '柔红霉素3天 + 阿糖胞苷7天',
+    drugs: [
+      { name: '柔红霉素', days: 3, startDayOffset: 1 },
+      { name: '阿糖胞苷', days: 7, startDayOffset: 1 },
+    ],
+  },
+  {
+    regimenName: 'VA方案',
+    subtitle: '阿扎胞苷7天 + 维奈克拉14天',
+    drugs: [
+      { name: '阿扎胞苷', days: 7, startDayOffset: 1 },
+      { name: '维奈克拉', days: 14, startDayOffset: 1 },
+    ],
+  },
+  {
+    regimenName: 'HD-AraC（大剂量阿糖胞苷）',
+    subtitle: '阿糖胞苷3天（可按医嘱改天数/起止）',
+    drugs: [{ name: '阿糖胞苷', days: 3, startDayOffset: 1, dosageNote: '大剂量' }],
+  },
+  {
+    regimenName: 'CAG方案',
+    subtitle: '阿克拉霉素4天 + 阿糖胞苷14天 + 升白针14天',
+    drugs: [
+      { name: '阿克拉霉素', days: 4, startDayOffset: 1 },
+      { name: '阿糖胞苷', days: 14, startDayOffset: 1 },
+      { name: 'G-CSF(升白针)', days: 14, startDayOffset: 1 },
+    ],
+  },
+  {
+    regimenName: 'FLAG方案',
+    subtitle: '氟达拉滨5天 + 阿糖胞苷5天 + 升白针5天',
+    drugs: [
+      { name: '氟达拉滨', days: 5, startDayOffset: 1 },
+      { name: '阿糖胞苷', days: 5, startDayOffset: 1 },
+      { name: 'G-CSF(升白针)', days: 5, startDayOffset: 1 },
+    ],
+  },
+  {
+    regimenName: 'R-CHOP方案',
+    subtitle: '美罗华/环磷酰胺/多柔比星/长春新碱1天 + 泼尼松5天',
+    drugs: [
+      { name: '利妥昔单抗', days: 1, startDayOffset: 1 },
+      { name: '环磷酰胺', days: 1, startDayOffset: 1 },
+      { name: '多柔比星', days: 1, startDayOffset: 1 },
+      { name: '长春新碱', days: 1, startDayOffset: 1 },
+      { name: '泼尼松', days: 5, startDayOffset: 1 },
+    ],
+  },
+  {
+    regimenName: 'BuCy预处理方案',
+    subtitle: '白消安4天(D1-D4) + 环磷酰胺2天(D5-D6)',
+    drugs: [
+      { name: '白消安', days: 4, startDayOffset: 1 },
+      { name: '环磷酰胺', days: 2, startDayOffset: 5 },
+    ],
+  },
+];
+
+export const TREATMENT_COURSE_STAGE_PRESETS = [
+  '诱导第1疗程',
+  '诱导第2疗程',
+  '巩固第1疗程',
+  '巩固第2疗程',
+  '巩固第3疗程',
+  '再诱导疗程',
+  '移植预处理',
+  '维持治疗疗程',
+] as const;
+
+export const COMMON_CHEMO_DRUG_PRESETS = [
+  '伊达比星',
+  '柔红霉素',
+  '阿糖胞苷',
+  '阿扎胞苷',
+  '地西他滨',
+  '维奈克拉',
+  '高三尖杉酯碱',
+  '阿克拉霉素',
+  '依托泊苷',
+  '环磷酰胺',
+  '氟达拉滨',
+  '米托蒽醌',
+  '白消安',
+  '培门冬酶',
+  '泼尼松',
+  '地塞米松',
+  'G-CSF(升白针)',
+] as const;
+
+export function normalizeTreatmentCourseDrugs(raw: unknown): TreatmentCourseDrug[] {
+  if (!Array.isArray(raw)) return [];
+  const result: TreatmentCourseDrug[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Partial<TreatmentCourseDrug>;
+    const name = typeof obj.name === 'string' ? obj.name.trim() : '';
+    if (!name) continue;
+    const daysRaw =
+      typeof obj.days === 'number' && Number.isFinite(obj.days) ? Math.round(obj.days) : 1;
+    const offsetRaw =
+      typeof obj.startDayOffset === 'number' && Number.isFinite(obj.startDayOffset)
+        ? Math.round(obj.startDayOffset)
+        : 1;
+    const dosageNote = typeof obj.dosageNote === 'string' ? obj.dosageNote.trim() : '';
+    result.push({
+      id: typeof obj.id === 'string' && obj.id.trim() ? obj.id.trim() : createId('cdrg'),
+      name,
+      days: Math.max(1, Math.min(365, daysRaw)),
+      startDayOffset: Math.max(1, Math.min(365, offsetRaw)),
+      ...(dosageNote ? { dosageNote } : {}),
+    });
+  }
+  return result;
+}
+
+export function computeAutoCourseEndDate(
+  startDate: string,
+  drugs: Pick<TreatmentCourseDrug, 'days' | 'startDayOffset'>[]
+): string | null {
+  if (parseValidDateUtc(startDate) === null) return null;
+  let maxEndDay = 1;
+  for (const d of drugs) {
+    const startOffset = Math.max(1, Math.round(d.startDayOffset || 1));
+    const days = Math.max(1, Math.round(d.days || 1));
+    const endDay = startOffset + days - 1;
+    if (endDay > maxEndDay) maxEndDay = endDay;
+  }
+  return addDaysToDateStr(startDate.trim(), maxEndDay - 1);
+}
+
+export function normalizeTreatmentCourse(
+  input: Omit<TreatmentCourse, 'id' | 'createdAt'> & { id?: string; createdAt?: string }
+): TreatmentCourse {
+  const startDate =
+    typeof input.startDate === 'string' && parseValidDateUtc(input.startDate) !== null
+      ? input.startDate.trim()
+      : formatDateStr();
+  const drugs = normalizeTreatmentCourseDrugs(input.drugs);
+  const rawEnd =
+    typeof input.endDate === 'string' && parseValidDateUtc(input.endDate) !== null
+      ? input.endDate.trim()
+      : null;
+  const endDate = rawEnd && rawEnd >= startDate ? rawEnd : null;
+  const hospitalName =
+    typeof input.hospitalName === 'string' ? input.hospitalName.trim() : '';
+
+  return {
+    id: input.id?.trim() || createId('crs'),
+    profileId: normalizeProfileId(input.profileId),
+    courseIndexLabel:
+      typeof input.courseIndexLabel === 'string' ? input.courseIndexLabel.trim() : '',
+    regimenName: typeof input.regimenName === 'string' ? input.regimenName.trim() : '',
+    startDate,
+    endDate,
+    drugs,
+    ...(hospitalName ? { hospitalName } : {}),
+    note: typeof input.note === 'string' ? input.note.trim() : '',
+    createdAt: input.createdAt ?? new Date().toISOString(),
+  };
+}
+
+export interface TreatmentCourseStatus {
+  effectiveEndDate: string;
+  totalSpanDays: number;
+  phase: 'upcoming' | 'active' | 'completed';
+  currentDayIndex: number | null; // 1-based if active
+  daysUntilStart: number | null;
+  daysSinceEnd: number | null;
+  activeDrugsToday: TreatmentCourseDrug[];
+  statusLabel: string;
+}
+
+export function computeTreatmentCourseStatus(
+  course: Pick<TreatmentCourse, 'startDate' | 'endDate' | 'drugs'>,
+  todayStr: string = formatDateStr()
+): TreatmentCourseStatus {
+  const autoEnd = computeAutoCourseEndDate(course.startDate, course.drugs) ?? course.startDate;
+  const effectiveEndDate =
+    course.endDate && parseValidDateUtc(course.endDate) !== null && course.endDate >= course.startDate
+      ? course.endDate
+      : autoEnd;
+
+  const startUtc = parseValidDateUtc(course.startDate);
+  const endUtc = parseValidDateUtc(effectiveEndDate);
+  const todayUtc = parseValidDateUtc(todayStr);
+
+  const maxDrugEndDay = course.drugs.reduce(
+    (max, d) => Math.max(max, Math.max(1, d.startDayOffset) + Math.max(1, d.days) - 1),
+    1
+  );
+  const dateSpanDays =
+    startUtc !== null && endUtc !== null && endUtc >= startUtc
+      ? Math.round((endUtc - startUtc) / 86400000) + 1
+      : 1;
+  const totalSpanDays = Math.max(dateSpanDays, maxDrugEndDay);
+
+  if (startUtc === null || endUtc === null || todayUtc === null) {
+    return {
+      effectiveEndDate,
+      totalSpanDays,
+      phase: 'completed',
+      currentDayIndex: null,
+      daysUntilStart: null,
+      daysSinceEnd: null,
+      activeDrugsToday: [],
+      statusLabel: `共 ${totalSpanDays} 天`,
+    };
+  }
+
+  if (todayUtc < startUtc) {
+    const daysUntilStart = Math.round((startUtc - todayUtc) / 86400000);
+    return {
+      effectiveEndDate,
+      totalSpanDays,
+      phase: 'upcoming',
+      currentDayIndex: null,
+      daysUntilStart,
+      daysSinceEnd: null,
+      activeDrugsToday: [],
+      statusLabel: `${daysUntilStart} 天后开始`,
+    };
+  }
+
+  if (todayUtc <= endUtc) {
+    const currentDayIndex = Math.round((todayUtc - startUtc) / 86400000) + 1;
+    const activeDrugsToday = course.drugs.filter((d) => {
+      const startDay = Math.max(1, d.startDayOffset);
+      const endDay = startDay + Math.max(1, d.days) - 1;
+      return currentDayIndex >= startDay && currentDayIndex <= endDay;
+    });
+    return {
+      effectiveEndDate,
+      totalSpanDays,
+      phase: 'active',
+      currentDayIndex,
+      daysUntilStart: null,
+      daysSinceEnd: null,
+      activeDrugsToday,
+      statusLabel: `进行中 · 第 ${currentDayIndex}/${totalSpanDays} 天`,
+    };
+  }
+
+  const daysSinceEnd = Math.round((todayUtc - endUtc) / 86400000);
+  return {
+    effectiveEndDate,
+    totalSpanDays,
+    phase: 'completed',
+    currentDayIndex: null,
+    daysUntilStart: null,
+    daysSinceEnd,
+    activeDrugsToday: [],
+    statusLabel: `已完成 · 共 ${totalSpanDays} 天`,
+  };
+}
+
+export function formatCourseDrugSchedule(
+  startDate: string,
+  drug: Pick<TreatmentCourseDrug, 'days' | 'startDayOffset'>
+): {
+  startDay: number;
+  endDay: number;
+  dayTag: string;
+  drugStartDate: string | null;
+  drugEndDate: string | null;
+  dateRangeShort: string;
+} {
+  const startDay = Math.max(1, Math.round(drug.startDayOffset || 1));
+  const days = Math.max(1, Math.round(drug.days || 1));
+  const endDay = startDay + days - 1;
+  const dayTag = days === 1 ? `D${startDay}` : `D${startDay}-D${endDay}`;
+  const drugStartDate = addDaysToDateStr(startDate, startDay - 1);
+  const drugEndDate = addDaysToDateStr(startDate, endDay - 1);
+  const dateRangeShort =
+    drugStartDate && drugEndDate
+      ? drugStartDate === drugEndDate
+        ? drugStartDate.slice(5)
+        : `${drugStartDate.slice(5)}~${drugEndDate.slice(5)}`
+      : '';
+  return {
+    startDay,
+    endDay,
+    dayTag,
+    drugStartDate,
+    drugEndDate,
+    dateRangeShort,
+  };
+}
+
 export interface StorageDriver {
   initDatabase(): Promise<void>;
   seedDemoData(): Promise<void>;
@@ -1927,6 +2239,11 @@ export interface StorageDriver {
   setIoCardCollapsed(collapsed: boolean): Promise<void>;
   getMedicationTimePresets(): Promise<string[]>;
   setMedicationTimePresets(times: string[]): Promise<void>;
+  listTreatmentCourses(profileId?: string): Promise<TreatmentCourse[]>;
+  saveTreatmentCourse(
+    input: Omit<TreatmentCourse, 'id' | 'createdAt'> & { id?: string; createdAt?: string }
+  ): Promise<TreatmentCourse>;
+  deleteTreatmentCourse(id: string): Promise<void>;
   replaceAllFromBackup(payload: BackupPayload): Promise<void>;
   clearAllData(): Promise<void>;
 }

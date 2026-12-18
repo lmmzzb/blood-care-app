@@ -33,6 +33,7 @@ import {
   listHealthLogs,
   listMedications,
   listReports,
+  listTreatmentCourses,
   normalizeProfileId,
   setReportPinned,
   subscribeActiveProfileChange,
@@ -47,6 +48,7 @@ import type {
   ReportType,
   ReportValue,
   ReportWithValues,
+  TreatmentCourse,
 } from '@/types/domain';
 
 const SOURCE_LABELS: Record<ReportSourceType, string> = {
@@ -94,6 +96,7 @@ export default function ReportsScreen() {
   const [events, setEvents] = useState<HealthEvent[]>([]);
   const [healthLogs, setHealthLogs] = useState<DailyHealthLog[]>([]);
   const [fluidIoLogs, setFluidIoLogs] = useState<FluidIoLog[]>([]);
+  const [treatmentCourses, setTreatmentCourses] = useState<TreatmentCourse[]>([]);
   const [alertRules, setAlertRules] = useState<IndicatorAlertRule[]>([]);
 
   const [typeFilter, setTypeFilter] = useState<'all' | ReportType>('all');
@@ -109,12 +112,13 @@ export default function ReportsScreen() {
     const storedActiveId = await getActiveProfileId();
     const profId = normalizeProfileId(storedActiveId);
 
-    const [data, medList, eventList, hLogs, ioLogs, rules] = await Promise.all([
+    const [data, medList, eventList, hLogs, ioLogs, courseList, rules] = await Promise.all([
       listReports(profId),
       listMedications(profId),
       listEvents(profId),
       listHealthLogs(profId),
       listFluidIoLogs(profId),
+      listTreatmentCourses(profId),
       getAlertRules(),
     ]);
     setReports(data);
@@ -122,6 +126,7 @@ export default function ReportsScreen() {
     setEvents(eventList);
     setHealthLogs(hLogs);
     setFluidIoLogs(ioLogs);
+    setTreatmentCourses(courseList);
     setAlertRules(rules);
   }, []);
 
@@ -923,6 +928,7 @@ export default function ReportsScreen() {
         events={events}
         healthLogs={healthLogs}
         fluidIoLogs={fluidIoLogs}
+        treatmentCourses={treatmentCourses}
       />
     </View>
   );

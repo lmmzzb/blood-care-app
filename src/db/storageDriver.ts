@@ -31,6 +31,7 @@ import {
   normalizeRecheckPlans,
   normalizeRecheckReminder,
   normalizeReportForSave,
+  normalizeTreatmentCourse,
   resolveSavedReportType,
   roundStockQty,
 } from '@/db/shared';
@@ -61,6 +62,8 @@ import type {
   ReportValueInput,
   ReportWithValues,
   StoolConsistency,
+  TreatmentCourse,
+  TreatmentCourseDrug,
   UrineAppearance,
 } from '@/types/domain';
 
@@ -330,6 +333,21 @@ async function initDatabase(): Promise<void> {
       );
 
       CREATE INDEX IF NOT EXISTS idx_fluid_io_profile_date ON fluid_io_logs(profile_id, recorded_date);
+
+      CREATE TABLE IF NOT EXISTS treatment_courses (
+        id TEXT PRIMARY KEY NOT NULL,
+        profile_id TEXT NOT NULL DEFAULT 'profile_self',
+        course_index_label TEXT NOT NULL DEFAULT '',
+        regimen_name TEXT NOT NULL,
+        start_date TEXT NOT NULL,
+        end_date TEXT,
+        drugs_json TEXT NOT NULL DEFAULT '[]',
+        hospital_name TEXT NOT NULL DEFAULT '',
+        note TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_treatment_courses_profile_date ON treatment_courses(profile_id, start_date);
 
       CREATE TABLE IF NOT EXISTS app_settings (
         key TEXT PRIMARY KEY NOT NULL,
@@ -625,6 +643,7 @@ export const storageDriver: StorageDriver = {
       await db.runAsync(`DELETE FROM reports WHERE profile_id = ?`, id);
       await db.runAsync(`DELETE FROM health_events WHERE profile_id = ?`, id);
       await db.runAsync(`DELETE FROM daily_health_logs WHERE profile_id = ?`, id);
+      await db.runAsync(`DELETE FROM treatment_courses WHERE profile_id = ?`, id);
       await db.runAsync(`DELETE FROM profiles WHERE id = ?`, id);
       const recheckRow = await db.getFirstAsync<{ value: string }>(
         `SELECT value FROM app_settings WHERE key = 'recheck_plans'`
@@ -1646,10 +1665,83 @@ export const storageDriver: StorageDriver = {
     );
   },
 
+  listTreatmentCourses: async (profileId?: string): Promise<TreatmentCourse[]> => {
+    await initDatabase();
+    const db = await getDb();
+    const targetProfile = profileId ? normalizeProfileId(profileId) : null;
+    const sql = targetProfile
+      ? `SELECT * FROM treatment_courses WHERE profile_id = ? ORDER BY start_date DESC, created_at DESC`
+      : `SELECT * FROM treatment_courses ORDER BY start_date DESC, created_at DESC`;
+    const args = targetProfile ? [targetProfile] : [];
+    const rows = await db.getAllAsync<{
+      id: string;
+      profile_id: string | null;
+      course_index_label: string | null;
+      regimen_name: string;
+      start_date: string;
+      end_date: string | null;
+      drugs_json: string | null;
+      hospital_name: string | null;
+      note: string | null;
+      created_at: string;
+    }>(sql, ...args);
+
+    return rows.map((r) => {
+      let parsedDrugs: TreatmentCourseDrug[] = [];
+      try {
+        parsedDrugs = JSON.parse(r.drugs_json ?? '[]') as TreatmentCourseDrug[];
+      } catch {
+        parsedDrugs = [];
+      }
+      return normalizeTreatmentCourse({
+        id: r.id,
+        profileId: normalizeProfileId(r.profile_id),
+        courseIndexLabel: r.course_index_label ?? '',
+        regimenName: r.regimen_name,
+        startDate: r.start_date,
+        endDate: r.end_date ?? null,
+        drugs: parsedDrugs,
+        hospitalName: r.hospital_name ?? '',
+        note: r.note ?? '',
+        createdAt: r.created_at,
+      });
+    });
+  },
+
+  saveTreatmentCourse: async (
+    input: Omit<TreatmentCourse, 'id' | 'createdAt'> & { id?: string; createdAt?: string }
+  ): Promise<TreatmentCourse> => {
+    await initDatabase();
+    const saved = normalizeTreatmentCourse(input);
+    const db = await getDb();
+    await db.runAsync(
+      `INSERT OR REPLACE INTO treatment_courses (id, profile_id, course_index_label, regimen_name, start_date, end_date, drugs_json, hospital_name, note, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      saved.id,
+      normalizeProfileId(saved.profileId),
+      saved.courseIndexLabel,
+      saved.regimenName,
+      saved.startDate,
+      saved.endDate,
+      JSON.stringify(saved.drugs),
+      saved.hospitalName ?? '',
+      saved.note,
+      saved.createdAt
+    );
+    return saved;
+  },
+
+  deleteTreatmentCourse: async (id: string): Promise<void> => {
+    await initDatabase();
+    const db = await getDb();
+    await db.runAsync(`DELETE FROM treatment_courses WHERE id = ?`, id);
+  },
+
   replaceAllFromBackup: async (payload: BackupPayload): Promise<void> => {
     await initDatabase();
     const db = await getDb();
     await db.withTransactionAsync(async () => {
+      await db.runAsync(`DELETE FROM treatment_courses`);
       await db.runAsync(`DELETE FROM fluid_io_logs`);
       await db.runAsync(`DELETE FROM daily_health_logs`);
       await db.runAsync(`DELETE FROM health_events`);
@@ -1820,6 +1912,25 @@ export const storageDriver: StorageDriver = {
       }
       await pruneExpiredFluidIoLogsInDb(db, restoredRetention);
 
+      for (const crs of payload.treatmentCourses ?? []) {
+        const savedCrs = normalizeTreatmentCourse(crs);
+        if (!savedCrs.regimenName) continue;
+        await db.runAsync(
+          `INSERT INTO treatment_courses (id, profile_id, course_index_label, regimen_name, start_date, end_date, drugs_json, hospital_name, note, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          savedCrs.id,
+          normalizeProfileId(savedCrs.profileId),
+          savedCrs.courseIndexLabel,
+          savedCrs.regimenName,
+          savedCrs.startDate,
+          savedCrs.endDate,
+          JSON.stringify(savedCrs.drugs),
+          savedCrs.hospitalName ?? '',
+          savedCrs.note,
+          savedCrs.createdAt
+        );
+      }
+
       if (Array.isArray(payload.customIndicators)) {
         await db.runAsync(
           `INSERT OR REPLACE INTO app_settings (key, value) VALUES ('custom_indicators', ?)`,
@@ -1870,6 +1981,7 @@ export const storageDriver: StorageDriver = {
       }
     }
     await db.withTransactionAsync(async () => {
+      await db.runAsync(`DELETE FROM treatment_courses`);
       await db.runAsync(`DELETE FROM fluid_io_logs`);
       await db.runAsync(`DELETE FROM daily_health_logs`);
       await db.runAsync(`DELETE FROM health_events`);
