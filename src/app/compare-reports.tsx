@@ -27,6 +27,7 @@ import {
   listHealthLogs,
   listMedications,
   listReports,
+  listTreatmentCourses,
 } from '@/db/database';
 import { buildReportComparisonMatrix } from '@/services/visitSummary';
 import type {
@@ -36,6 +37,7 @@ import type {
   MedicationPlan,
   ReportType,
   ReportWithValues,
+  TreatmentCourse,
 } from '@/types/domain';
 
 type PresetRange = '3' | '5' | 'abnormal' | 'all';
@@ -55,6 +57,7 @@ export default function CompareReportsScreen() {
   const [events, setEvents] = useState<HealthEvent[]>([]);
   const [healthLogs, setHealthLogs] = useState<DailyHealthLog[]>([]);
   const [fluidIoLogs, setFluidIoLogs] = useState<FluidIoLog[]>([]);
+  const [treatmentCourses, setTreatmentCourses] = useState<TreatmentCourse[]>([]);
   const [preset, setPreset] = useState<PresetRange>('3');
   const [reportTypeFilter, setReportTypeFilter] = useState<CompareTypeFilter>('blood_routine');
   const [onlyAbnormalRows, setOnlyAbnormalRows] = useState(false);
@@ -63,18 +66,20 @@ export default function CompareReportsScreen() {
   const loadAll = useCallback(async () => {
     try {
       const profId = await getActiveProfileId();
-      const [repList, medList, evtList, hLogs, ioLogs] = await Promise.all([
+      const [repList, medList, evtList, hLogs, ioLogs, courses] = await Promise.all([
         listReports(profId),
         listMedications(profId),
         listEvents(profId),
         listHealthLogs(profId),
         listFluidIoLogs(profId),
+        listTreatmentCourses(profId),
       ]);
       setReports(repList);
       setMedications(medList);
       setEvents(evtList);
       setHealthLogs(hLogs);
       setFluidIoLogs(ioLogs);
+      setTreatmentCourses(courses);
       if (repList.length > 0) {
         const latestType = normalizeReportType(repList[0].reportType);
         setReportTypeFilter((prev) =>
@@ -421,6 +426,7 @@ export default function CompareReportsScreen() {
         events={events}
         healthLogs={healthLogs}
         fluidIoLogs={fluidIoLogs}
+        treatmentCourses={treatmentCourses}
       />
     </View>
   );

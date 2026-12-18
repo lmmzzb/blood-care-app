@@ -12,9 +12,7 @@ import {
   MEDICATION_MEAL_TAG_LABELS,
   RASH_SEVERITY_LABELS,
   addDaysToDateStr,
-  computeEventDayStats,
   computeTreatmentCourseStatus,
-  formatCourseDrugSchedule,
   formatDateStr,
   formatIoAmount,
   formatMedicationScheduleSummary,
@@ -26,6 +24,7 @@ import type {
   FluidIoLog,
   HealthEvent,
   MedicationPlan,
+  ReportType,
   ReportValue,
   ReportWithValues,
   TreatmentCourse,
@@ -36,18 +35,41 @@ export interface ComparisonCell {
   unit: string;
   flag: AbnormalFlag;
   deltaFromPrev: number | null;
+  refLow?: number | null;
+  refHigh?: number | null;
 }
 
 export interface ComparisonRow {
   code: string;
   nameCn: string;
   unit: string;
-  cells: Array<ComparisonCell | null>;
+  refRangeText: string;
+  cells: (ComparisonCell | null)[];
 }
 
 export interface ReportComparisonMatrix {
   columns: ReportWithValues[];
   rows: ComparisonRow[];
+}
+
+export function formatComparisonRefRange(
+  refLow: number | null | undefined,
+  refHigh: number | null | undefined,
+  code: string
+): string {
+  const low = refLow ?? null;
+  const high = refHigh ?? null;
+  if (low === null && high === null) return '/';
+  if (low === 0 && high === 0) return '/';
+  const fmt = (v: number) => formatIndicatorValue(v, code);
+  if (low !== null && high !== null) {
+    if (low > high) return '/';
+    return `${fmt(low)}~${fmt(high)}`;
+  }
+  if (low === null && high !== null) {
+    return high > 0 ? `≤${fmt(high)}` : '/';
+  }
+  return low !== null ? `≥${fmt(low)}` : '/';
 }
 
 export function buildReportComparisonMatrix(
@@ -83,12 +105,16 @@ export function buildReportComparisonMatrix(
     let fallbackName = def?.nameCn ?? code;
     let fallbackUnit = def?.unit ?? '';
     let prevValue: number | null = null;
+    let latestRefLow: number | null = null;
+    let latestRefHigh: number | null = null;
 
-    const cells: Array<ComparisonCell | null> = valueMaps.map((valMap) => {
+    const cells: (ComparisonCell | null)[] = valueMaps.map((valMap) => {
       const val = valMap.get(code);
       if (!val) return null;
       if (!def && val.indicatorName) fallbackName = val.indicatorName;
       if (!fallbackUnit && val.unit) fallbackUnit = val.unit;
+      latestRefLow = val.refLow;
+      latestRefHigh = val.refHigh;
 
       const deltaFromPrev = prevValue !== null ? val.value - prevValue : null;
       prevValue = val.value;
@@ -97,6 +123,8 @@ export function buildReportComparisonMatrix(
         unit: val.unit || fallbackUnit,
         flag: val.flag,
         deltaFromPrev,
+        refLow: val.refLow,
+        refHigh: val.refHigh,
       };
     });
 
@@ -104,6 +132,7 @@ export function buildReportComparisonMatrix(
       code,
       nameCn: fallbackName,
       unit: fallbackUnit,
+      refRangeText: formatComparisonRefRange(latestRefLow, latestRefHigh, code),
       cells,
     };
   });
@@ -117,17 +146,26 @@ function flagArrow(flag: AbnormalFlag): string {
   return '';
 }
 
+function formatRowIndicatorLabel(nameCn: string, unit: string): string {
+  const cleanUnit = unit.trim();
+  if (!cleanUnit) return nameCn;
+  if (nameCn.endsWith(')') || nameCn.endsWith('）')) {
+    return `${nameCn} ${cleanUnit}`;
+  }
+  return `${nameCn}(${cleanUnit})`;
+}
+
 export function buildVisitSummaryText(params: {
   reports: ReportWithValues[];
   medications: MedicationPlan[];
-  events: HealthEvent[];
+  events?: HealthEvent[];
   healthLogs?: DailyHealthLog[];
   fluidIoLogs?: FluidIoLog[];
   treatmentCourses?: TreatmentCourse[];
   todayStr?: string;
 }): string {
   const todayStr = params.todayStr ?? formatDateStr();
-  const sectionNums = ['一', '二', '三', '四', '五', '六', '七'];
+  const sectionNums = ['一', '二', '三', '四', '五', '六'];
   let secIdx = 0;
   const nextSec = () => sectionNums[secIdx++] ?? String(secIdx);
   const lines: string[] = [`【血液科随访复诊摘要】（生成日期：${todayStr}）`];
@@ -140,26 +178,30 @@ export function buildVisitSummaryText(params: {
     lines.push(`${nextSec()}、近期化疗 / 治疗疗程方案`);
     for (const crs of courses.slice(0, 6)) {
       const status = computeTreatmentCourseStatus(crs, todayStr);
-      const drugText = crs.drugs
-        .map((d) => {
-          const sched = formatCourseDrugSchedule(crs.startDate, d);
-          return `${d.name} ${d.days}天(${sched.dayTag}${d.dosageNote ? `·${d.dosageNote}` : ''})`;
-        })
-        .join('、');
       const stagePrefix = crs.courseIndexLabel ? `[${crs.courseIndexLabel}] ` : '';
+      const spanText =
+        status.phase === 'completed'
+          ? `共 ${status.totalSpanDays} 天`
+          : status.statusLabel;
       lines.push(
-        `- ${stagePrefix}${crs.regimenName}（${crs.startDate} ~ ${status.effectiveEndDate}，${status.statusLabel}）${drugText ? `：${drugText}` : ''}${crs.note ? ` · ${crs.note}` : ''}`
+        `- ${stagePrefix}${crs.regimenName}（${crs.startDate} ~ ${status.effectiveEndDate}，${spanText}）`
       );
-    }
-  }
-
-  if (params.events.length > 0) {
-    lines.push('');
-    lines.push(`${nextSec()}、治疗阶段与重要节点`);
-    for (const ev of params.events) {
-      const stats = computeEventDayStats(ev.eventDate, todayStr);
-      const dayText = stats ? `（${stats.summaryText}）` : '';
-      lines.push(`- ${ev.title}：${ev.eventDate}${dayText}${ev.note ? ` · ${ev.note}` : ''}`);
+      if (crs.drugs.length > 0) {
+        const drugText = crs.drugs
+          .map((d) => {
+            const offsetPrefix =
+              d.startDayOffset > 1
+                ? `D${d.startDayOffset}-D${d.startDayOffset + d.days - 1}`
+                : '';
+            const extraParts = [offsetPrefix, d.dosageNote].filter(Boolean);
+            return `${d.name} ${d.days}天${extraParts.length > 0 ? `(${extraParts.join(' · ')})` : ''}`;
+          })
+          .join(' ｜ ');
+        lines.push(`  用药：${drugText}`);
+      }
+      if (crs.note) {
+        lines.push(`  评估/备注：${crs.note}`);
+      }
     }
   }
 
@@ -168,52 +210,72 @@ export function buildVisitSummaryText(params: {
   );
 
   lines.push('');
-  lines.push(`${nextSec()}、近期各分类检验核心指标`);
+  lines.push(`${nextSec()}、近期各分类检验结果`);
   if (sortedReports.length === 0) {
     lines.push('- 暂无检验报告记录');
   } else {
+    const abnormalOnlyTypes = new Set<ReportType>(['blood_routine', 'biochemistry']);
+    const fullPanelTypes = new Set<ReportType>([
+      'mrd',
+      'gene',
+      'chimerism',
+      'bone_marrow',
+      'drug_level',
+      'coagulation',
+      'other',
+    ]);
+
     for (const typeKey of REPORT_TYPE_ORDER) {
       const typed = sortedReports
         .filter((r) => normalizeReportType(r.reportType) === typeKey)
         .slice(0, 3);
       if (typed.length === 0) continue;
 
-      const latest = typed[0];
-      const latestAbnormals = latest.values.filter((v) => v.flag !== 'normal');
-      lines.push(
-        `【${REPORT_TYPE_LABELS[typeKey]}】最新：${latest.reportDate} ${latest.hospitalName}${latest.treatmentStage ? ` [${latest.treatmentStage}]` : ''}（共 ${latest.values.length} 项，异常 ${latestAbnormals.length} 项）`
-      );
-
-      if (latestAbnormals.length > 0) {
-        const abnSummary = latestAbnormals
-          .map(
-            (v) =>
-              `${v.indicatorName} ${formatIndicatorValue(v.value, v.indicatorCode)}${flagArrow(v.flag)} ${v.unit}`
-          )
-          .join('；');
-        lines.push(`异常项：${abnSummary}`);
-      } else {
-        lines.push('异常项：本次已记录指标均在参考范围内');
-      }
-
       const matrix = buildReportComparisonMatrix([...typed].reverse());
       const focusCodes = KEY_CODES_BY_REPORT_TYPE[typeKey];
-      const coreRows =
-        focusCodes.length > 0
-          ? matrix.rows.filter((r) => focusCodes.includes(r.code))
-          : matrix.rows.slice(0, 8);
-      if (coreRows.length > 0) {
-        lines.push(
-          `近 ${matrix.columns.length} 次趋势（${matrix.columns.map((c) => c.reportDate.slice(5)).join(' → ')}）：`
+      const focusSet = new Set(focusCodes);
+
+      let selectedRows: ComparisonRow[];
+      if (abnormalOnlyTypes.has(typeKey)) {
+        const abnormalRows = matrix.rows.filter((r) =>
+          r.cells.some((c) => c !== null && c.flag !== 'normal')
         );
-        for (const row of coreRows) {
-          const series = row.cells
-            .map((cell) =>
-              cell ? `${formatIndicatorValue(cell.value, row.code)}${flagArrow(cell.flag)}` : '--'
-            )
-            .join(' → ');
-          lines.push(`- ${row.nameCn}(${row.code}): ${series} ${row.unit}`.trim());
+        lines.push(
+          `【${REPORT_TYPE_LABELS[typeKey]}】近 ${matrix.columns.length} 次${abnormalRows.length > 0 ? '（仅异常项）' : ''}`
+        );
+        if (abnormalRows.length === 0) {
+          lines.push(`近 ${matrix.columns.length} 次各项指标均在参考范围内`);
+          continue;
         }
+        selectedRows = abnormalRows;
+      } else if (fullPanelTypes.has(typeKey) || focusCodes.length === 0) {
+        selectedRows = matrix.rows.slice(0, 20);
+        if (selectedRows.length === 0) continue;
+        lines.push(`【${REPORT_TYPE_LABELS[typeKey]}】近 ${matrix.columns.length} 次`);
+      } else {
+        selectedRows = matrix.rows.filter(
+          (r) => focusSet.has(r.code) || r.cells.some((c) => c !== null && c.flag !== 'normal')
+        );
+        if (selectedRows.length === 0) {
+          selectedRows = matrix.rows.slice(0, 12);
+        }
+        if (selectedRows.length === 0) continue;
+        lines.push(`【${REPORT_TYPE_LABELS[typeKey]}】近 ${matrix.columns.length} 次`);
+      }
+
+      const dateHeaders = matrix.columns.map((c) => c.reportDate.slice(5));
+      lines.push(`| 检查项目 | ${dateHeaders.join(' | ')} | 参考范围 |`);
+
+      for (const row of selectedRows) {
+        const label = formatRowIndicatorLabel(row.nameCn, row.unit);
+        const valueCols = row.cells.map((cell) =>
+          cell ? `${formatIndicatorValue(cell.value, row.code)}${flagArrow(cell.flag)}` : '--'
+        );
+        const refCol =
+          typeKey === 'mrd' || typeKey === 'gene'
+            ? row.refRangeText || '/'
+            : row.refRangeText;
+        lines.push(`| ${label} | ${valueCols.join(' | ')} | ${refCol} |`);
       }
     }
   }
@@ -303,7 +365,7 @@ export function buildVisitSummaryText(params: {
       const mealText =
         med.mealTag && med.mealTag !== 'none' ? ` · ${MEDICATION_MEAL_TAG_LABELS[med.mealTag]}` : '';
       lines.push(
-        `- ${med.name}：${med.dosage} · ${formatMedicationScheduleSummary(med)}（${med.timesOfDay.join(' / ')}）${mealText}${med.note ? ` · ${med.note}` : ''}`
+        `- ${med.name}：${med.dosage} · ${formatMedicationScheduleSummary(med)} · ${med.timesOfDay.join('/')}${mealText}${med.note ? ` · ${med.note}` : ''}`
       );
       const latestChange = med.doseHistory?.[0];
       if (latestChange) {
